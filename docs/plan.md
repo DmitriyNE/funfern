@@ -1647,19 +1647,24 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   `region_at`'s polygon test (15%) and the encroachment search over every
   boundary edge (18%).
 
-- Narrow what each `ui` submodule touches. `crates/funfern-app/src/ui.rs` is now
-  1,883 lines over 28 submodules, with every test beside the code it exercises,
-  but the split relocated the coupling rather than reducing it: `Playground` in
-  `ui/state.rs` carries 171 fields and nearly every method still takes `&mut
-  self` over all of them. Group those fields into sub-structs — probes, AMR,
-  recording, view — and narrow the methods of a module that only touches one
-  group to `&mut self.probes` and the like. Do one group at a time, and only
-  where the access pattern is already clean. Two smaller follow-ups belong with
-  it: `crates/funfern-app/src/topology_editor.rs` is 10,282 lines and wants the
-  same treatment, and the carving pass marked every moved method `pub(super)`
-  without working out which are actually called from outside their module, so a
-  visibility pass (make private, compile, promote only what fails) is cheap once
-  the boundaries stop moving.
+- Narrow what each `ui` submodule touches. `crates/funfern-app/src/ui.rs` was
+  2,823 lines over 41 submodules on 2026-11-29, with every test beside the code
+  it exercises, but the split relocated the coupling rather than reducing it:
+  `Playground` in `ui/state.rs` carried 201 fields and 314 methods, nearly
+  every one taking `&mut self` over all of them. Counted that day, about 50 of
+  the methods touch one group of fields alone, logging and the status line
+  aside; the per-frame ones touch 5 to 15 groups and stay on `Playground`. So
+  the fields go into groups, each with its own `Default` and its own resets, in
+  six commits, and only a method that touches its group alone moves onto it.
+  Under way: the view (`ViewCamera`, `VectorOverlayView`, `FieldDisplay`,
+  2026-11-29). Two smaller follow-ups belong with it:
+  `crates/funfern-app/src/topology_editor.rs` is 12,365 lines, 5,700 of them
+  code, most in one 3,000-line `impl` over 16 fields, so its treatment is a
+  split by operation rather than by field; and the carving pass marked every
+  moved method `pub(super)`, 457 of them, without working out which are
+  actually called from outside their module, so a visibility pass (make
+  private, compile, promote only what fails) is cheap once the boundaries stop
+  moving.
 
 - [x] Factor the built-in example scenes out of
   `crates/funfern-app/src/topology_examples.rs` into `examples/`. The gallery

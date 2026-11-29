@@ -571,7 +571,7 @@ impl Playground {
         (!controls.is_empty()).then(|| {
             let mut rect = Rect::NOTHING;
             for control in controls {
-                rect.extend_with(self.screen(control, viewport));
+                rect.extend_with(self.camera.screen(control, viewport));
             }
             rect.expand(10.0)
         })
@@ -687,7 +687,7 @@ impl Playground {
                 let source = &self.editor.document.model.source;
                 source.enabled.then(|| {
                     Rect::from_center_size(
-                        self.screen(source.position, viewport),
+                        self.camera.screen(source.position, viewport),
                         egui::vec2(48.0, 48.0),
                     )
                 })
@@ -735,8 +735,12 @@ impl Playground {
             Spotlight::Wall if self.inspector != Some(InspectorPanel::Edit) => None,
             Spotlight::Wall => {
                 let domain = self.editor.document.model.draft.geometry.domain;
-                let top = self.screen(Point2::new(domain.max_x, domain.max_y), viewport);
-                let bottom = self.screen(Point2::new(domain.max_x, domain.min_y), viewport);
+                let top = self
+                    .camera
+                    .screen(Point2::new(domain.max_x, domain.max_y), viewport);
+                let bottom = self
+                    .camera
+                    .screen(Point2::new(domain.max_x, domain.min_y), viewport);
                 Some(Rect::from_two_pos(top, bottom).expand(8.0))
             }
             Spotlight::Tab(panel) if self.inspector == Some(panel) => None,
@@ -1715,8 +1719,8 @@ mod tests {
             Some((wall, Some("Click the right-hand wall to select it.")))
         );
         let right = state.editor.document.model.draft.geometry.domain.max_x;
-        assert!(wall.contains(state.screen(Point2::new(right, 0.0), viewport)));
-        assert!(!wall.contains(state.screen(Point2::new(right - 0.5, 0.0), viewport)));
+        assert!(wall.contains(state.camera.screen(Point2::new(right, 0.0), viewport)));
+        assert!(!wall.contains(state.camera.screen(Point2::new(right - 0.5, 0.0), viewport)));
         state.spotlights.record(Spotlight::BoundaryLaw, button);
         assert_eq!(
             state.guide_spotlight(edit, viewport),
@@ -1730,13 +1734,15 @@ mod tests {
         let (rect, hint) = state
             .guide_spotlight(&STEPS[step_index("The source")], viewport)
             .unwrap();
-        let at = state.screen(state.editor.document.model.source.position, viewport);
+        let at = state
+            .camera
+            .screen(state.editor.document.model.source.position, viewport);
         assert!(rect.contains(at) && hint.is_none());
         let (rect, _) = state
             .guide_spotlight(&STEPS[step_index("Select and transform")], viewport)
             .unwrap();
         for control in state.guide_obstacle_controls() {
-            assert!(rect.contains(state.screen(control, viewport)));
+            assert!(rect.contains(state.camera.screen(control, viewport)));
         }
     }
 
@@ -1758,7 +1764,7 @@ mod tests {
         // once a click has selected it.
         let (region, hint) = state.guide_spotlight(materials, viewport).unwrap();
         assert_eq!(hint, Some("Click inside the round region to select it."));
-        let center = state.screen(Point2::new(0.1, -0.45), viewport);
+        let center = state.camera.screen(Point2::new(0.1, -0.45), viewport);
         assert!(region.contains(center), "{region:?}");
         state.select_region(GUIDE_REGION);
         assert_eq!(

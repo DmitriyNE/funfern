@@ -116,7 +116,7 @@ impl Playground {
         // The frame's painted field fell back to the linear `Q/M`, a
         // different field from the one the solver steps; nothing said so
         // (UI-19 of the 2026-10-20 review). Repeats merge into one entry.
-        if std::mem::take(&mut self.display_fell_back) {
+        if std::mem::take(&mut self.field_display.fell_back) {
             self.push_event(
                 now,
                 EventSource::Display,
@@ -268,7 +268,7 @@ impl Playground {
         // held only to the screen that would push it over the top bar.
         let screen = ctx.content_rect();
         let between_bars =
-            egui::Rect::from_x_y_ranges(screen.x_range(), self.viewport_rect.y_range());
+            egui::Rect::from_x_y_ranges(screen.x_range(), self.camera.viewport.y_range());
         let columns = gallery_columns(screen.width() - 48.0).min(GALLERY_COLUMNS);
         let height = (between_bars.height() - 100.0).clamp(200.0, 620.0);
         // A window that is not resizable only ever grows, from egui's default
@@ -468,7 +468,7 @@ impl Playground {
             .show(ui, |ui| {
                 ui.label(format!(
                     "{:.2} ms · {:.0} px/unit",
-                    self.frame_ms, self.scale
+                    self.frame_ms, self.camera.scale
                 ));
                 let samples = self.frame_history.len();
                 let peak = self.frame_history.iter().copied().fold(0.0_f32, f32::max);
@@ -1775,7 +1775,7 @@ mod tests {
         let narrowing = (320..=1600).rev().step_by(8).collect::<Vec<_>>();
         for &width in narrowing.iter().chain(narrowing.iter().rev()) {
             let width = width as f32;
-            state.viewport_rect =
+            state.camera.viewport =
                 egui::Rect::from_min_max(egui::pos2(0.0, 40.0), egui::pos2(width, 820.0));
             for _ in 0..3 {
                 let input = egui::RawInput {
@@ -1814,7 +1814,7 @@ mod tests {
             ..Playground::default()
         };
         for width in [360.0, 1400.0] {
-            state.viewport_rect =
+            state.camera.viewport =
                 egui::Rect::from_min_max(egui::pos2(0.0, 40.0), egui::pos2(width, 820.0));
             let mut widgets = vec![];
             for _ in 0..3 {

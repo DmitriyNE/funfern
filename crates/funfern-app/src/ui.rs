@@ -45,6 +45,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc::Receiver};
 
 mod amr;
+mod camera;
 mod chrome;
 mod coordinator;
 mod diagnostics;
@@ -55,6 +56,7 @@ mod draw_tools;
 pub(crate) mod e2e;
 mod events;
 mod exposure;
+mod field_display;
 mod flux_cleanup;
 mod gesture;
 mod gizmo;
@@ -87,6 +89,7 @@ mod streamlines;
 mod test_support;
 mod theme;
 mod transfer;
+mod vector_overlay;
 mod viewport;
 mod weld;
 mod workers;
@@ -101,9 +104,11 @@ pub use state::Playground;
 // The shared vocabulary every submodule reaches through `use super::*`. A
 // submodule's own business stays private to it; only what more than one of them
 // needs is re-exported here.
+use camera::ViewCamera;
 use coordinator::Coordinator;
 use events::*;
 use exposure::*;
+use field_display::FieldDisplay;
 use flux_cleanup::*;
 use gesture::*;
 use guide::*;
@@ -115,6 +120,7 @@ use streamlines::*;
 #[cfg(test)]
 use test_support::*;
 use theme::*;
+use vector_overlay::VectorOverlayView;
 use workers::*;
 
 const FRAME_HISTORY: usize = 120;
@@ -857,21 +863,6 @@ enum VectorFilter {
 }
 
 impl Playground {
-    fn transform(&self, viewport: Rect) -> ViewportTransform {
-        ViewportTransform {
-            screen_center: ScreenPoint::new(viewport.center().x as f64, viewport.center().y as f64),
-            world_center: self.center,
-            pixels_per_world: self.scale,
-        }
-    }
-    fn screen(&self, point: Point2, viewport: Rect) -> Pos2 {
-        let p = self.transform(viewport).world_to_screen(point);
-        Pos2::new(p.x as f32, p.y as f32)
-    }
-    fn world(&self, point: Pos2, viewport: Rect) -> Point2 {
-        self.transform(viewport)
-            .screen_to_world(ScreenPoint::new(point.x as f64, point.y as f64))
-    }
     /// Frames the domain in `viewport`. The fit stays on until a gesture
     /// takes the camera, so the view is fitted to the window the scene is
     /// actually shown in rather than to the first frame's: a window tiler
@@ -883,35 +874,34 @@ impl Playground {
     /// frame, and an edge held still near the viewport's own ran away, 1.9 to
     /// 67 in a second.
     fn refit(&mut self, viewport: Rect) {
-        if self.fit && self.drag.is_none() {
+        if self.camera.fit && self.drag.is_none() {
             self.fit_view(viewport);
         }
     }
     fn fit_view(&mut self, viewport: Rect) {
         let domain = self.editor.document.model.draft.geometry.domain;
-        self.center = domain.center();
-        self.scale = (viewport.width() as f64 / domain.width())
+        self.camera.center = domain.center();
+        self.camera.scale = (viewport.width() as f64 / domain.width())
             .min(viewport.height() as f64 / domain.height())
             * 0.88;
     }
-    fn invalidate_samples(&mut self) {
-        self.sampled_revision = u64::MAX;
-    }
     fn refresh_samples(&mut self, viewport: Rect) {
-        if self.sampled_revision == self.editor.revision && self.sampled_scale == self.scale {
+        if self.camera.sampled_revision == self.editor.revision
+            && self.camera.sampled_scale == self.camera.scale
+        {
             return;
         }
         match SampledTopologyGeometry::new(
             &self.editor.document.model.draft.geometry,
-            self.transform(viewport),
+            self.camera.transform(viewport),
             0.6,
         ) {
             Ok(sampled) => {
-                self.sampled = Some(sampled);
-                self.sampled_revision = self.editor.revision;
-                self.sampled_scale = self.scale;
+                self.camera.sampled = Some(sampled);
+                self.camera.sampled_revision = self.editor.revision;
+                self.camera.sampled_scale = self.camera.scale;
             }
-            Err(_) => self.sampled = None,
+            Err(_) => self.camera.sampled = None,
         }
     }
     fn notify(&mut self, message: impl Into<String>) {
@@ -951,7 +941,7 @@ impl Playground {
     }
     fn end_draw(&mut self) {
         if self.draw.take().is_some() {
-            self.invalidate_samples();
+            self.camera.invalidate_samples();
         }
     }
     /// Whether a gesture or a placement is under way: anything Escape would
@@ -985,7 +975,7 @@ impl Playground {
         self.pending_merge = None;
         self.pulse_mode = false;
         self.probe_mode = None;
-        self.invalidate_samples();
+        self.camera.invalidate_samples();
     }
     fn show(
         &mut self,
@@ -2708,11 +2698,11 @@ pub fn frame(
         &mut commands,
         time.delta_secs_f64(),
     );
-    state.display_fell_back |= refresh_canonical_wave_display(
+    state.field_display.fell_back |= refresh_canonical_wave_display(
         state.runtime.active(),
         &canonical_display,
         &request,
-        state.display_material_runtime.as_ref(),
+        state.field_display.material_runtime.as_ref(),
         &mut display,
     );
     state.refresh_flux_cleanup(&request, &canonical_display);

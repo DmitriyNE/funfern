@@ -141,7 +141,7 @@ impl Playground {
             point = hit.point;
             attachment = Some(hit.attachment);
         } else if snap_to_grid {
-            point = Self::snap_point(point, self.snap_step());
+            point = Self::snap_point(point, self.camera.snap_step());
         }
         // A circle's second click sets its radius: the distance from the
         // centre, in whole grid steps when snapping, as a disk probe's, so the
@@ -149,8 +149,9 @@ impl Playground {
         if gesture.tool == DrawTool::Circle
             && let Some(&center) = gesture.points.first()
         {
-            let radius = Self::placed_disk_radius(center, clicked, snap_to_grid, self.snap_step());
-            if radius * self.scale < CIRCLE_MIN_PIXELS {
+            let radius =
+                Self::placed_disk_radius(center, clicked, snap_to_grid, self.camera.snap_step());
+            if radius * self.camera.scale < CIRCLE_MIN_PIXELS {
                 self.notify("Click away from the centre to set the radius");
                 self.draw = Some(gesture);
                 return;
@@ -160,7 +161,7 @@ impl Playground {
         if gesture
             .points
             .first()
-            .is_some_and(|first| (point - *first).norm() < 8.0 / self.scale)
+            .is_some_and(|first| (point - *first).norm() < 8.0 / self.camera.scale)
             && gesture.points.len() >= 3
             && !open
         {
@@ -202,7 +203,7 @@ impl Playground {
             Ok(curve) => {
                 self.select_curve(curve);
                 self.notify("Curve added");
-                self.invalidate_samples();
+                self.camera.invalidate_samples();
             }
             Err(error) => {
                 self.message = error.clone();
@@ -347,7 +348,7 @@ impl Playground {
             match self.editor.remove_control(curve, control) {
                 Ok(()) => {
                     self.selection = TopologySelection::None;
-                    self.invalidate_samples();
+                    self.camera.invalidate_samples();
                 }
                 Err(error) => self.message = error,
             }
@@ -397,7 +398,7 @@ impl Playground {
             Ok(removal) => {
                 self.selection = TopologySelection::None;
                 self.material_session.reload();
-                self.invalidate_samples();
+                self.camera.invalidate_samples();
                 self.report_removal(&target, &removal);
             }
             Err(error) => self.message = error,
@@ -877,7 +878,10 @@ mod tests {
         // The grid belongs to the zoom, so the zoom is named: 400 pixels per
         // unit divides fifths of a unit in four, landing on 0.05.
         let mut state = Playground {
-            scale: 400.0,
+            camera: ViewCamera {
+                scale: 400.0,
+                ..ViewCamera::default()
+            },
             ..Playground::default()
         };
         state.begin_draw(DrawTool::Polyline);
@@ -940,7 +944,7 @@ mod tests {
 
     fn click_at(state: &mut Playground, point: Point2) {
         let viewport = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
-        let screen = state.screen(point, viewport);
+        let screen = state.camera.screen(point, viewport);
         state.draw_click(
             point,
             ScreenPoint::new(screen.x as f64, screen.y as f64),
@@ -1121,7 +1125,7 @@ mod tests {
     fn a_circle_takes_its_centre_and_then_its_radius() {
         let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
         let click = |state: &mut Playground, point: Point2, snap: bool| {
-            let screen = state.screen(point, viewport);
+            let screen = state.camera.screen(point, viewport);
             state.draw_click(
                 point,
                 ScreenPoint::new(screen.x as f64, screen.y as f64),
@@ -1139,7 +1143,7 @@ mod tests {
             if hole {
                 state.closed_purpose = ClosedPurpose::Hole;
             }
-            let step = state.snap_step();
+            let step = state.camera.snap_step();
             let placed = if snap {
                 Playground::snap_point(center, step)
             } else {
@@ -1219,7 +1223,7 @@ mod tests {
             state.set_document(guide_scene(), false, true).unwrap();
             settle(&mut state.editor);
             let click = |state: &mut Playground, point: Point2| {
-                let screen = state.screen(point, viewport);
+                let screen = state.camera.screen(point, viewport);
                 state.draw_click(
                     point,
                     ScreenPoint::new(screen.x as f64, screen.y as f64),
@@ -1280,9 +1284,11 @@ mod tests {
             state.snap_to_grid = setting;
             state.editor.document.model.source.enabled = true;
             let context = viewport_context(&mut state);
-            assert_eq!(state.snap_step(), 0.1);
-            let from = state.screen(state.editor.document.model.source.position, viewport());
-            let to = state.screen(Point2::new(0.237, 0.133), viewport());
+            assert_eq!(state.camera.snap_step(), 0.1);
+            let from = state
+                .camera
+                .screen(state.editor.document.model.source.position, viewport());
+            let to = state.camera.screen(Point2::new(0.237, 0.133), viewport());
             let button = |pos, pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -1313,7 +1319,7 @@ mod tests {
             let expected = if snapped {
                 Point2::new(0.2, 0.1)
             } else {
-                state.world(to, viewport())
+                state.camera.world(to, viewport())
             };
             assert!(
                 (position - expected).norm() < 1.0e-12,
@@ -1342,7 +1348,7 @@ mod tests {
                 };
             let before = controls(&state);
             // 5 px inside the contour, at x 0.88.
-            let at = state.screen(Point2::new(0.86, 0.1), viewport());
+            let at = state.camera.screen(Point2::new(0.86, 0.1), viewport());
             let mut time = 1.0;
             for _ in 0..2 {
                 time = viewport_click(&mut state, &context, time, egui::Modifiers::NONE, at);
@@ -1372,7 +1378,7 @@ mod tests {
             } else {
                 state.probe_mode = Some(super::super::ProbePlacement::Point);
             }
-            let from = state.screen(Point2::new(0.0, 0.25), viewport());
+            let from = state.camera.screen(Point2::new(0.0, 0.25), viewport());
             let none = egui::Modifiers::NONE;
             let button = |pos, pressed| egui::Event::PointerButton {
                 pos,
@@ -1416,7 +1422,7 @@ mod tests {
         super::super::test_support::activate(&mut state);
         let context = viewport_context(&mut state);
         let before = controls(&state);
-        let near_baffle = state.screen(Point2::new(-0.01, 0.1), viewport());
+        let near_baffle = state.camera.screen(Point2::new(-0.01, 0.1), viewport());
         state.pulse_mode = true;
         let mut time = 1.0;
         let mut pulses = 0;
@@ -1437,10 +1443,10 @@ mod tests {
         super::super::test_support::activate(&mut state);
         let context = viewport_context(&mut state);
         state.probe_mode = Some(super::super::ProbePlacement::Segment { start: None });
-        let start = state.screen(Point2::new(-0.3, 0.1), viewport());
+        let start = state.camera.screen(Point2::new(-0.3, 0.1), viewport());
         let time = viewport_click(&mut state, &context, 1.0, egui::Modifiers::NONE, start);
         let mut time = time + 1.0;
-        let near_baffle = state.screen(Point2::new(-0.01, 0.1), viewport());
+        let near_baffle = state.camera.screen(Point2::new(-0.01, 0.1), viewport());
         for _ in 0..2 {
             time = viewport_click(
                 &mut state,
@@ -1472,11 +1478,11 @@ mod tests {
         let context = viewport_context(&mut state);
         let (before_probes, before_curves) = (probes(&state), curves(&state));
         state.begin_draw(DrawTool::Rectangle);
-        let corner = state.screen(Point2::new(-0.6, 0.3), viewport());
+        let corner = state.camera.screen(Point2::new(-0.6, 0.3), viewport());
         let time = viewport_click(&mut state, &context, 1.0, egui::Modifiers::NONE, corner);
         state.toggle_probe_mode(super::super::ProbePlacement::Point);
         assert!(state.draw.is_none());
-        let at = state.screen(Point2::new(-0.4, 0.2), viewport());
+        let at = state.camera.screen(Point2::new(-0.4, 0.2), viewport());
         let time = viewport_click(&mut state, &context, time + 1.0, egui::Modifiers::NONE, at);
         assert_eq!(probes(&state), before_probes + 1, "{}", state.message);
         assert_eq!(curves(&state), before_curves);
@@ -1488,7 +1494,7 @@ mod tests {
         state.toggle_probe_mode(super::super::ProbePlacement::Point);
         state.begin_draw(DrawTool::Rectangle);
         assert!(state.probe_mode.is_none());
-        let far = state.screen(Point2::new(-0.3, -0.2), viewport());
+        let far = state.camera.screen(Point2::new(-0.3, -0.2), viewport());
         let time = viewport_click(
             &mut state,
             &context,
@@ -1509,7 +1515,10 @@ mod tests {
     #[test]
     fn a_held_domain_edge_stays_under_the_pointer_with_fit_on() {
         let mut state = Playground {
-            fit: true,
+            camera: ViewCamera {
+                fit: true,
+                ..ViewCamera::default()
+            },
             ..Playground::default()
         };
         let context = viewport_context(&mut state);
@@ -1520,7 +1529,9 @@ mod tests {
         frame(&mut state, 0.5, vec![]);
         let domain = state.editor.document.model.draft.geometry.domain;
         let middle = 0.5 * (domain.min_y + domain.max_y);
-        let edge = state.screen(Point2::new(domain.max_x, middle), viewport());
+        let edge = state
+            .camera
+            .screen(Point2::new(domain.max_x, middle), viewport());
         let button = |pressed, pos| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -1542,7 +1553,7 @@ mod tests {
         let max_x = |state: &Playground| state.editor.document.model.draft.geometry.domain.max_x;
         let stopped = max_x(&state);
         assert!(
-            (stopped - state.world(target, viewport()).x).abs() < 1.0e-9,
+            (stopped - state.camera.world(target, viewport()).x).abs() < 1.0e-9,
             "the edge is under the pointer"
         );
         for _ in 0..60 {
@@ -1554,8 +1565,10 @@ mod tests {
         time += 1.0 / 60.0;
         frame(&mut state, time, vec![button(false, target)]);
         frame(&mut state, time + 1.0 / 60.0, vec![]);
-        assert!(state.drag.is_none() && state.fit);
-        let framed = state.screen(Point2::new(max_x(&state), middle), viewport());
+        assert!(state.drag.is_none() && state.camera.fit);
+        let framed = state
+            .camera
+            .screen(Point2::new(max_x(&state), middle), viewport());
         assert!(framed.x < target.x, "Fit framed the result: {framed:?}");
     }
 
@@ -1574,7 +1587,7 @@ mod tests {
         let mut state = with_baffles(&[]);
         let context = viewport_context(&mut state);
         let before = controls(&state);
-        let on_baffle = state.screen(Point2::new(0.0, 0.1), viewport());
+        let on_baffle = state.camera.screen(Point2::new(0.0, 0.1), viewport());
         state.begin_draw(DrawTool::Polygon);
         let mut time = 1.0;
         for _ in 0..2 {
@@ -1586,7 +1599,7 @@ mod tests {
         let mut state = with_baffles(&[]);
         let context = viewport_context(&mut state);
         state.begin_draw(DrawTool::Polyline);
-        let start = state.screen(Point2::new(-0.6, 0.3), viewport());
+        let start = state.camera.screen(Point2::new(-0.6, 0.3), viewport());
         let mut time = viewport_click(&mut state, &context, 1.0, egui::Modifiers::NONE, start);
         time += 1.0;
         for _ in 0..2 {
@@ -1608,7 +1621,10 @@ mod tests {
     fn shift_inverts_the_snap_setting() {
         let mut state = Playground {
             editor: TopologyEditor::default(),
-            scale: 400.0,
+            camera: ViewCamera {
+                scale: 400.0,
+                ..ViewCamera::default()
+            },
             snap_to_grid: true,
             ..Playground::default()
         };
@@ -1625,7 +1641,7 @@ mod tests {
         };
         assert!(on_grid(points[0]), "{:?}", points[0]);
         assert!(!on_grid(points[1]), "{:?}", points[1]);
-        assert_eq!(points[1], state.world(at, viewport()));
+        assert_eq!(points[1], state.camera.world(at, viewport()));
     }
 
     /// Picking a tool starts the gesture and leaves the palette up, so one

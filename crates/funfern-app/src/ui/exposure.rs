@@ -460,13 +460,13 @@ mod tests {
     #[test]
     fn a_mesh_handoff_leaves_the_scale_alone() {
         let mut state = Playground::default();
-        state.field_exposure.update(0.71, 0.016);
-        state.vector_overlay_exposure.update(0.71, 0.016);
-        state.vector_overlay_filter_owner = Some(VectorOverlayFilterOwner {
+        state.field_display.exposure.update(0.71, 0.016);
+        state.vector_overlay.exposure.update(0.71, 0.016);
+        state.vector_overlay.filter_owner = Some(VectorOverlayFilterOwner {
             mesh_revision: 3,
             physics: PhysicsModel::Mechanical,
         });
-        state.vector_overlay_filter_state.insert(
+        state.vector_overlay.filter_state.insert(
             4,
             VectorFilterState {
                 input: Point2::new(1.0, 0.0),
@@ -478,16 +478,16 @@ mod tests {
             },
         );
         state.restart_exposures_after_handoff(false);
-        assert_eq!(state.field_exposure.reference(), Some(0.71));
-        assert_eq!(state.vector_overlay_exposure.reference(), Some(0.71));
-        assert_eq!(state.vector_overlay_filter_state.len(), 1);
+        assert_eq!(state.field_display.exposure.reference(), Some(0.71));
+        assert_eq!(state.vector_overlay.exposure.reference(), Some(0.71));
+        assert_eq!(state.vector_overlay.filter_state.len(), 1);
 
         // A field replaced with zeros starts the scale again.
         state.restart_exposures_after_handoff(true);
-        assert_eq!(state.field_exposure.reference(), None);
-        assert_eq!(state.vector_overlay_exposure.reference(), None);
-        assert!(state.vector_overlay_filter_state.is_empty());
-        assert_eq!(state.vector_overlay_filter_owner, None);
+        assert_eq!(state.field_display.exposure.reference(), None);
+        assert_eq!(state.vector_overlay.exposure.reference(), None);
+        assert!(state.vector_overlay.filter_state.is_empty());
+        assert_eq!(state.vector_overlay.filter_owner, None);
     }
 
     /// The integrated field and the field are measured apart: showing one
@@ -496,14 +496,14 @@ mod tests {
     #[test]
     fn switching_to_or_from_the_integrated_field_starts_its_scale_again() {
         let mut state = Playground::default();
-        state.follow_field_quantity(true);
-        state.field_exposure.update(34.8, 0.016);
-        state.follow_field_quantity(true);
-        assert_eq!(state.field_exposure.reference(), Some(34.8));
-        state.follow_field_quantity(false);
+        state.field_display.follow_quantity(true);
+        state.field_display.exposure.update(34.8, 0.016);
+        state.field_display.follow_quantity(true);
+        assert_eq!(state.field_display.exposure.reference(), Some(34.8));
+        state.field_display.follow_quantity(false);
         let rate = 0.3;
-        assert_eq!(state.field_exposure.update(rate, 0.016), Some(rate));
-        assert_eq!(state.field_exposure.visibility(rate), 1.0);
+        assert_eq!(state.field_display.exposure.update(rate, 0.016), Some(rate));
+        assert_eq!(state.field_display.exposure.visibility(rate), 1.0);
     }
 
     /// The first frames of a replaced field are numerical dust, and an instant

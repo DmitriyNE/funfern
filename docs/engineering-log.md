@@ -35060,3 +35060,38 @@ the device.
   branch is deleted.
 - **Docs.** checks.md (the adaptive loop's checks).
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-11-29 — Playground's view state in three groups
+
+- **Why.** The first of six commits splitting `Playground`'s state into
+  groups, planned with the user (`docs/plan.md`, Maintenance, "Narrow what
+  each `ui` submodule touches"). Counted before it: 201 fields and 314
+  methods, of which about 50 touch one group of fields alone, logging and
+  the status line aside. So the fields go into groups with their own
+  `Default`, and only a method that touches its group alone moves onto it.
+- **Change.** 26 fields leave `Playground` for three groups, each in its own
+  module, with no change in behaviour:
+  - `ViewCamera` (`ui/camera.rs`): the centre, scale, fit, the viewport last
+    drawn in, and the draft's curves sampled at the scale; `transform`,
+    `screen`, `world`, `invalidate_samples`, `grid_axes`, `snap_step` and
+    `draw_grid` move onto it. `refit`, `fit_view` and `refresh_samples` read
+    the editor and stay. Named apart from Bevy's `Camera`, which every `ui`
+    module has through its prelude.
+  - `VectorOverlayView` (`ui/vector_overlay.rs`): the lattice, the arrows'
+    filters, their scale and the streamlines; the filter's four methods
+    (`clear_filter`, `retain_filter_owner`, `ac_couple`, `low_pass`) move
+    onto it from `ui/paint.rs`, with `OriginGrid` and `low_pass_advance`,
+    which nothing else used.
+  - `FieldDisplay` (`ui/field_display.rs`): the field's exposure and the
+    quantity it measures, the paint topology, the quantile's scratch, the
+    material runtime the paint reads through, the Reset's restart and the
+    fallback flag; `follow_field_quantity` moves onto it as
+    `follow_quantity`.
+- **How.** The fields were taken out and every use the compiler then
+  reported on `Playground`, natively, for wasm and for the threaded wasm
+  build, was rewritten at the span it named; nothing was renamed by search.
+  Eight test literals set the camera through `ViewCamera { .. }`.
+  `refused-switch-kept`'s patch names the material runtime in a context
+  line and follows its new path; every other mutation patch still applies.
+- **Docs.** plan.md (the item, with the numbers of 2026-11-29).
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

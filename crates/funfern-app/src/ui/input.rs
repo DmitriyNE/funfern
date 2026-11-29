@@ -66,17 +66,17 @@ impl Playground {
                 self.suppress_touch_click = true;
             }
             // A gesture takes the camera from the fit.
-            self.fit = false;
-            self.center = self.center
+            self.camera.fit = false;
+            self.camera.center = self.camera.center
                 + Point2::new(
-                    -gesture.translation_delta.x as f64 / self.scale,
-                    gesture.translation_delta.y as f64 / self.scale,
+                    -gesture.translation_delta.x as f64 / self.camera.scale,
+                    gesture.translation_delta.y as f64 / self.camera.scale,
                 );
-            let before = self.world(gesture.center_pos, r);
-            self.scale = (self.scale * gesture.zoom_delta as f64).clamp(20.0, 5000.0);
-            let after = self.world(gesture.center_pos, r);
-            self.center = self.center + before - after;
-            self.invalidate_samples();
+            let before = self.camera.world(gesture.center_pos, r);
+            self.camera.scale = (self.camera.scale * gesture.zoom_delta as f64).clamp(20.0, 5000.0);
+            let after = self.camera.world(gesture.center_pos, r);
+            self.camera.center = self.camera.center + before - after;
+            self.camera.invalidate_samples();
             return;
         }
         if self.touch_navigation {
@@ -95,20 +95,22 @@ impl Playground {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
-                    self.fit = false;
-                    let before = self.world(pos, r);
-                    self.scale = (self.scale * (scroll as f64 * 0.0015).exp()).clamp(20.0, 5000.0);
-                    let after = self.world(pos, r);
-                    self.center = self.center + (before - after);
-                    self.invalidate_samples();
+                    self.camera.fit = false;
+                    let before = self.camera.world(pos, r);
+                    self.camera.scale =
+                        (self.camera.scale * (scroll as f64 * 0.0015).exp()).clamp(20.0, 5000.0);
+                    let after = self.camera.world(pos, r);
+                    self.camera.center = self.camera.center + (before - after);
+                    self.camera.invalidate_samples();
                 }
             }
         }
         if response.dragged_by(egui::PointerButton::Secondary) {
-            self.fit = false;
+            self.camera.fit = false;
             let delta = response.drag_delta();
-            self.center = self.center - Point2::new(delta.x as f64, -delta.y as f64) / self.scale;
-            self.invalidate_samples();
+            self.camera.center = self.camera.center
+                - Point2::new(delta.x as f64, -delta.y as f64) / self.camera.scale;
+            self.camera.invalidate_samples();
         }
         // The first Escape leaves the text field, which egui has already done by
         // now; only a second one reaches the viewport.
@@ -125,7 +127,7 @@ impl Playground {
             if response.clicked_by(egui::PointerButton::Primary)
                 && let Some(pos) = pointer
             {
-                self.pick_merge_survivor(self.world(pos, r));
+                self.pick_merge_survivor(self.camera.world(pos, r));
             }
             return;
         }
@@ -170,16 +172,14 @@ impl Playground {
                     return;
                 }
             }
-            if let Some((curve, parameter)) = self
-                .sampled
-                .as_ref()
-                .and_then(|sampled| closest_curve_parameter(sampled, self.transform(r), pos, 8.0))
-            {
+            if let Some((curve, parameter)) = self.camera.sampled.as_ref().and_then(|sampled| {
+                closest_curve_parameter(sampled, self.camera.transform(r), pos, 8.0)
+            }) {
                 match self.editor.insert_control(curve, parameter) {
                     Ok((control, _)) => {
                         self.selection =
                             TopologySelection::Handle(TopologyHandle::Control { curve, control });
-                        self.invalidate_samples();
+                        self.camera.invalidate_samples();
                         self.notify("Control inserted without changing the curve");
                     }
                     Err(error) => self.notify(error),
@@ -191,7 +191,7 @@ impl Playground {
             if response.clicked_by(egui::PointerButton::Primary) {
                 if let Some(pos) = pointer {
                     self.draw_click(
-                        self.world(pos, r),
+                        self.camera.world(pos, r),
                         ScreenPoint::new(pos.x as f64, pos.y as f64),
                         r,
                         self.snapping(ui.input(|input| input.modifiers.shift)),
@@ -215,7 +215,7 @@ impl Playground {
             if response.clicked()
                 && let Some(pos) = pointer
             {
-                self.place_pulse(self.world(pos, r));
+                self.place_pulse(self.camera.world(pos, r));
             }
             return;
         }
@@ -224,7 +224,7 @@ impl Playground {
                 && let Some(pos) = pointer
             {
                 self.probe_placement_click(
-                    self.world(pos, r),
+                    self.camera.world(pos, r),
                     self.snapping(ui.input(|input| input.modifiers.shift)),
                 );
             }
@@ -258,7 +258,7 @@ impl Playground {
                 if let Some(hit) = self.hit_material_frame_gizmo(grab, r)
                     && let Some((region, start)) = self.selected_material_frame()
                 {
-                    let world = self.world(grab, r);
+                    let world = self.camera.world(grab, r);
                     self.editor.begin();
                     self.drag = Some(DragGesture::MaterialFrame {
                         region,
@@ -275,7 +275,7 @@ impl Playground {
                     return;
                 }
                 if let Some((hit, pivot)) = self.hit_transform_gizmo(grab, r) {
-                    let relative = self.world(pos, r) - pivot;
+                    let relative = self.camera.world(pos, r) - pivot;
                     self.drag = Some(match hit {
                         TransformGizmoHit::Move => {
                             self.editor.begin();
@@ -283,7 +283,7 @@ impl Playground {
                         }
                         TransformGizmoHit::Pivot => DragGesture::Pivot {
                             previous: self.gizmo_pivot.clone(),
-                            offset: pivot - self.world(pos, r),
+                            offset: pivot - self.camera.world(pos, r),
                         },
                         TransformGizmoHit::Rotate => {
                             self.editor.begin();
@@ -299,7 +299,7 @@ impl Playground {
                                 axis,
                                 pivot,
                                 start_distance: (Self::scale_drag_distance(axis, relative)
-                                    - GIZMO_PADDING as f64 / self.scale)
+                                    - GIZMO_PADDING as f64 / self.camera.scale)
                                     .max(1.0e-12),
                                 geometry: self.editor.document.model.draft.geometry.clone(),
                             }
@@ -310,7 +310,8 @@ impl Playground {
                 let screen = ScreenPoint::new(grab.x as f64, grab.y as f64);
                 let source = self.editor.document.model.source;
                 if source.enabled
-                    && self.screen(source.position, r).distance(grab) <= self.hit_tolerance(13.0)
+                    && self.camera.screen(source.position, r).distance(grab)
+                        <= self.hit_tolerance(13.0)
                 {
                     self.editor.begin();
                     self.drag = Some(DragGesture::Source);
@@ -332,7 +333,7 @@ impl Playground {
                         self.editor.begin();
                         self.drag = Some(DragGesture::Probe {
                             hit,
-                            grab: self.world(pos, r),
+                            grab: self.camera.world(pos, r),
                             original,
                         });
                     }
@@ -426,13 +427,13 @@ impl Playground {
         }
         if response.dragged_by(egui::PointerButton::Primary) {
             if let (Some(pos), Some(drag)) = (pointer, self.drag.clone()) {
-                let point = self.world(pos, r);
+                let point = self.camera.world(pos, r);
                 let snap = self.snapping(ui.input(|input| input.modifiers.shift));
                 let invalidates_geometry = !matches!(
                     &drag,
                     DragGesture::Marquee { .. } | DragGesture::Pivot { .. }
                 );
-                let step = self.snap_step();
+                let step = self.camera.snap_step();
                 let result = match drag {
                     DragGesture::Endpoint { curve, node, .. } => {
                         let point = if snap {
@@ -558,7 +559,7 @@ impl Playground {
                     } => {
                         let selected = self.selection.spans().cloned().unwrap_or_default();
                         let distance = (Self::scale_drag_distance(axis, point - pivot)
-                            - GIZMO_PADDING as f64 / self.scale)
+                            - GIZMO_PADDING as f64 / self.camera.scale)
                             .max(0.0);
                         let mut factor = (distance / start_distance).max(0.01);
                         if snap {
@@ -598,11 +599,12 @@ impl Playground {
                     DragGesture::Marquee { start, base, .. } => {
                         let operation = Self::marquee_operation(ui.input(|input| input.modifiers));
                         let hits = self
+                            .camera
                             .sampled
                             .as_ref()
                             .map(|sampled| {
                                 sampled.marquee_hits(
-                                    self.transform(r),
+                                    self.camera.transform(r),
                                     ScreenPoint::new(start.x as f64, start.y as f64),
                                     ScreenPoint::new(pos.x as f64, pos.y as f64),
                                 )
@@ -676,7 +678,7 @@ impl Playground {
                     self.message = error;
                 }
                 if invalidates_geometry {
-                    self.invalidate_samples();
+                    self.camera.invalidate_samples();
                 }
             }
         }
@@ -708,11 +710,12 @@ impl Playground {
                         let operation = Self::marquee_operation(release_modifiers);
                         let end = pointer.unwrap_or(current);
                         let hits = self
+                            .camera
                             .sampled
                             .as_ref()
                             .map(|sampled| {
                                 sampled.marquee_hits(
-                                    self.transform(r),
+                                    self.camera.transform(r),
                                     ScreenPoint::new(start.x as f64, start.y as f64),
                                     ScreenPoint::new(end.x as f64, end.y as f64),
                                 )
@@ -752,7 +755,7 @@ impl Playground {
                 } else {
                     self.selection = TopologySelection::None;
                     self.selected_probe = None;
-                    let point = self.world(pos, r);
+                    let point = self.camera.world(pos, r);
                     if let Some(index) = self.draft_face_assignment_at(point) {
                         self.select_face(index);
                     } else if let Some(region) = self.region_at(point) {

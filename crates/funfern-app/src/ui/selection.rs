@@ -49,7 +49,7 @@ impl Playground {
         let Some(mode) = self.probe_mode else {
             return;
         };
-        let step = self.snap_step();
+        let step = self.camera.snap_step();
         let point = if snap {
             Self::snap_point(raw, step)
         } else {
@@ -168,8 +168,8 @@ impl Playground {
     /// on the curve itself, and letting the generous handle radius win there
     /// made a selected curve impossible to move by its body.
     pub(super) fn topology_hit(&self, screen: ScreenPoint, r: egui::Rect) -> Option<TopologyHit> {
-        let sampled = self.sampled.as_ref()?;
-        let transform = self.transform(r);
+        let sampled = self.camera.sampled.as_ref()?;
+        let transform = self.camera.transform(r);
         let handles = self.editor.document.presentation.handles;
         let span_radius = self.hit_tolerance(9.0) as f64;
         if let Some(selected) = self.selection.spans().filter(|spans| !spans.is_empty()) {
@@ -220,7 +220,7 @@ impl Playground {
             .as_ref()
             .is_some_and(|(selection, _)| selection == &selected);
         DragGesture::Spans {
-            start: self.world(pos, r),
+            start: self.camera.world(pos, r),
             pivot: self
                 .gizmo_pivot_for(&selected, &curve_spans)
                 .unwrap_or_default(),
@@ -303,7 +303,7 @@ mod tests {
         point: Point2,
         slide: egui::Vec2,
     ) -> f64 {
-        let at = state.screen(point, viewport());
+        let at = state.camera.screen(point, viewport());
         let finger = |phase, pos| egui::Event::Touch {
             device_id: egui::TouchDeviceId(0),
             id: egui::TouchId(0),
@@ -491,7 +491,7 @@ mod tests {
             )
             .unwrap();
         test_support::settle(&mut state.editor);
-        state.invalidate_samples();
+        state.camera.invalidate_samples();
         state.refresh_samples(r);
         let geometry = &state.editor.document.model.draft.geometry;
         let spans = geometry
@@ -501,7 +501,7 @@ mod tests {
             .iter()
             .map(|span| TopologySpanTarget::Curve(span.id))
             .collect::<BTreeSet<_>>();
-        let inner = state.screen(Point2::new(-0.1, 0.8), r);
+        let inner = state.camera.screen(Point2::new(-0.1, 0.8), r);
         let beside = ScreenPoint::new(inner.x as f64 + 8.0, inner.y as f64);
         let on_dot = ScreenPoint::new(inner.x as f64 + 1.0, inner.y as f64);
         let is_handle = |hit: Option<TopologyHit>| matches!(hit, Some(TopologyHit::Handle { .. }));

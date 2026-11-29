@@ -42,13 +42,13 @@ impl Playground {
             },
         )
         .ok()?;
-        let center = self.screen(pivot, r);
+        let center = self.camera.screen(pivot, r);
         let radius = updates
             .iter()
             .map(|update| match update {
                 crate::topology_viewport::TopologyTransformUpdate::Control { point, .. }
                 | crate::topology_viewport::TopologyTransformUpdate::Vertex { point, .. } => {
-                    center.distance(self.screen(*point, r))
+                    center.distance(self.camera.screen(*point, r))
                 }
             })
             .fold(22.0_f32, f32::max)
@@ -58,7 +58,7 @@ impl Playground {
             .map(|update| match update {
                 crate::topology_viewport::TopologyTransformUpdate::Control { point, .. }
                 | crate::topology_viewport::TopologyTransformUpdate::Vertex { point, .. } => {
-                    (self.screen(*point, r).x - center.x).abs()
+                    (self.camera.screen(*point, r).x - center.x).abs()
                 }
             })
             .fold(22.0_f32, f32::max)
@@ -68,7 +68,7 @@ impl Playground {
             .map(|update| match update {
                 crate::topology_viewport::TopologyTransformUpdate::Control { point, .. }
                 | crate::topology_viewport::TopologyTransformUpdate::Vertex { point, .. } => {
-                    (self.screen(*point, r).y - center.y).abs()
+                    (self.camera.screen(*point, r).y - center.y).abs()
                 }
             })
             .fold(22.0_f32, f32::max)
@@ -170,7 +170,7 @@ impl Playground {
             // Only the candidates are clickable; everywhere else the click does
             // nothing and the cursor should not promise otherwise.
             return self
-                .draft_region_at(self.world(pos, r))
+                .draft_region_at(self.camera.world(pos, r))
                 .filter(|region| pending.choices.contains(region))
                 .map(|_| egui::CursorIcon::PointingHand);
         }
@@ -296,12 +296,12 @@ mod tests {
         let domain = state.editor.document.model.draft.geometry.domain;
 
         // Direction matters: the outer rectangle's corners and sides.
-        let corner = state.screen(domain.corners()[0], r);
+        let corner = state.camera.screen(domain.corners()[0], r);
         assert_eq!(
             state.hover_cursor(corner, r),
             Some(egui::CursorIcon::ResizeNeSw)
         );
-        let left_middle = state.screen(
+        let left_middle = state.camera.screen(
             Point2::new(domain.min_x, (domain.min_y + domain.max_y) * 0.5),
             r,
         );
@@ -310,7 +310,7 @@ mod tests {
             Some(egui::CursorIcon::ResizeHorizontal),
             "a bare outer side announces nothing on its own"
         );
-        let bottom_middle = state.screen(
+        let bottom_middle = state.camera.screen(
             Point2::new((domain.min_x + domain.max_x) * 0.5, domain.min_y),
             r,
         );
@@ -321,7 +321,7 @@ mod tests {
 
         // Open space keeps the plain arrow.
         assert_eq!(
-            state.hover_cursor(state.screen(Point2::default(), r), r),
+            state.hover_cursor(state.camera.screen(Point2::default(), r), r),
             None
         );
 
@@ -348,7 +348,7 @@ mod tests {
             )
             .unwrap();
         settle(&mut state);
-        state.invalidate_samples();
+        state.camera.invalidate_samples();
         state.refresh_samples(r);
         let control = match &state
             .editor
@@ -364,7 +364,7 @@ mod tests {
             CurveSpline::Closed(spline) => spline.controls()[0],
         };
         assert_eq!(
-            state.hover_cursor(state.screen(control, r), r),
+            state.hover_cursor(state.camera.screen(control, r), r),
             None,
             "a control point is its own announcement"
         );
@@ -384,13 +384,13 @@ mod tests {
             .collect::<BTreeSet<_>>();
         let midpoint = Point2::new(0.0, 0.3833);
         assert_eq!(
-            state.hover_cursor(state.screen(midpoint, r), r),
+            state.hover_cursor(state.camera.screen(midpoint, r), r),
             None,
             "an unselected span offers no move"
         );
         state.selection = TopologySelection::Spans(spans.clone());
         assert_eq!(
-            state.hover_cursor(state.screen(midpoint, r), r),
+            state.hover_cursor(state.camera.screen(midpoint, r), r),
             Some(egui::CursorIcon::Move)
         );
         // Widen the selection to include an outer side, which cannot move.
@@ -398,7 +398,7 @@ mod tests {
         blocked.insert(TopologySpanTarget::Outer(OuterSide::Bottom));
         state.selection = TopologySelection::Spans(blocked);
         assert_eq!(
-            state.hover_cursor(state.screen(midpoint, r), r),
+            state.hover_cursor(state.camera.screen(midpoint, r), r),
             None,
             "the cursor is absent exactly when the drag would do nothing"
         );
@@ -409,7 +409,7 @@ mod tests {
     fn modal_cursors_say_what_a_click_would_do() {
         let mut state = Playground::default();
         let r = viewport();
-        let centre = state.screen(Point2::default(), r);
+        let centre = state.camera.screen(Point2::default(), r);
         assert_eq!(state.modal_cursor(centre, r), None);
         state.pulse_mode = true;
         assert_eq!(
@@ -476,7 +476,7 @@ mod tests {
             )
             .unwrap();
         crate::ui::test_support::settle(&mut state.editor);
-        state.invalidate_samples();
+        state.camera.invalidate_samples();
         state.refresh_samples(r);
         state.selection = TopologySelection::Spans(
             state
@@ -513,7 +513,7 @@ mod tests {
         let DragGesture::Spans { start, pivot, .. } = state.span_drag(grip, r) else {
             panic!("the grip starts a span drag");
         };
-        assert!((start - state.world(grip, r)).norm() < 1.0e-9);
+        assert!((start - state.camera.world(grip, r)).norm() < 1.0e-9);
         let expected = state.transform_gizmo(r).unwrap().0;
         assert!(
             (pivot - expected).norm() < 1.0e-9,

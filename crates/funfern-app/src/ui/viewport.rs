@@ -9,8 +9,7 @@ use crate::topology_viewport::SampledTopologyGeometry;
 use crate::wave_gpu::{VectorOverlayDisplay, WaveDisplay, WaveGpuRequest};
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
-use bevy_egui::egui::{self, Color32, Pos2, Rect, Sense, Stroke};
-use funfern_core::*;
+use bevy_egui::egui::{self, Color32, Pos2, Rect, Sense};
 use std::sync::Arc;
 
 use super::*;
@@ -25,13 +24,13 @@ impl Playground {
         let available = ui.available_size();
         let (response, painter) = ui.allocate_painter(available, Sense::click_and_drag());
         let viewport = response.rect;
-        self.viewport_rect = viewport;
+        self.camera.viewport = viewport;
         self.refit(viewport);
         self.refresh_samples(viewport);
-        let transform = self.transform(viewport);
+        let transform = self.camera.transform(viewport);
         self.draw_solution(&painter, viewport, display, vector_display);
         if self.editor.document.presentation.grid {
-            self.draw_grid(&painter, viewport);
+            self.camera.draw_grid(&painter, viewport);
         }
         if matches!(self.editor.acceptance, TopologyAcceptance::Invalid(_))
             && self.editor.document.presentation.accepted_reference
@@ -51,7 +50,7 @@ impl Playground {
                 );
             }
         }
-        if let Some(sampled) = &self.sampled {
+        if let Some(sampled) = &self.camera.sampled {
             let color = if matches!(self.editor.acceptance, TopologyAcceptance::Invalid(_)) {
                 RED
             } else {
@@ -89,12 +88,13 @@ impl Playground {
                 .as_ref()
                 .and_then(|snapshot| {
                     snapshot.samples.iter().min_by(|left, right| {
-                        self.screen(left.point, viewport)
+                        self.camera
+                            .screen(left.point, viewport)
                             .distance(pointer)
-                            .total_cmp(&self.screen(right.point, viewport).distance(pointer))
+                            .total_cmp(&self.camera.screen(right.point, viewport).distance(pointer))
                     })
                 })
-            && self.screen(sample.point, viewport).distance(pointer) <= 14.0
+            && self.camera.screen(sample.point, viewport).distance(pointer) <= 14.0
         {
             let value = sample
                 .value(property)
@@ -112,56 +112,7 @@ impl Playground {
         self.handle_viewport_input(ui, &response, viewport);
         viewport
     }
-    /// Drawn over the field rather than under it. The field wash is opaque, so
-    /// a grid beneath it is only ever visible where nothing is meshed; these
-    /// lines tint instead, faint enough not to compete with the wave and light
-    /// enough to read on the dark base beside it.
-    /// The spacing and the world coordinates the grid draws at. Both axes walk
-    /// upwards from the lower corner of the view: `world` flips y, so the
-    /// bottom of the screen is the smaller world coordinate.
-    pub(super) fn grid_axes(&self, r: Rect, step: f64) -> (Vec<f64>, Vec<f64>) {
-        let minimum = self.world(r.left_bottom(), r);
-        let maximum = self.world(r.right_top(), r);
-        (
-            grid_lines(minimum.x, maximum.x, step),
-            grid_lines(minimum.y, maximum.y, step),
-        )
-    }
 
-    /// The lattice Shift lands on: the grid's own fine step, so what is drawn
-    /// is what a snapped position can reach.
-    pub(super) fn snap_step(&self) -> f64 {
-        grid_steps(self.scale).1
-    }
-    pub(super) fn draw_grid(&self, painter: &egui::Painter, r: Rect) {
-        let (step, fine) = grid_steps(self.scale);
-        let (columns, rows) = self.grid_axes(r, fine);
-        // The fine lattice is what Shift lands on, so it is drawn - faintly,
-        // because it is there to be aimed at rather than read.
-        let stroke = |value: f64| {
-            if value.abs() < fine * 0.1 {
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(148, 163, 184, 90))
-            } else if (value / step - (value / step).round()).abs() < 1.0e-6 {
-                Stroke::new(0.5, Color32::from_rgba_unmultiplied(148, 163, 184, 45))
-            } else {
-                Stroke::new(0.5, Color32::from_rgba_unmultiplied(148, 163, 184, 20))
-            }
-        };
-        for x in columns {
-            let sx = self.screen(Point2::new(x, 0.0), r).x;
-            painter.line_segment(
-                [Pos2::new(sx, r.top()), Pos2::new(sx, r.bottom())],
-                stroke(x),
-            );
-        }
-        for y in rows {
-            let sy = self.screen(Point2::new(0.0, y), r).y;
-            painter.line_segment(
-                [Pos2::new(r.left(), sy), Pos2::new(r.right(), sy)],
-                stroke(y),
-            );
-        }
-    }
     /// A reset zeroes the field and a mesh handoff renumbers it; both bump the
     /// solver's generation, and either can move the field's scale outright.
     /// Measuring a new field against the old reference would paint its first
@@ -179,9 +130,9 @@ impl Playground {
     /// of easing down at the release rate.
     pub(super) fn restart_exposures_after_handoff(&mut self, fresh: bool) {
         if fresh {
-            self.field_exposure.restart();
-            self.vector_overlay_exposure.restart();
-            self.clear_vector_overlay_filter();
+            self.field_display.exposure.restart();
+            self.vector_overlay.exposure.restart();
+            self.vector_overlay.clear_filter();
         }
     }
 
@@ -193,20 +144,8 @@ impl Playground {
     /// and every fiber and crystal after it painting black.
     pub(super) fn clear_exposures(&mut self) {
         self.restart_exposures_after_handoff(true);
-        self.field_exposure.clear();
-        self.vector_overlay_exposure.clear();
-    }
-
-    /// The integrated field `r` is another quantity than the field, in other
-    /// units, so switching between them starts the field's scale again rather
-    /// than measuring one against the other's loudest level. Keyed on what the
-    /// view asks for, not on which copy arrived this frame: a handoff can leave
-    /// a frame without `r`, and that must not cost the scale its history.
-    pub(super) fn follow_field_quantity(&mut self, integrated: bool) {
-        if integrated != self.field_exposure_integrated {
-            self.field_exposure.clear();
-            self.field_exposure_integrated = integrated;
-        }
+        self.field_display.exposure.clear();
+        self.vector_overlay.exposure.clear();
     }
 
     pub(super) fn refresh_vector_overlay(
@@ -225,8 +164,8 @@ impl Playground {
             .vector_overlay
             .resolved(self.editor.document.model.draft.physics);
         if mode == VectorOverlay::Off {
-            self.vector_overlay_previous_layout = None;
-            if self.vector_overlay_layout.take().is_some() || recorders.vector_overlay.is_some() {
+            self.vector_overlay.previous_layout = None;
+            if self.vector_overlay.layout.take().is_some() || recorders.vector_overlay.is_some() {
                 recorders.clear_vector_overlay(assets, commands);
             }
             return;
@@ -238,7 +177,7 @@ impl Playground {
         let Some((active, source)) = active else {
             return;
         };
-        if generation == 0 || !self.viewport_rect.is_positive() {
+        if generation == 0 || !self.camera.viewport.is_positive() {
             return;
         }
         let style = self
@@ -252,10 +191,10 @@ impl Playground {
             VectorOverlayStyle::Streamlines => streamline_lattice,
         };
         let Some((world_spacing, visible_bins)) = lattice(
-            self.scale,
+            self.camera.scale,
             self.editor.document.presentation.vector_overlay_density,
-            self.center,
-            self.viewport_rect,
+            self.camera.center,
+            self.camera.viewport,
         ) else {
             return;
         };
@@ -269,10 +208,10 @@ impl Playground {
         };
         // A lattice that could not be uploaded is not built again every
         // frame; another view, mesh or generation tries afresh.
-        if self.vector_overlay_failed.as_ref() == Some(&key) {
+        if self.vector_overlay.failed_layout.as_ref() == Some(&key) {
             return;
         }
-        if let Some(layout) = self.vector_overlay_layout.as_mut() {
+        if let Some(layout) = self.vector_overlay.layout.as_mut() {
             layout.frames_waited = layout.frames_waited.saturating_add(1);
         }
         // Keep at most one GPU lattice replacement in flight. Replacing its
@@ -282,15 +221,16 @@ impl Playground {
         // and a deadline in frames matter: a dropped/superseded readback must not leave
         // the coalescer waiting forever (reset used to be the only escape).
         let current_complete = self
-            .vector_overlay_layout
+            .vector_overlay
+            .layout
             .as_ref()
             .is_some_and(|layout| layout.matches(display));
-        if self.vector_overlay_layout.as_ref().is_some_and(|layout| {
+        if self.vector_overlay.layout.as_ref().is_some_and(|layout| {
             layout.key == key && (layout.points.is_empty() || current_complete)
         }) {
             return;
         }
-        if self.vector_overlay_layout.as_ref().is_some_and(|layout| {
+        if self.vector_overlay.layout.as_ref().is_some_and(|layout| {
             !layout.points.is_empty()
                 && !current_complete
                 && vector_overlay_revision_owned(
@@ -304,10 +244,10 @@ impl Playground {
         }) {
             return;
         }
-        if let Some(previous) = self.vector_overlay_layout.take()
+        if let Some(previous) = self.vector_overlay.layout.take()
             && previous.matches(display)
         {
-            self.vector_overlay_previous_layout = Some(previous);
+            self.vector_overlay.previous_layout = Some(previous);
         }
         let layout = match style {
             VectorOverlayStyle::Arrows => vector_overlay_layout,
@@ -323,11 +263,11 @@ impl Playground {
         let stencils = points.iter().map(|point| point.stencil).collect::<Vec<_>>();
         match source.vector_overlay(recorders, assets, commands, &stencils) {
             Ok(()) => {
-                self.vector_overlay_failed = None;
+                self.vector_overlay.failed_layout = None;
                 if points.is_empty() {
-                    self.vector_overlay_previous_layout = None;
+                    self.vector_overlay.previous_layout = None;
                 }
-                self.vector_overlay_layout = Some(VectorOverlayLayout {
+                self.vector_overlay.layout = Some(VectorOverlayLayout {
                     key,
                     revision: recorders.vector_overlay_revision(),
                     points,
@@ -339,9 +279,9 @@ impl Playground {
             // of the 2026-10-20 review).
             Err(error) => {
                 recorders.clear_vector_overlay(assets, commands);
-                self.vector_overlay_layout = None;
-                self.vector_overlay_previous_layout = None;
-                self.vector_overlay_failed = Some(key);
+                self.vector_overlay.layout = None;
+                self.vector_overlay.previous_layout = None;
+                self.vector_overlay.failed_layout = Some(key);
                 self.message = format!("The vector overlay could not be built: {error}");
                 self.unseen_error = true;
             }
@@ -370,7 +310,7 @@ mod tests {
         let mut coarse = crate::ui::test_support::with_baffles(&[]);
         let other = crate::ui::test_support::activate_at(&mut coarse, 0.4);
         state.editor.document.presentation.vector_overlay = VectorOverlay::RelativeEnergyFlow;
-        state.viewport_rect = crate::ui::test_support::viewport();
+        state.camera.viewport = crate::ui::test_support::viewport();
         let mut refresh = |state: &mut Playground| {
             world.resource_scope(|world, mut assets: Mut<Assets<ShaderBuffer>>| {
                 let mut queue = bevy::ecs::world::CommandQueue::default();
@@ -407,7 +347,7 @@ mod tests {
         let mut state = crate::ui::test_support::with_baffles(&[]);
         let active = crate::ui::test_support::activate(&mut state);
         state.editor.document.presentation.vector_overlay = VectorOverlay::RelativeEnergyFlow;
-        state.viewport_rect = crate::ui::test_support::viewport();
+        state.camera.viewport = crate::ui::test_support::viewport();
         let mut refresh = |state: &mut Playground, recorders: &mut WaveGpuRequest| {
             world.resource_scope(|world, mut assets: Mut<Assets<ShaderBuffer>>| {
                 let mut queue = bevy::ecs::world::CommandQueue::default();
@@ -454,20 +394,23 @@ mod tests {
     #[test]
     fn the_view_keeps_fitting_until_a_gesture_takes_the_camera() {
         let mut state = Playground {
-            fit: true,
+            camera: ViewCamera {
+                fit: true,
+                ..ViewCamera::default()
+            },
             ..Playground::default()
         };
         let context = viewport_context(&mut state);
         state.fit_view(viewport());
-        assert!(state.fit, "a fit leaves the fit on");
-        let fitted = state.scale;
+        assert!(state.camera.fit, "a fit leaves the fit on");
+        let fitted = state.camera.scale;
         state.fit_view(Rect::from_min_size(Pos2::ZERO, viewport().size() * 2.0));
         assert!(
-            (state.scale - 2.0 * fitted).abs() < 1.0e-9 * fitted,
+            (state.camera.scale - 2.0 * fitted).abs() < 1.0e-9 * fitted,
             "refitted to a window twice the size: {} from {fitted}",
-            state.scale
+            state.camera.scale
         );
-        assert!(state.fit);
+        assert!(state.camera.fit);
 
         // A pan with the secondary button takes the camera.
         let from = Pos2::new(400.0, 300.0);
@@ -487,8 +430,8 @@ mod tests {
             time += 0.05;
             viewport_frame(&mut state, &context, time, egui::Modifiers::NONE, events);
         }
-        assert!(!state.fit, "the pan took the camera");
-        let taken = state.center;
+        assert!(!state.camera.fit, "the pan took the camera");
+        let taken = state.camera.center;
         viewport_frame(
             &mut state,
             &context,
@@ -496,22 +439,28 @@ mod tests {
             egui::Modifiers::NONE,
             vec![],
         );
-        assert_eq!(state.center, taken, "and the view stays where it was put");
+        assert_eq!(
+            state.camera.center, taken,
+            "and the view stays where it was put"
+        );
     }
 
     #[test]
     fn the_grid_covers_both_axes_of_the_view() {
         // An 800x600 view at 300 pixels per world unit, centred on the origin.
         let state = Playground {
-            scale: 300.0,
-            center: Point2::default(),
+            camera: ViewCamera {
+                scale: 300.0,
+                center: Point2::default(),
+                ..ViewCamera::default()
+            },
             ..Playground::default()
         };
         let view = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
-        let (step, fine) = grid_steps(state.scale);
+        let (step, fine) = grid_steps(state.camera.scale);
         assert_eq!(step, 0.5, "70 px at this zoom lands on the half-unit");
         assert_eq!(fine, 0.1, "which divides into five");
-        let (columns, rows) = state.grid_axes(view, step);
+        let (columns, rows) = state.camera.grid_axes(view, step);
         assert_eq!(columns, vec![-1.5, -1.0, -0.5, 0.0, 0.5, 1.0]);
         assert_eq!(rows, vec![-1.0, -0.5, 0.0, 0.5, 1.0]);
         assert!(
@@ -524,7 +473,7 @@ mod tests {
             (step / fine - 5.0).abs() < 1.0e-9,
             "a half-unit divides in five"
         );
-        let (fine_columns, fine_rows) = state.grid_axes(view, fine);
+        let (fine_columns, fine_rows) = state.camera.grid_axes(view, fine);
         assert!(fine_columns.len() >= columns.len() * 4);
         assert!(fine_rows.len() >= rows.len() * 4);
 

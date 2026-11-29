@@ -35,7 +35,7 @@ impl Playground {
         let hit = weld_hit(
             compiled,
             &self.editor.document.model.draft.geometry,
-            self.transform(r),
+            self.camera.transform(r),
             pointer,
             self.hit_tolerance(14.0) as f64,
             None,
@@ -62,15 +62,15 @@ impl Playground {
         for edge in &compiled.topology.edges {
             painter.line_segment(
                 [
-                    self.screen(edge.points[0], r),
-                    self.screen(edge.points[1], r),
+                    self.camera.screen(edge.points[0], r),
+                    self.camera.screen(edge.points[1], r),
                 ],
                 stroke,
             );
         }
         for vertex in &compiled.topology.vertices {
             if vertex.authored.is_some() {
-                painter.circle_filled(self.screen(vertex.point, r), 5.0, GOLD);
+                painter.circle_filled(self.camera.screen(vertex.point, r), 5.0, GOLD);
             }
         }
         self.draw_vertexless_nodes(painter, r, None);
@@ -105,7 +105,11 @@ impl Playground {
                 let Some(point) = candidate.spline.node_point(index) else {
                     continue;
                 };
-                painter.circle_filled(self.screen(point, r), if is_end { 5.0 } else { 3.5 }, GOLD);
+                painter.circle_filled(
+                    self.camera.screen(point, r),
+                    if is_end { 5.0 } else { 3.5 },
+                    GOLD,
+                );
             }
         }
     }
@@ -116,7 +120,7 @@ impl Playground {
         hit: &AttachmentHit,
         dragged: Option<CurveId>,
     ) {
-        let point = self.screen(hit.point, r);
+        let point = self.camera.screen(hit.point, r);
         painter.circle_filled(point, 4.0, GOLD);
         painter.circle_stroke(point, 9.0, Stroke::new(2.0, GOLD));
         let label = match hit.attachment {
@@ -188,7 +192,7 @@ impl Playground {
         weld_hit(
             compiled,
             &self.editor.document.model.draft.geometry,
-            self.transform(r),
+            self.camera.transform(r),
             ScreenPoint::new(pos.x as f64, pos.y as f64),
             self.hit_tolerance(14.0) as f64,
             exclude,
@@ -260,7 +264,7 @@ impl Playground {
                     TopologySelection::Handle(TopologyHandle::Control { curve, control })
                 }),
         };
-        self.invalidate_samples();
+        self.camera.invalidate_samples();
         let what = match attachment {
             TopologyAttachment::LooseEnd { curve: other, .. } if other == curve => {
                 "Closed into a loop"
@@ -333,7 +337,7 @@ impl Playground {
             curve,
             control: detached.control,
         });
-        self.invalidate_samples();
+        self.camera.invalidate_samples();
         let mut parts = vec![format!(
             "Detached the {} of curve {}",
             if endpoint == 0 { "start" } else { "end" },

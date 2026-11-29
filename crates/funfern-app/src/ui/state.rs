@@ -1,24 +1,23 @@
 //! The editor resource itself: every piece of state one Playground carries,
 //! and the scene it starts on.
 
-use crate::document::{ProbeId, VectorOverlay};
-use crate::field_paint::FieldPaintTopology;
+use crate::document::ProbeId;
 use crate::files::FileEvent;
 use crate::material_overlay::{MaterialOverlayJob, MaterialOverlaySnapshot};
 use crate::recording::VideoRecorder;
 use crate::topology_editor::{TopologyDocument, TopologyEditor};
 use crate::topology_persistence::TopologyLoadCandidate;
 use crate::topology_runtime::{TopologyRuntime, TopologyToken};
-use crate::topology_viewport::{SampledTopologyGeometry, TopologySelection, TopologySpanTarget};
+use crate::topology_viewport::{TopologySelection, TopologySpanTarget};
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
-use bevy_egui::egui::{self, Rect};
+use bevy_egui::egui;
 use funfern_core::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, atomic::AtomicUsize};
 use std::sync::{
-    Arc, Mutex,
+    Mutex,
     mpsc::{self, Receiver, Sender},
 };
 
@@ -97,12 +96,12 @@ pub struct Playground {
     pub(super) touch_navigation: bool,
     pub(super) touch_active: bool,
     pub(super) suppress_touch_click: bool,
-    pub(super) center: Point2,
-    pub(super) scale: f64,
-    pub(super) fit: bool,
-    pub(super) sampled: Option<SampledTopologyGeometry>,
-    pub(super) sampled_revision: u64,
-    pub(super) sampled_scale: f64,
+    /// Where the view looks.
+    pub(super) camera: ViewCamera,
+    /// The vector overlay's lattice, filters and scale.
+    pub(super) vector_overlay: VectorOverlayView,
+    /// How the field is painted.
+    pub(super) field_display: FieldDisplay,
     pub(super) selected_side: CurveTraceSide,
     pub(super) transform_translation: Point2,
     pub(super) transform_rotation_degrees: f64,
@@ -291,56 +290,8 @@ pub struct Playground {
     pub(super) energy_readback: u64,
     pub(super) energy_updated: Instant,
     pub(super) full_snapshot_requested: Instant,
-    pub(super) viewport_rect: Rect,
-    /// Latest sampling lattice submitted to the GPU. Camera changes are
-    /// coalesced while this revision is in flight instead of continually
-    /// replacing the readback before it can complete.
-    pub(super) vector_overlay_layout: Option<VectorOverlayLayout>,
-    /// World-space lattice corresponding to the last completed readback. It
-    /// remains drawable while a camera/remesh replacement is in flight, so
-    /// arrows reproject with the view instead of blinking out.
-    pub(super) vector_overlay_previous_layout: Option<VectorOverlayLayout>,
-    /// The lattice whose upload failed, not built again.
-    pub(super) vector_overlay_failed: Option<VectorOverlayLayoutKey>,
-    /// The last material runtime a snapshot and the clock agreed on, which
-    /// the display reads through where they do not: after a generation
-    /// change and across a rebase the device runs the runtime it carried,
-    /// not the authored one (UI-3 of the 2026-10-20 review). A Reset starts
-    /// from the authored one again.
-    pub(super) display_material_runtime: Option<CanonicalMaterialRuntimeState>,
-    /// A Reset installed this generation: the exposures restart when its
-    /// first picture is on display, not while the outgoing field still is.
-    pub(super) exposure_restart_at_generation: Option<u64>,
     /// A browser background worker aborted, and the log has it.
     pub(super) background_failed: bool,
-    /// This frame's painted field fell back to the linear `Q/M`, for the log
-    /// (UI-19 of the 2026-10-20 review).
-    pub(super) display_fell_back: bool,
-    /// Presentation-only per-arrow filter state: the complementary field's
-    /// DC blocker or the energy flow's low-pass, whichever is drawn. It never
-    /// feeds the canonical solver or physical consumers.
-    pub(super) vector_overlay_filter_state: BTreeMap<u64, VectorFilterState>,
-    pub(super) vector_overlay_filter_owner: Option<VectorOverlayFilterOwner>,
-    pub(super) vector_overlay_filter_step: u64,
-    pub(super) vector_overlay_filter: Option<VectorFilter>,
-    pub(super) vector_overlay_mode: VectorOverlay,
-    pub(super) vector_overlay_exposure: AutoExposure,
-    /// The streamlines of the last frame, kept for their seeds, which the
-    /// next frame places first so the lines stay where they were.
-    pub(super) vector_overlay_streamlines: Streamlines,
-    /// How far the streamlines' dashes have drifted along the flow, in
-    /// screen pixels, and the simulated time they were last advanced at.
-    pub(super) streamline_dash_phase: f64,
-    pub(super) streamline_dash_time: Option<f64>,
-    pub(super) field_exposure: AutoExposure,
-    /// Whether `field_exposure` measures the integrated field `r` rather than
-    /// the field.
-    pub(super) field_exposure_integrated: bool,
-    /// Static field-surface geometry. Egui's ordinary mesh path recopies every
-    /// index every frame; the paint callback keeps this topology on the GPU.
-    pub(super) field_paint_topology: Option<Arc<FieldPaintTopology>>,
-    /// Reused by the field's quantile so a frame's sample costs no allocation.
-    pub(super) exposure_scratch: Vec<f64>,
     /// Wall-clock seconds since the previous frame, which is what the exposures
     /// release against so they behave the same at any frame rate.
     pub(super) frame_delta: f32,
@@ -453,12 +404,9 @@ impl Default for Playground {
             touch_navigation: false,
             touch_active: false,
             suppress_touch_click: false,
-            center: Point2::default(),
-            scale: 300.0,
-            fit: true,
-            sampled: None,
-            sampled_revision: u64::MAX,
-            sampled_scale: 0.0,
+            camera: ViewCamera::default(),
+            vector_overlay: VectorOverlayView::default(),
+            field_display: FieldDisplay::default(),
             selected_side: CurveTraceSide::Left,
             transform_translation: Point2::default(),
             transform_rotation_degrees: 0.0,
@@ -571,27 +519,7 @@ impl Default for Playground {
             energy_readback: 0,
             energy_updated: Instant::now(),
             full_snapshot_requested: Instant::now(),
-            viewport_rect: Rect::NOTHING,
-            vector_overlay_layout: None,
-            vector_overlay_previous_layout: None,
-            vector_overlay_failed: None,
-            display_material_runtime: None,
-            exposure_restart_at_generation: None,
             background_failed: false,
-            display_fell_back: false,
-            vector_overlay_filter_state: BTreeMap::new(),
-            vector_overlay_filter_owner: None,
-            vector_overlay_filter_step: u64::MAX,
-            vector_overlay_filter: None,
-            vector_overlay_mode: VectorOverlay::Off,
-            vector_overlay_exposure: AutoExposure::default(),
-            vector_overlay_streamlines: Streamlines::default(),
-            streamline_dash_phase: 0.0,
-            streamline_dash_time: None,
-            field_exposure: AutoExposure::default(),
-            field_exposure_integrated: false,
-            field_paint_topology: None,
-            exposure_scratch: Vec::new(),
             frame_delta: 0.0,
             frame_work_ended: None,
             frame_idle: std::time::Duration::ZERO,

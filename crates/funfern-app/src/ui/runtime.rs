@@ -136,9 +136,9 @@ impl Playground {
         // new generation replaced them, so a quieter scene's arrows stayed
         // faded for 16 s or more, or vanished (UI-12 of the 2026-10-20
         // review). A failed layout was the old scene's too.
-        self.vector_overlay_layout = None;
-        self.vector_overlay_previous_layout = None;
-        self.vector_overlay_failed = None;
+        self.vector_overlay.layout = None;
+        self.vector_overlay.previous_layout = None;
+        self.vector_overlay.failed_layout = None;
         self.reset_adaptation();
     }
 
@@ -527,10 +527,10 @@ impl Playground {
             self.drop_generation();
         }
         request.set_grid_scale_filter(self.editor.document.presentation.grid_scale_filter);
-        if let Some(generation) = self.exposure_restart_at_generation
+        if let Some(generation) = self.field_display.restart_at_generation
             && display.generation >= generation
         {
-            self.exposure_restart_at_generation = None;
+            self.field_display.restart_at_generation = None;
             self.restart_exposures_after_handoff(true);
         }
         // The runtime the display reads through until a snapshot and the
@@ -539,7 +539,7 @@ impl Playground {
             && let Some(temporal) = &active.canonical_temporal_operator
             && let Some(runtime) = display.accepted_material_runtime(&temporal.initial_runtime())
         {
-            self.display_material_runtime = Some(runtime);
+            self.field_display.material_runtime = Some(runtime);
         }
         self.finish_source_commit(request);
         // Before any press goes out, so that it reads where the medium is.
@@ -1008,7 +1008,7 @@ impl Playground {
                         self.amr_last_started = None;
                         self.amr.energy_peak = 0.0;
                         // A Reset runs the authored runtime from the start.
-                        self.display_material_runtime = None;
+                        self.field_display.material_runtime = None;
                         self.restart_probe_traces();
                         // The outgoing field stays on display until the zeroed
                         // generation's first picture arrives; the scale
@@ -1016,7 +1016,7 @@ impl Playground {
                         // of its peak repainted at about 76% for a tenth of a
                         // second (UI-13 of the 2026-10-20 review). It restarts
                         // when the picture does.
-                        self.exposure_restart_at_generation = Some(request.generation());
+                        self.field_display.restart_at_generation = Some(request.generation());
                     }
                     // A zero state the running generation cannot be compiled
                     // for is a defect's failure. Unreported, Reset did nothing,
@@ -1308,7 +1308,7 @@ impl Playground {
                 // co-energy, not the quadratic form, and an oscillator's
                 // integrated field stores `Σ m₀V(r)`; the gap and pole stores
                 // are unchanged by either.
-                let held = self.display_material_runtime.as_ref();
+                let held = self.field_display.material_runtime.as_ref();
                 let view = super::stored_energy_view(active, display, held);
                 // A snapshot the clock does not agree with is read through a
                 // runtime that may not be the solver's: its energy is held
@@ -1431,8 +1431,8 @@ impl Playground {
         {
             self.coordinator.experiment_mark = None;
             self.amr.mark_experiment();
-            self.field_exposure.mark_experiment();
-            self.vector_overlay_exposure.mark_experiment();
+            self.field_display.exposure.mark_experiment();
+            self.vector_overlay.exposure.mark_experiment();
         }
     }
 
@@ -2429,7 +2429,7 @@ mod tests {
     fn an_experiment_begins_with_the_readback_that_holds_its_event() {
         let mut state = Playground::default();
         state.amr.energy_peak = 5.0;
-        state.field_exposure.update(1.0, 0.0);
+        state.field_display.exposure.update(1.0, 0.0);
         state.coordinator.experiment_mark = Some(7);
         let mut display = CanonicalGpuDisplay::default();
         display.clock = Some(crate::canonical_gpu::CanonicalGpuDisplayClock {
@@ -2449,8 +2449,8 @@ mod tests {
         state.land_experiment_mark(&display);
         assert_eq!(state.amr.energy_peak, 0.0);
         assert_eq!(state.coordinator.experiment_mark, None);
-        state.field_exposure.update(1.0e-3, 0.0);
-        assert_eq!(state.field_exposure.visibility(1.0e-3), 1.0);
+        state.field_display.exposure.update(1.0e-3, 0.0);
+        assert_eq!(state.field_display.exposure.visibility(1.0e-3), 1.0);
     }
 
     /// A Reset zeroes the field on the GPU, but the outgoing field stays on
@@ -2488,9 +2488,9 @@ mod tests {
         let mut state = Playground::default();
         settle(&mut state.editor);
         activate(&mut state);
-        state.field_exposure.update(3.0e-2, 0.016);
+        state.field_display.exposure.update(3.0e-2, 0.016);
         let residue = 3.8e-6;
-        let held = state.field_exposure.update(residue, 0.016).unwrap();
+        let held = state.field_display.exposure.update(residue, 0.016).unwrap();
         assert!(residue / held < 0.01, "the residue was not already dark");
 
         state.coordinator.requested_revision = Some(state.editor.revision);
@@ -2504,7 +2504,7 @@ mod tests {
             state.message
         );
         // The outgoing field is still what the display shows.
-        let after = state.field_exposure.update(residue, 0.016).unwrap();
+        let after = state.field_display.exposure.update(residue, 0.016).unwrap();
         assert!(
             residue / after < 0.01,
             "the outgoing field was magnified to {:.0}%",
@@ -2515,13 +2515,13 @@ mod tests {
         // way, since the remembered peak holds the quiet floor above dust, so
         // the mechanism is what is checked.
         assert!(
-            state.exposure_restart_at_generation.is_some(),
+            state.field_display.restart_at_generation.is_some(),
             "the restart waits for the picture"
         );
         display.generation = request.generation();
         frame(&mut state, &mut request, &display);
         assert!(
-            state.exposure_restart_at_generation.is_none(),
+            state.field_display.restart_at_generation.is_none(),
             "the picture arrived and the scale restarted"
         );
     }
@@ -2835,7 +2835,7 @@ mod tests {
         let (field, fell_back) = super::super::primary_field(&active, &display, None, &wild, clock);
         assert!(fell_back, "a flux past the bound has no field");
         assert!(field.iter().all(|value| (*value - 50.0).abs() < 1.0e-3));
-        state.display_fell_back = fell_back;
+        state.field_display.fell_back = fell_back;
         state.record_events(1.0);
         assert_eq!(state.events.len(), 1, "{:?}", state.events);
         assert_eq!(state.events[0].source, EventSource::Display);

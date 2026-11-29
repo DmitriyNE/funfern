@@ -43,11 +43,11 @@ impl Playground {
         }
         let domain = model.draft.geometry.domain;
         let inset = model.far_field.inset;
-        let min = self.screen(
+        let min = self.camera.screen(
             Point2::new(domain.min_x + inset, domain.max_y - inset),
             viewport,
         );
-        let max = self.screen(
+        let max = self.camera.screen(
             Point2::new(domain.max_x - inset, domain.min_y + inset),
             viewport,
         );
@@ -71,7 +71,7 @@ impl Playground {
         &self,
         target: &TopologyBoundaryProbeTarget,
     ) -> Vec<Point2> {
-        let Some(sampled) = &self.sampled else {
+        let Some(sampled) = &self.camera.sampled else {
             return vec![];
         };
         let mut path = Vec::new();
@@ -139,12 +139,13 @@ impl Playground {
             .filter(|probe| self.probe_visible(&probe.target))
             .find_map(|probe| match &probe.target {
                 TopologyProbeTarget::Point(position) => {
-                    (self.screen(*position, viewport).distance(point) <= self.hit_tolerance(13.0))
-                        .then_some(ProbeHit::Point(probe.id))
+                    (self.camera.screen(*position, viewport).distance(point)
+                        <= self.hit_tolerance(13.0))
+                    .then_some(ProbeHit::Point(probe.id))
                 }
                 TopologyProbeTarget::Segment { start, end, .. } => {
-                    let a = self.screen(*start, viewport);
-                    let b = self.screen(*end, viewport);
+                    let a = self.camera.screen(*start, viewport);
+                    let b = self.camera.screen(*end, viewport);
                     if a.distance(point) <= self.hit_tolerance(13.0) {
                         Some(ProbeHit::SegmentEndpoint(probe.id, true))
                     } else if b.distance(point) <= self.hit_tolerance(13.0) {
@@ -157,12 +158,13 @@ impl Playground {
                 }
                 TopologyProbeTarget::Boundary(target) => {
                     let badge = Self::polyline_midpoint(&self.boundary_probe_polyline(target))?;
-                    (self.screen(badge, viewport).distance(point) <= self.hit_tolerance(13.0))
-                        .then_some(ProbeHit::Boundary(probe.id))
+                    (self.camera.screen(badge, viewport).distance(point)
+                        <= self.hit_tolerance(13.0))
+                    .then_some(ProbeHit::Boundary(probe.id))
                 }
                 TopologyProbeTarget::AreaDisk { center, radius } => {
-                    let center = self.screen(*center, viewport);
-                    let radius = (radius * self.scale) as f32;
+                    let center = self.camera.screen(*center, viewport);
+                    let radius = (radius * self.camera.scale) as f32;
                     let handle = center + egui::vec2(radius, 0.0);
                     if handle.distance(point) <= self.hit_tolerance(13.0) {
                         Some(ProbeHit::AreaDiskRadius(probe.id))
@@ -174,8 +176,9 @@ impl Playground {
                 }
                 TopologyProbeTarget::AreaRegion(_) => {
                     let anchor = self.probe_anchors.get(&probe.id).copied()?;
-                    (self.screen(anchor, viewport).distance(point) <= self.hit_tolerance(15.0))
-                        .then_some(ProbeHit::AreaRegion(probe.id))
+                    (self.camera.screen(anchor, viewport).distance(point)
+                        <= self.hit_tolerance(15.0))
+                    .then_some(ProbeHit::AreaRegion(probe.id))
                 }
             })
     }
@@ -205,7 +208,7 @@ impl Playground {
         delta: Point2,
         snap: bool,
     ) {
-        let step = self.snap_step();
+        let step = self.camera.snap_step();
         let place = |point: Point2| {
             if snap {
                 Self::snap_point(point + delta, step)
@@ -686,7 +689,7 @@ mod tests {
             )
             .unwrap();
         state.refresh_samples(viewport());
-        assert!(state.sampled.is_some());
+        assert!(state.camera.sampled.is_some());
 
         for probe in state.editor.document.model.probes.clone() {
             let badge = state
@@ -758,7 +761,7 @@ mod tests {
         let line = id_of(&state, "Line");
         let disk = id_of(&state, "Disk");
 
-        let at = |state: &Playground, world: Point2| state.screen(world, viewport());
+        let at = |state: &Playground, world: Point2| state.camera.screen(world, viewport());
         assert_eq!(
             state.hit_probe(at(&state, Point2::new(0.2, 0.1)), viewport()),
             Some(ProbeHit::Point(point))
@@ -816,7 +819,10 @@ mod tests {
         };
         let mut state = Playground {
             probe_mode: Some(ProbePlacement::Point),
-            scale: 400.0,
+            camera: ViewCamera {
+                scale: 400.0,
+                ..ViewCamera::default()
+            },
             ..Playground::default()
         };
         state.probe_placement_click(Point2::new(0.117, -0.233), true);

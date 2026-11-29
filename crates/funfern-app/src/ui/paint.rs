@@ -51,7 +51,8 @@ impl Playground {
                 let color = amr_target_color(fraction, alpha);
                 let first = targets.vertices.len() as u32;
                 for index in triangle.vertices {
-                    targets.colored_vertex(self.screen(mesh.vertices[index].point, r), color);
+                    targets
+                        .colored_vertex(self.camera.screen(mesh.vertices[index].point, r), color);
                 }
                 targets.add_triangle(first, first + 1, first + 2);
             }
@@ -77,7 +78,7 @@ impl Playground {
                             .map(|fraction| overlay_property_color(property, fraction, alpha))
                     })
                     .unwrap_or(Color32::from_rgba_unmultiplied(255, 73, 91, alpha.max(150)));
-                values.colored_vertex(self.screen(sample.point, r), color);
+                values.colored_vertex(self.camera.screen(sample.point, r), color);
             }
             for triangle in &snapshot.triangles {
                 values.add_triangle(triangle[0], triangle[1], triangle[2]);
@@ -97,7 +98,7 @@ impl Playground {
                         .scene
                         .region(sample.region)
                         .map_or(0.0, |region| region.frame.angle_radians);
-                    let center = self.screen(sample.point, r);
+                    let center = self.camera.screen(sample.point, r);
                     let direction = egui::vec2(angle.cos() as f32, -angle.sin() as f32) * 7.0;
                     painter.line_segment(
                         [center - direction, center + direction],
@@ -158,7 +159,7 @@ impl Playground {
             // latest full snapshot until the first copy lands.
             let nodes = active.operator.degrees_of_freedom();
             let integrated_shown = self.integrated_field_shown();
-            self.follow_field_quantity(integrated_shown);
+            self.field_display.follow_quantity(integrated_shown);
             let integrated = integrated_shown
                 .then(|| {
                     [
@@ -178,11 +179,11 @@ impl Playground {
             let level = exposure_level(
                 &field_values,
                 FIELD_EXPOSURE_QUANTILE,
-                &mut self.exposure_scratch,
+                &mut self.field_display.scratch,
             );
-            let reference = self.field_exposure.update(level, self.frame_delta);
+            let reference = self.field_display.exposure.update(level, self.frame_delta);
             let visibility = if presentation.field_auto_exposure {
-                self.field_exposure.visibility(level)
+                self.field_display.exposure.visibility(level)
             } else {
                 1.0
             };
@@ -201,11 +202,16 @@ impl Playground {
             || presentation.mesh
             || presentation.mesh_boundaries
         {
-            if self.field_paint_topology.as_ref().is_none_or(|topology| {
-                topology.mesh_revision != active.mesh.mesh_revision
-                    || topology.positions.len() != active.operator.degrees_of_freedom()
-                    || topology.triangles.len() != mesh.triangles.len()
-            }) {
+            if self
+                .field_display
+                .paint_topology
+                .as_ref()
+                .is_none_or(|topology| {
+                    topology.mesh_revision != active.mesh.mesh_revision
+                        || topology.positions.len() != active.operator.degrees_of_freedom()
+                        || topology.triangles.len() != mesh.triangles.len()
+                })
+            {
                 let mut indices = Vec::with_capacity(active.operator.element_nodes().len() * 18);
                 for nodes in active.operator.element_nodes() {
                     for [a, b] in [[0, 3], [3, 1], [1, 4], [4, 2], [2, 5], [5, 0]] {
@@ -236,17 +242,17 @@ impl Playground {
                     triangles: triangles.into(),
                     edges: edges.into(),
                 });
-                self.field_paint_topology = Some(replacement);
+                self.field_display.paint_topology = Some(replacement);
             }
             painter.add(
                 FieldPaintCallback {
-                    topology: self.field_paint_topology.as_ref().unwrap().clone(),
+                    topology: self.field_display.paint_topology.as_ref().unwrap().clone(),
                     values: field_values,
                     overlay_colors: categorical_colors,
-                    world_center: [self.center.x as f32, self.center.y as f32],
+                    world_center: [self.camera.center.x as f32, self.camera.center.y as f32],
                     world_to_clip: [
-                        (2.0 * self.scale / f64::from(r.width())) as f32,
-                        (2.0 * self.scale / f64::from(r.height())) as f32,
+                        (2.0 * self.camera.scale / f64::from(r.width())) as f32,
+                        (2.0 * self.camera.scale / f64::from(r.height())) as f32,
                     ],
                     point_to_clip: [2.0 / r.width(), 2.0 / r.height()],
                     color_scale,
@@ -262,11 +268,13 @@ impl Playground {
             .resolved(active.bundle.authored.physics);
         if mode != VectorOverlay::Off {
             let layout = self
-                .vector_overlay_layout
+                .vector_overlay
+                .layout
                 .as_ref()
                 .filter(|layout| layout.matches(vector_display))
                 .or_else(|| {
-                    self.vector_overlay_previous_layout
+                    self.vector_overlay
+                        .previous_layout
                         .as_ref()
                         .filter(|layout| layout.matches(vector_display))
                 })
@@ -299,7 +307,7 @@ impl Playground {
                             };
                             (
                                 point.key,
-                                self.screen(point.point, r),
+                                self.camera.screen(point.point, r),
                                 value,
                                 sample.pre_filter_complementary,
                             )
@@ -320,19 +328,9 @@ impl Playground {
                 vector_display.absolute_time,
             );
         } else {
-            self.clear_vector_overlay_filter();
-            self.vector_overlay_filter = None;
+            self.vector_overlay.clear_filter();
+            self.vector_overlay.filter = None;
         }
-    }
-
-    /// Drops every arrow's filter history and the mesh it belonged to, and
-    /// the streamlines' seeds with them.
-    pub(super) fn clear_vector_overlay_filter(&mut self) {
-        self.vector_overlay_filter_state.clear();
-        self.vector_overlay_filter_owner = None;
-        self.vector_overlay_filter_step = u64::MAX;
-        self.vector_overlay_streamlines.lines.clear();
-        self.streamline_dash_time = None;
     }
 
     /// Filters and draws the overlay's samples, `(key, screen origin, value,
@@ -355,11 +353,11 @@ impl Playground {
         let mode = settings
             .vector_overlay
             .resolved(self.editor.document.model.draft.physics);
-        if self.vector_overlay_mode != mode {
-            self.clear_vector_overlay_filter();
-            self.vector_overlay_filter = None;
-            self.vector_overlay_exposure.clear();
-            self.vector_overlay_mode = mode;
+        if self.vector_overlay.mode != mode {
+            self.vector_overlay.clear_filter();
+            self.vector_overlay.filter = None;
+            self.vector_overlay.exposure.clear();
+            self.vector_overlay.mode = mode;
         }
         let filter = match mode {
             VectorOverlay::ComplementaryField if settings.vector_overlay_ac_coupled => {
@@ -370,10 +368,10 @@ impl Playground {
             }
             _ => None,
         };
-        if self.vector_overlay_filter != filter {
-            self.clear_vector_overlay_filter();
-            self.vector_overlay_exposure.clear();
-            self.vector_overlay_filter = filter;
+        if self.vector_overlay.filter != filter {
+            self.vector_overlay.clear_filter();
+            self.vector_overlay.exposure.clear();
+            self.vector_overlay.filter = filter;
         }
         let magnitudes_of = |samples: &[(u64, Pos2, Point2, Point2)]| {
             samples
@@ -393,7 +391,7 @@ impl Playground {
         let remap_radius = settings.vector_overlay_density * 1.5;
         match filter {
             Some(filter) => {
-                self.retain_vector_overlay_filter_owner(
+                self.vector_overlay.retain_filter_owner(
                     filter,
                     owner,
                     &samples,
@@ -402,13 +400,13 @@ impl Playground {
                     remap_radius,
                 );
                 match filter {
-                    VectorFilter::AcCoupled => self.ac_couple_vector_samples(
+                    VectorFilter::AcCoupled => self.vector_overlay.ac_couple(
                         &mut samples,
                         completed_steps,
                         absolute_time,
                         resident_filter_boundary(self.grid_filter_running(), completed_steps),
                     ),
-                    VectorFilter::LowPass => self.low_pass_vector_samples(
+                    VectorFilter::LowPass => self.vector_overlay.low_pass(
                         &mut samples,
                         completed_steps,
                         absolute_time,
@@ -418,9 +416,9 @@ impl Playground {
                 }
             }
             None => {
-                self.vector_overlay_filter_state.clear();
-                self.vector_overlay_filter_owner = Some(owner);
-                self.vector_overlay_filter_step = completed_steps;
+                self.vector_overlay.filter_state.clear();
+                self.vector_overlay.filter_owner = Some(owner);
+                self.vector_overlay.filter_step = completed_steps;
             }
         }
         let mut magnitudes = raw_magnitudes.unwrap_or_else(|| magnitudes_of(&samples));
@@ -430,12 +428,13 @@ impl Playground {
         magnitudes.sort_by(f64::total_cmp);
         let instantaneous = magnitudes[(magnitudes.len() - 1) * 9 / 10];
         let Some(reference) = self
-            .vector_overlay_exposure
+            .vector_overlay
+            .exposure
             .update(instantaneous, self.frame_delta)
         else {
             return;
         };
-        let visibility = self.vector_overlay_exposure.visibility(instantaneous);
+        let visibility = self.vector_overlay.exposure.visibility(instantaneous);
         // Below this point even the longest possible arrow is sub-pixel. Do
         // not normalize its direction: f32 residue has no stable direction,
         // so drawing it only turns numerical noise into visible twitching.
@@ -499,7 +498,7 @@ impl Playground {
         absolute_time: f64,
     ) {
         let settings = self.editor.document.presentation;
-        let scale = self.scale;
+        let scale = self.camera.scale;
         if !(scale.is_finite() && scale > 0.0 && viewport.is_positive()) {
             return;
         }
@@ -507,13 +506,13 @@ impl Playground {
             world_spacing,
             samples
                 .iter()
-                .map(|(_, origin, value, _)| (self.world(*origin, viewport), *value)),
+                .map(|(_, origin, value, _)| (self.camera.world(*origin, viewport), *value)),
         ) else {
             return;
         };
         let corners = [
-            self.world(viewport.min, viewport),
-            self.world(viewport.max, viewport),
+            self.camera.world(viewport.min, viewport),
+            self.camera.world(viewport.max, viewport),
         ];
         let view = WorldRect {
             min: Point2::new(
@@ -536,7 +535,7 @@ impl Playground {
         // The walls and baffles the lines may not cross, from the spans the
         // viewport already samples for drawing.
         let mut barriers = Barriers::new(separation);
-        if let Some(sampled) = &self.sampled {
+        if let Some(sampled) = &self.camera.sampled {
             for span in &sampled.spans {
                 if self.span_blocks_flow(span.target) {
                     let points = span
@@ -548,25 +547,26 @@ impl Playground {
                 }
             }
         }
-        self.vector_overlay_streamlines
+        self.vector_overlay
+            .streamlines
             .place(&lattice, &parameters, &view, &barriers);
         if absolute_time.is_finite() {
-            if let Some(last) = self.streamline_dash_time {
+            if let Some(last) = self.vector_overlay.dash_time {
                 let elapsed = (absolute_time - last).clamp(0.0, 1.0);
-                self.streamline_dash_phase = (self.streamline_dash_phase
+                self.vector_overlay.dash_phase = (self.vector_overlay.dash_phase
                     + elapsed * STREAMLINE_DASH_SPEED)
                     .rem_euclid(STREAMLINE_DASH_PERIOD);
             }
-            self.streamline_dash_time = Some(absolute_time);
+            self.vector_overlay.dash_time = Some(absolute_time);
         }
-        let phase = self.streamline_dash_phase;
+        let phase = self.vector_overlay.dash_phase;
         let stroke_color = |alpha: u8| Color32::from_rgba_unmultiplied(116, 232, 210, alpha);
-        for line in &self.vector_overlay_streamlines.lines {
+        for line in &self.vector_overlay.streamlines.lines {
             let screen = line
                 .points
                 .iter()
                 .map(|point| {
-                    let at = self.screen(*point, viewport);
+                    let at = self.camera.screen(*point, viewport);
                     Point2::new(f64::from(at.x), f64::from(at.y))
                 })
                 .collect::<Vec<_>>();
@@ -591,7 +591,10 @@ impl Playground {
                 };
                 let middle = first.lerp(*last, 0.5);
                 let magnitude = lattice
-                    .sample(self.world(Pos2::new(middle.x as f32, middle.y as f32), viewport))
+                    .sample(
+                        self.camera
+                            .world(Pos2::new(middle.x as f32, middle.y as f32), viewport),
+                    )
                     .map_or(0.0, Point2::norm);
                 // The exposed strength, as the arrows' length is, over a
                 // floor: a short arrow is still a full stroke, where a dash
@@ -654,216 +657,6 @@ impl Playground {
         }
     }
 
-    /// Keeps the arrows' filter history across a solver handoff on the same
-    /// mesh and physics, carries it to the nearest new sample across a
-    /// same-physics remesh, and drops it for anything else.
-    pub(super) fn retain_vector_overlay_filter_owner(
-        &mut self,
-        filter: VectorFilter,
-        owner: VectorOverlayFilterOwner,
-        samples: &[(u64, Pos2, Point2, Point2)],
-        completed_steps: u64,
-        absolute_time: f64,
-        remap_radius: f32,
-    ) {
-        if self.vector_overlay_filter_owner != Some(owner) {
-            let compatible_remesh = self
-                .vector_overlay_filter_owner
-                .is_some_and(|previous| previous.physics == owner.physics)
-                && completed_steps >= self.vector_overlay_filter_step
-                && absolute_time.is_finite();
-            if compatible_remesh {
-                let previous = std::mem::take(&mut self.vector_overlay_filter_state);
-                let grid = OriginGrid::new(previous.values(), remap_radius);
-                for (key, origin, value, _) in samples {
-                    if let Some(state) = grid.nearest(*origin) {
-                        let elapsed = (absolute_time - state.time).max(0.0);
-                        // Remeshing is a zero-duration representation change.
-                        // The raw input is rebased to the transferred new
-                        // sample either way; the visible AC state is carried
-                        // through its own decay, and the average is carried
-                        // whole, since it is of the same flow on the new mesh.
-                        let output = match filter {
-                            VectorFilter::AcCoupled => {
-                                state.output * (-VECTOR_DC_REJECTION_RATE * elapsed).exp()
-                            }
-                            VectorFilter::LowPass => state.output,
-                        };
-                        self.vector_overlay_filter_state.insert(
-                            *key,
-                            VectorFilterState {
-                                input: *value,
-                                output,
-                                inner: state.inner,
-                                step: completed_steps,
-                                time: absolute_time,
-                                origin: *origin,
-                            },
-                        );
-                    }
-                }
-                self.vector_overlay_filter_step = completed_steps;
-            } else {
-                self.vector_overlay_filter_state.clear();
-                self.vector_overlay_filter_step = u64::MAX;
-            }
-            self.vector_overlay_filter_owner = Some(owner);
-        }
-    }
-
-    /// Removes only the slowly varying presentation baseline from the sampled
-    /// complementary field. The exact pole and trapezoidal input difference
-    /// keep the corner stable across solver steps and readback batching without
-    /// attenuating ordinary source frequencies.
-    pub(super) fn ac_couple_vector_samples(
-        &mut self,
-        samples: &mut [(u64, Pos2, Point2, Point2)],
-        completed_steps: u64,
-        absolute_time: f64,
-        maintenance_discontinuity: bool,
-    ) {
-        let restarted = self.vector_overlay_filter_step == u64::MAX
-            || completed_steps < self.vector_overlay_filter_step
-            || !absolute_time.is_finite();
-        if restarted {
-            self.vector_overlay_filter_state.clear();
-        }
-        for (key, origin, value, pre_filter_value) in samples {
-            match self.vector_overlay_filter_state.entry(*key) {
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(VectorFilterState {
-                        input: *value,
-                        output: Point2::default(),
-                        inner: Default::default(),
-                        step: completed_steps,
-                        time: absolute_time,
-                        origin: *origin,
-                    });
-                    // A newly visible physical sample has no temporal history.
-                    // Passing its first value through would interpret an
-                    // unknown DC baseline as AC and flash whenever the view
-                    // moves. Start silent; subsequent accepted samples provide
-                    // the temporal difference the high-pass actually knows.
-                    *value = Point2::default();
-                }
-                std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    let state = entry.get_mut();
-                    state.origin = *origin;
-                    if completed_steps > state.step {
-                        // The two-f32 clock is substantially more precise than
-                        // one absolute f32, but a clock rebase can still round
-                        // its reconstructed value a hair backwards. Step order
-                        // is authoritative; clamp only that rounding residue.
-                        let elapsed = (absolute_time - state.time).max(0.0);
-                        let pole = (-VECTOR_DC_REJECTION_RATE * elapsed).exp();
-                        if maintenance_discontinuity {
-                            // First advance through the ordinary evolution up
-                            // to the pre-filter endpoint, then rebase the input
-                            // to the post-filter value without presenting the
-                            // zero-duration numerical correction as a wave.
-                            let input_gain = 0.5 * (1.0 + pole);
-                            state.output = state.output * pole
-                                + (*pre_filter_value - state.input) * input_gain;
-                        } else {
-                            let input_gain = 0.5 * (1.0 + pole);
-                            state.output =
-                                state.output * pole + (*value - state.input) * input_gain;
-                        }
-                        state.input = *value;
-                        state.step = completed_steps;
-                        state.time = absolute_time;
-                    }
-                    *value = state.output;
-                }
-            }
-        }
-        if restarted || completed_steps > self.vector_overlay_filter_step {
-            self.vector_overlay_filter_step = completed_steps;
-        }
-    }
-
-    /// Averages the sampled energy flow below the corner `rate` (radians per
-    /// simulated second), presentation only. `VECTOR_LOW_PASS_STAGES`
-    /// identical first-order stages, advanced by the chain's exact response
-    /// to the new sample held over the simulated time since the previous
-    /// readback, so the corner does not move with readback cadence or
-    /// simulation speed.
-    ///
-    /// A key without history would take the whole settle time to grow in
-    /// from silence, and every key is new when the spacing changes, since
-    /// the spacing is in the key, so it seeds instead from the nearest arrow
-    /// updated at the previous readback within `remap_radius`: a changed
-    /// spacing or a pan keeps the picture, and the seed converges from
-    /// there. With no such neighbour it starts silent and grows in as the
-    /// average forms, which is the honest picture of a first enable. A key
-    /// that left the lattice and came back is seeded the same way: its
-    /// history is of the flow when it left, and advanced across the gap in
-    /// one jump it flashed at nearly the raw flow (UI-22 of the 2026-10-20
-    /// review).
-    pub(super) fn low_pass_vector_samples(
-        &mut self,
-        samples: &mut [(u64, Pos2, Point2, Point2)],
-        completed_steps: u64,
-        absolute_time: f64,
-        rate: f64,
-        remap_radius: f32,
-    ) {
-        let restarted = self.vector_overlay_filter_step == u64::MAX
-            || completed_steps < self.vector_overlay_filter_step
-            || !absolute_time.is_finite();
-        if restarted {
-            self.vector_overlay_filter_state.clear();
-        }
-        // Seeds are chosen before any arrow is updated, so the order of the
-        // samples does not decide which arrows count as live.
-        let previous_step = self.vector_overlay_filter_step;
-        let live = OriginGrid::new(
-            self.vector_overlay_filter_state
-                .values()
-                .filter(|state| state.step == previous_step),
-            remap_radius,
-        );
-        let seeded = samples
-            .iter()
-            .filter(|(key, ..)| {
-                self.vector_overlay_filter_state
-                    .get(key)
-                    .is_none_or(|state| state.step != previous_step)
-            })
-            .map(|(key, origin, value, _)| {
-                let seed = live.nearest(*origin).copied().unwrap_or_default();
-                (
-                    *key,
-                    VectorFilterState {
-                        input: *value,
-                        step: completed_steps,
-                        time: absolute_time,
-                        origin: *origin,
-                        ..seed
-                    },
-                )
-            })
-            .collect::<Vec<_>>();
-        self.vector_overlay_filter_state.extend(seeded);
-        for (key, origin, value, _) in samples {
-            let state = self
-                .vector_overlay_filter_state
-                .get_mut(key)
-                .expect("every sample was seeded above");
-            state.origin = *origin;
-            if completed_steps > state.step {
-                let elapsed = (absolute_time - state.time).max(0.0);
-                low_pass_advance(state, *value, rate * elapsed);
-                state.input = *value;
-                state.step = completed_steps;
-                state.time = absolute_time;
-            }
-            *value = state.output;
-        }
-        if restarted || completed_steps > self.vector_overlay_filter_step {
-            self.vector_overlay_filter_step = completed_steps;
-        }
-    }
     pub(super) fn draw_sampled(
         &self,
         painter: &egui::Painter,
@@ -881,15 +674,18 @@ impl Playground {
                 };
                 for pair in controls.windows(2) {
                     painter.line_segment(
-                        [self.screen(pair[0], r), self.screen(pair[1], r)],
+                        [
+                            self.camera.screen(pair[0], r),
+                            self.camera.screen(pair[1], r),
+                        ],
                         Stroke::new(0.8, Color32::from_rgba_unmultiplied(156, 171, 180, 100)),
                     );
                 }
                 if closed && controls.len() > 2 {
                     painter.line_segment(
                         [
-                            self.screen(*controls.last().unwrap(), r),
-                            self.screen(controls[0], r),
+                            self.camera.screen(*controls.last().unwrap(), r),
+                            self.camera.screen(controls[0], r),
                         ],
                         Stroke::new(0.8, Color32::from_rgba_unmultiplied(156, 171, 180, 100)),
                     );
@@ -914,8 +710,8 @@ impl Playground {
                     2.5
                 };
                 for segment in span.samples.windows(2) {
-                    let a = self.screen(segment[0].point, r);
-                    let b = self.screen(segment[1].point, r);
+                    let a = self.camera.screen(segment[0].point, r);
+                    let b = self.camera.screen(segment[1].point, r);
                     let tangent = b - a;
                     if tangent.length_sq() <= f32::EPSILON {
                         continue;
@@ -931,7 +727,7 @@ impl Playground {
             let points = span
                 .samples
                 .iter()
-                .map(|sample| self.screen(sample.point, r))
+                .map(|sample| self.camera.screen(sample.point, r))
                 .collect::<Vec<_>>();
             if points.len() < 2 {
                 continue;
@@ -981,8 +777,8 @@ impl Playground {
                 };
                 let mut arrow: Option<(f64, Pos2, Pos2)> = None;
                 for segment in span.samples.windows(2) {
-                    let a = self.screen(segment[0].point, r);
-                    let b = self.screen(segment[1].point, r);
+                    let a = self.camera.screen(segment[0].point, r);
+                    let b = self.camera.screen(segment[1].point, r);
                     let normal = side_offset(b - a, self.selected_side);
                     if normal == egui::Vec2::ZERO {
                         continue;
@@ -1032,7 +828,7 @@ impl Playground {
                     handle.handle,
                     TopologyHandle::Control { curve, control } if owned_controls.contains(&(curve, control))
                 );
-                let point = self.screen(handle.point, r);
+                let point = self.camera.screen(handle.point, r);
                 let junction = matches!(handle.handle, TopologyHandle::Junction(_));
                 let radius = match (junction, active) {
                     (true, true) => 7.0,
@@ -1117,7 +913,7 @@ impl Playground {
             let color = self.probe_color(probe);
             match &probe.target {
                 TopologyProbeTarget::Point(position) => {
-                    let center = self.screen(*position, r);
+                    let center = self.camera.screen(*position, r);
                     painter.circle_filled(center, if selected { 6.0 } else { 4.5 }, color);
                     painter.circle_stroke(
                         center,
@@ -1126,8 +922,8 @@ impl Playground {
                     );
                 }
                 TopologyProbeTarget::Segment { start, end, .. } => {
-                    let a = self.screen(*start, r);
-                    let b = self.screen(*end, r);
+                    let a = self.camera.screen(*start, r);
+                    let b = self.camera.screen(*end, r);
                     painter
                         .line_segment([a, b], Stroke::new(if selected { 3.0 } else { 2.0 }, color));
                     let midpoint = a + (b - a) * 0.5;
@@ -1149,13 +945,16 @@ impl Playground {
                     let width = if selected { 4.0 } else { 2.5 };
                     for pair in path.windows(2) {
                         painter.line_segment(
-                            [self.screen(pair[0], r), self.screen(pair[1], r)],
+                            [
+                                self.camera.screen(pair[0], r),
+                                self.camera.screen(pair[1], r),
+                            ],
                             Stroke::new(width, color),
                         );
                     }
                     let ring = if selected { 9.0 } else { 7.5 };
                     if let Some(badge) = Self::polyline_midpoint(&path) {
-                        let badge = self.screen(badge, r);
+                        let badge = self.camera.screen(badge, r);
                         painter.circle_filled(badge, if selected { 7.0 } else { 5.5 }, color);
                         painter.circle_stroke(badge, ring, Stroke::new(1.5, Color32::WHITE));
                     }
@@ -1173,7 +972,7 @@ impl Playground {
                         let normal = screen_direction(outward);
                         // Landing the head on the ring ties the stem to the
                         // marker rather than leaving it beside the path.
-                        let tail = self.screen(point, r) - normal * (ring + reach);
+                        let tail = self.camera.screen(point, r) - normal * (ring + reach);
                         let stroke = Stroke::new(if selected { 2.0 } else { 1.5 }, color);
                         painter.arrow(tail, normal * reach, stroke);
                         painter.arrow(
@@ -1184,8 +983,8 @@ impl Playground {
                     }
                 }
                 TopologyProbeTarget::AreaDisk { center, radius } => {
-                    let center = self.screen(*center, r);
-                    let radius = (radius * self.scale) as f32;
+                    let center = self.camera.screen(*center, r);
+                    let radius = (radius * self.camera.scale) as f32;
                     painter.circle_filled(
                         center,
                         radius,
@@ -1211,21 +1010,24 @@ impl Playground {
                     );
                 }
                 TopologyProbeTarget::AreaRegion(region) => {
-                    if let Some(sampled) = &self.sampled {
+                    if let Some(sampled) = &self.camera.sampled {
                         for span in &sampled.spans {
                             if !self.span_bounds_region(span.target, *region) {
                                 continue;
                             }
                             for pair in span.samples.windows(2) {
                                 painter.line_segment(
-                                    [self.screen(pair[0].point, r), self.screen(pair[1].point, r)],
+                                    [
+                                        self.camera.screen(pair[0].point, r),
+                                        self.camera.screen(pair[1].point, r),
+                                    ],
                                     Stroke::new(if selected { 4.0 } else { 2.5 }, color),
                                 );
                             }
                         }
                     }
                     if let Some(anchor) = self.probe_anchors.get(&probe.id).copied() {
-                        let center = self.screen(anchor, r);
+                        let center = self.camera.screen(anchor, r);
                         painter.circle_filled(center, if selected { 9.0 } else { 7.0 }, color);
                         painter.circle_stroke(
                             center,
@@ -1246,7 +1048,7 @@ impl Playground {
                 continue;
             }
             if let Some(badge) = self.probe_badge(probe) {
-                let origin = self.screen(badge, r) + egui::vec2(10.0, -10.0);
+                let origin = self.camera.screen(badge, r) + egui::vec2(10.0, -10.0);
                 let label = painter.layout_no_wrap(
                     probe.name.clone(),
                     egui::FontId::monospace(10.0),
@@ -1345,7 +1147,7 @@ impl Playground {
         let p = self.editor.document.presentation;
         let source = self.editor.document.model.source;
         if source.enabled {
-            let center = self.screen(source.position, r);
+            let center = self.camera.screen(source.position, r);
             painter.circle_stroke(center, 7.0, Stroke::new(2.0, GOLD));
             for offset in [egui::vec2(10.0, 0.0), egui::vec2(0.0, 10.0)] {
                 painter.line_segment([center - offset, center + offset], Stroke::new(1.0, GOLD));
@@ -1360,7 +1162,7 @@ impl Playground {
         // A selected hole has no region to outline: its face is outlined
         // instead, in grey.
         let selected_face = self.hole_selected.then(|| self.selected_face()).flatten();
-        if show_region && let Some(sampled) = &self.sampled {
+        if show_region && let Some(sampled) = &self.camera.sampled {
             let color = match selected_face {
                 Some((_, Some(region))) => {
                     subdomain_color(&self.editor.document.model.draft, region, 1.0)
@@ -1382,7 +1184,10 @@ impl Playground {
                 }
                 for pair in span.samples.windows(2) {
                     painter.line_segment(
-                        [self.screen(pair[0].point, r), self.screen(pair[1].point, r)],
+                        [
+                            self.camera.screen(pair[0].point, r),
+                            self.camera.screen(pair[1].point, r),
+                        ],
                         Stroke::new(4.0, color),
                     );
                 }
@@ -1469,7 +1274,7 @@ impl Playground {
             let points = draw
                 .points
                 .iter()
-                .map(|p| self.screen(*p, r))
+                .map(|p| self.camera.screen(*p, r))
                 .collect::<Vec<_>>();
             let faint = GOLD.gamma_multiply(0.55);
             if points.len() > 1 {
@@ -1485,7 +1290,7 @@ impl Playground {
             // with no pointer on a touchscreen, it is still what a tap commits.
             if let Ok(curve) = draw.curve() {
                 let options = SamplingOptions {
-                    tolerance: 0.6 / self.scale,
+                    tolerance: 0.6 / self.camera.scale,
                     ..SamplingOptions::default()
                 };
                 let (samples, closed) = match &curve {
@@ -1495,7 +1300,7 @@ impl Playground {
                 if let Ok(samples) = samples {
                     let line = samples
                         .iter()
-                        .map(|sample| self.screen(sample.point, r))
+                        .map(|sample| self.camera.screen(sample.point, r))
                         .collect::<Vec<_>>();
                     let stroke = Stroke::new(2.0, GOLD);
                     painter.add(if closed {
@@ -1524,11 +1329,14 @@ impl Playground {
                 // Where the click will land, not where the cursor is.
                 let target = self
                     .draw_attachment_hit(ScreenPoint::new(pointer.x as f64, pointer.y as f64), r)
-                    .map(|hit| self.screen(hit.point, r))
+                    .map(|hit| self.camera.screen(hit.point, r))
                     .unwrap_or_else(|| {
                         if self.snapping(painter.ctx().input(|input| input.modifiers.shift)) {
-                            self.screen(
-                                Self::snap_point(self.world(pointer, r), self.snap_step()),
+                            self.camera.screen(
+                                Self::snap_point(
+                                    self.camera.world(pointer, r),
+                                    self.camera.snap_step(),
+                                ),
                                 r,
                             )
                         } else {
@@ -1543,11 +1351,11 @@ impl Playground {
                     let snap = self.snapping(painter.ctx().input(|input| input.modifiers.shift));
                     let radius = Self::placed_disk_radius(
                         center,
-                        self.world(pointer, r),
+                        self.camera.world(pointer, r),
                         snap,
-                        self.snap_step(),
+                        self.camera.snap_step(),
                     );
-                    painter.circle_stroke(*last, (radius * self.scale) as f32, rubber);
+                    painter.circle_stroke(*last, (radius * self.camera.scale) as f32, rubber);
                 } else if draw.tool == DrawTool::Rectangle {
                     painter.rect_stroke(
                         Rect::from_two_pos(*last, target),
@@ -1561,25 +1369,27 @@ impl Playground {
             }
         }
         if let Some(pointer) = painter.ctx().pointer_hover_pos() {
-            let current = self.world(pointer, r);
+            let current = self.camera.world(pointer, r);
             // Where the click will land, not where the cursor is.
             let snap = self.snapping(painter.ctx().input(|input| input.modifiers.shift));
             match self.probe_mode {
                 Some(ProbePlacement::Segment { start: Some(start) }) => {
                     let end = if snap {
-                        self.screen(Self::snap_point(current, self.snap_step()), r)
+                        self.camera
+                            .screen(Self::snap_point(current, self.camera.snap_step()), r)
                     } else {
                         pointer
                     };
-                    painter.line_segment([self.screen(start, r), end], Stroke::new(1.5, TEAL));
+                    painter
+                        .line_segment([self.camera.screen(start, r), end], Stroke::new(1.5, TEAL));
                 }
                 Some(ProbePlacement::Disk {
                     center: Some(center),
                 }) => {
                     painter.circle_stroke(
-                        self.screen(center, r),
-                        (Self::placed_disk_radius(center, current, snap, self.snap_step())
-                            * self.scale) as f32,
+                        self.camera.screen(center, r),
+                        (Self::placed_disk_radius(center, current, snap, self.camera.snap_step())
+                            * self.camera.scale) as f32,
                         Stroke::new(1.5, TEAL),
                     );
                 }
@@ -1587,98 +1397,6 @@ impl Playground {
             }
         }
     }
-}
-
-/// Filter states bucketed by their screen origin in cells of the search
-/// radius, so the nearest state within the radius is found among the nine
-/// cells around a point rather than by a scan of every state. A lattice of
-/// thousands of samples replaces every key on a zoom step or a remesh, and a
-/// scan per key there was a hitch of tens of milliseconds.
-struct OriginGrid<'a> {
-    radius_squared: f32,
-    cell: f32,
-    buckets: std::collections::HashMap<(i32, i32), Vec<&'a VectorFilterState>>,
-}
-
-impl<'a> OriginGrid<'a> {
-    fn new(states: impl Iterator<Item = &'a VectorFilterState>, radius: f32) -> Self {
-        let cell = if radius.is_finite() && radius > 0.0 {
-            radius
-        } else {
-            1.0
-        };
-        let mut buckets = std::collections::HashMap::<(i32, i32), Vec<_>>::new();
-        for state in states {
-            if state.origin.x.is_finite() && state.origin.y.is_finite() {
-                buckets
-                    .entry(Self::bucket(state.origin, cell))
-                    .or_default()
-                    .push(state);
-            }
-        }
-        Self {
-            radius_squared: radius * radius,
-            cell,
-            buckets,
-        }
-    }
-
-    fn bucket(origin: Pos2, cell: f32) -> (i32, i32) {
-        (
-            (origin.x / cell).floor() as i32,
-            (origin.y / cell).floor() as i32,
-        )
-    }
-
-    fn nearest(&self, origin: Pos2) -> Option<&'a VectorFilterState> {
-        if !origin.x.is_finite() || !origin.y.is_finite() {
-            return None;
-        }
-        let (column, row) = Self::bucket(origin, self.cell);
-        let mut best: Option<(f32, &'a VectorFilterState)> = None;
-        for column in column.saturating_sub(1)..=column.saturating_add(1) {
-            for row in row.saturating_sub(1)..=row.saturating_add(1) {
-                let Some(states) = self.buckets.get(&(column, row)) else {
-                    continue;
-                };
-                for state in states {
-                    let distance = state.origin.distance_sq(origin);
-                    if distance <= self.radius_squared
-                        && best.is_none_or(|(nearest, _)| distance < nearest)
-                    {
-                        best = Some((distance, state));
-                    }
-                }
-            }
-        }
-        best.map(|(_, state)| state)
-    }
-}
-
-/// Advances the low-pass chain by every stage's response to the sample
-/// `input` held for `a = rate × elapsed`. With `d` a stage's deviation from
-/// the held input, `d₁ → d₁e^{−a}`, `d₂ → (d₂ + a d₁)e^{−a}`,
-/// `d₃ → (d₃ + a d₂ + a²d₁/2)e^{−a}`, and so on down the chain: exact for a
-/// held input, so the readback cadence is not in the answer.
-fn low_pass_advance(state: &mut VectorFilterState, input: Point2, a: f64) {
-    let decay = (-a).exp();
-    let mut stages = [Point2::default(); VECTOR_LOW_PASS_STAGES];
-    stages[..VECTOR_LOW_PASS_STAGES - 1].copy_from_slice(&state.inner);
-    stages[VECTOR_LOW_PASS_STAGES - 1] = state.output;
-    let deviations = stages.map(|stage| stage - input);
-    for (index, stage) in stages.iter_mut().enumerate() {
-        let mut sum = Point2::default();
-        let mut weight = 1.0;
-        for (order, deviation) in deviations[..=index].iter().rev().enumerate() {
-            sum = sum + *deviation * weight;
-            weight *= a / (order + 1) as f64;
-        }
-        *stage = input + sum * decay;
-    }
-    state
-        .inner
-        .copy_from_slice(&stages[..VECTOR_LOW_PASS_STAGES - 1]);
-    state.output = stages[VECTOR_LOW_PASS_STAGES - 1];
 }
 
 /// `mesh`'s edges for the field paint, each once, in the order of their
@@ -1862,7 +1580,8 @@ mod tests {
         let viewport = viewport();
         let spacing = 28.0;
         let (world_spacing, visible_bins) =
-            vector_overlay_lattice(state.scale, spacing, state.center, viewport).unwrap();
+            vector_overlay_lattice(state.camera.scale, spacing, state.camera.center, viewport)
+                .unwrap();
         let points = vector_overlay_layout(
             active.fixed_model(),
             &active.mesh,
@@ -1890,9 +1609,9 @@ mod tests {
                 && point.stencil.element < active.mesh.triangles.len() as u32
         }));
 
-        let shifted_center = state.center + Point2::new(world_spacing * 0.35, 0.0);
+        let shifted_center = state.camera.center + Point2::new(world_spacing * 0.35, 0.0);
         let (shifted_spacing, shifted_bins) =
-            vector_overlay_lattice(state.scale, spacing, shifted_center, viewport).unwrap();
+            vector_overlay_lattice(state.camera.scale, spacing, shifted_center, viewport).unwrap();
         assert_eq!(shifted_spacing, world_spacing);
         let shifted = vector_overlay_layout(
             active.fixed_model(),
@@ -1941,9 +1660,14 @@ mod tests {
         let active = activate_at(&mut state, 0.08);
         let viewport = viewport();
         let separation = 54.0;
-        let (world_spacing, visible_bins) =
-            streamline_lattice(state.scale, separation, state.center, viewport).unwrap();
-        let pixel_spacing = world_spacing * state.scale;
+        let (world_spacing, visible_bins) = streamline_lattice(
+            state.camera.scale,
+            separation,
+            state.camera.center,
+            viewport,
+        )
+        .unwrap();
+        let pixel_spacing = world_spacing * state.camera.scale;
         let target = f64::from(separation / 3.0).max(f64::from(STREAMLINE_LATTICE_FLOOR_PIXELS));
         assert!(
             pixel_spacing >= target - 1.0e-9
@@ -2009,9 +1733,9 @@ mod tests {
             "the apron reaches outside the domain"
         );
 
-        let shifted_center = state.center + Point2::new(world_spacing * 0.35, 0.0);
+        let shifted_center = state.camera.center + Point2::new(world_spacing * 0.35, 0.0);
         let (shifted_spacing, shifted_bins) =
-            streamline_lattice(state.scale, separation, shifted_center, viewport).unwrap();
+            streamline_lattice(state.camera.scale, separation, shifted_center, viewport).unwrap();
         assert_eq!(shifted_spacing, world_spacing);
         let shifted = streamline_layout(
             active.fixed_model(),
@@ -2056,7 +1780,8 @@ mod tests {
         let active = activate_at(&mut state, 0.08);
         assert!(active.driven());
         let (world_spacing, visible_bins) =
-            vector_overlay_lattice(state.scale, 28.0, state.center, viewport()).unwrap();
+            vector_overlay_lattice(state.camera.scale, 28.0, state.camera.center, viewport())
+                .unwrap();
         let points = vector_overlay_layout(
             active.fixed_model(),
             &active.mesh,
@@ -2122,15 +1847,19 @@ mod tests {
         };
 
         let mut first = sample(1.0);
-        state.ac_couple_vector_samples(&mut first, 0, 0.0, false);
+        state.vector_overlay.ac_couple(&mut first, 0, 0.0, false);
         assert_eq!(first[0].2.x, 0.0);
 
         let mut after_one_second = sample(1.0);
-        state.ac_couple_vector_samples(&mut after_one_second, 100, 1.0, false);
+        state
+            .vector_overlay
+            .ac_couple(&mut after_one_second, 100, 1.0, false);
         assert_eq!(after_one_second[0].2.x, 0.0);
 
         let mut after_two_seconds = sample(1.0);
-        state.ac_couple_vector_samples(&mut after_two_seconds, 200, 2.0, false);
+        state
+            .vector_overlay
+            .ac_couple(&mut after_two_seconds, 200, 2.0, false);
         assert_eq!(after_two_seconds[0].2.x, 0.0);
     }
 
@@ -2158,20 +1887,24 @@ mod tests {
     fn arrow_ac_coupling_does_not_turn_filter_maintenance_into_a_wave() {
         let mut state = Playground::default();
         let mut first = vec![(0, Pos2::ZERO, Point2::default(), Point2::default())];
-        state.ac_couple_vector_samples(&mut first, 14, 0.14, false);
+        state.vector_overlay.ac_couple(&mut first, 14, 0.14, false);
 
         let mut ordinary = vec![(0, Pos2::ZERO, Point2::new(0.2, 0.0), Point2::new(0.2, 0.0))];
-        state.ac_couple_vector_samples(&mut ordinary, 15, 0.15, false);
+        state
+            .vector_overlay
+            .ac_couple(&mut ordinary, 15, 0.15, false);
         assert!((0.19..0.21).contains(&ordinary[0].2.x));
 
         // Deliberately exaggerated maintenance correction. Feeding the raw
         // input jump to the high-pass would produce an arrow near 9.0.
         let mut filtered = vec![(0, Pos2::ZERO, Point2::new(9.0, 0.0), Point2::new(0.2, 0.0))];
-        state.ac_couple_vector_samples(&mut filtered, 16, 0.16, true);
+        state
+            .vector_overlay
+            .ac_couple(&mut filtered, 16, 0.16, true);
         assert!((0.19..0.21).contains(&filtered[0].2.x));
 
         let mut after = vec![(0, Pos2::ZERO, Point2::new(9.1, 0.0), Point2::new(9.1, 0.0))];
-        state.ac_couple_vector_samples(&mut after, 17, 0.17, false);
+        state.vector_overlay.ac_couple(&mut after, 17, 0.17, false);
         assert!((0.28..0.31).contains(&after[0].2.x));
     }
 
@@ -2179,13 +1912,15 @@ mod tests {
     fn arrow_ac_coupling_keeps_evolution_before_filter_maintenance() {
         let mut state = Playground::default();
         let mut first = vec![(0, Pos2::ZERO, Point2::new(0.2, 0.0), Point2::new(0.2, 0.0))];
-        state.ac_couple_vector_samples(&mut first, 15, 0.15, false);
+        state.vector_overlay.ac_couple(&mut first, 15, 0.15, false);
 
         // The ordinary endpoint advanced to 0.5 before an intentionally huge
         // same-time maintenance correction moved the accepted state to 9.0.
         // The wave increment must survive while the correction itself does not.
         let mut filtered = vec![(0, Pos2::ZERO, Point2::new(9.0, 0.0), Point2::new(0.5, 0.0))];
-        state.ac_couple_vector_samples(&mut filtered, 16, 0.16, true);
+        state
+            .vector_overlay
+            .ac_couple(&mut filtered, 16, 0.16, true);
         assert!((0.29..0.31).contains(&filtered[0].2.x));
     }
 
@@ -2193,7 +1928,7 @@ mod tests {
     fn arrow_ac_coupling_tracks_physical_samples_and_cold_starts_new_ones() {
         let mut state = Playground::default();
         let mut first = vec![(7, Pos2::ZERO, Point2::new(1.0, 0.0), Point2::new(1.0, 0.0))];
-        state.ac_couple_vector_samples(&mut first, 0, 0.0, false);
+        state.vector_overlay.ac_couple(&mut first, 0, 0.0, false);
         assert_eq!(first[0].2, Point2::default());
 
         // The same mesh element carries temporal history even if its screen
@@ -2208,16 +1943,20 @@ mod tests {
             ),
             (11, Pos2::ZERO, Point2::new(9.0, 0.0), Point2::new(9.0, 0.0)),
         ];
-        state.ac_couple_vector_samples(&mut moved, 1, 0.01, false);
+        state.vector_overlay.ac_couple(&mut moved, 1, 0.01, false);
         assert!(moved[0].2.x > 0.49, "lost physical-sample history");
         assert_eq!(moved[1].2, Point2::default(), "new sample flashed DC");
 
         // A lazily retained element uses its own last accepted step when it
         // returns to view; time spent off-screen still decays its baseline.
         let mut elsewhere = vec![(11, Pos2::ZERO, Point2::new(9.0, 0.0), Point2::new(9.0, 0.0))];
-        state.ac_couple_vector_samples(&mut elsewhere, 100, 1.0, false);
+        state
+            .vector_overlay
+            .ac_couple(&mut elsewhere, 100, 1.0, false);
         let mut returned = vec![(7, Pos2::ZERO, Point2::new(1.5, 0.0), Point2::new(1.5, 0.0))];
-        state.ac_couple_vector_samples(&mut returned, 101, 1.01, false);
+        state
+            .vector_overlay
+            .ac_couple(&mut returned, 101, 1.01, false);
         assert!(
             (0.29..0.31).contains(&returned[0].2.x),
             "off-screen time was lost: {}",
@@ -2232,7 +1971,7 @@ mod tests {
             mesh_revision: 17,
             physics: PhysicsModel::Mechanical,
         };
-        state.retain_vector_overlay_filter_owner(
+        state.vector_overlay.retain_filter_owner(
             VectorFilter::AcCoupled,
             owner,
             &[],
@@ -2241,15 +1980,17 @@ mod tests {
             80.0,
         );
         let mut first = vec![(3, Pos2::ZERO, Point2::new(1.0, 0.0), Point2::new(1.0, 0.0))];
-        state.ac_couple_vector_samples(&mut first, 100, 2.0, false);
+        state.vector_overlay.ac_couple(&mut first, 100, 2.0, false);
         let mut changing = vec![(3, Pos2::ZERO, Point2::new(1.4, 0.0), Point2::new(1.4, 0.0))];
-        state.ac_couple_vector_samples(&mut changing, 110, 2.1, false);
+        state
+            .vector_overlay
+            .ac_couple(&mut changing, 110, 2.1, false);
         assert!(changing[0].2.x > 0.39);
 
         // A GPU generation is deliberately absent from the owner. Rebinding
         // material-dependent stencils on the same mesh therefore retains the
         // temporal baseline and continues at the transferred absolute time.
-        state.retain_vector_overlay_filter_owner(
+        state.vector_overlay.retain_filter_owner(
             VectorFilter::AcCoupled,
             owner,
             &[],
@@ -2258,10 +1999,12 @@ mod tests {
             80.0,
         );
         let mut after_handoff = vec![(3, Pos2::ZERO, Point2::new(1.5, 0.0), Point2::new(1.5, 0.0))];
-        state.ac_couple_vector_samples(&mut after_handoff, 120, 2.2, false);
+        state
+            .vector_overlay
+            .ac_couple(&mut after_handoff, 120, 2.2, false);
         assert!(after_handoff[0].2.x > 0.45, "handoff cold-started arrows");
 
-        state.retain_vector_overlay_filter_owner(
+        state.vector_overlay.retain_filter_owner(
             VectorFilter::AcCoupled,
             VectorOverlayFilterOwner {
                 mesh_revision: 18,
@@ -2273,7 +2016,9 @@ mod tests {
             80.0,
         );
         let mut after_remesh = vec![(3, Pos2::ZERO, Point2::new(1.5, 0.0), Point2::new(1.5, 0.0))];
-        state.ac_couple_vector_samples(&mut after_remesh, 120, 2.2, false);
+        state
+            .vector_overlay
+            .ac_couple(&mut after_remesh, 120, 2.2, false);
         assert_eq!(after_remesh[0].2, Point2::default());
     }
 
@@ -2284,7 +2029,7 @@ mod tests {
             mesh_revision: 17,
             physics: PhysicsModel::Mechanical,
         };
-        state.retain_vector_overlay_filter_owner(
+        state.vector_overlay.retain_filter_owner(
             VectorFilter::AcCoupled,
             old_owner,
             &[],
@@ -2298,14 +2043,16 @@ mod tests {
             Point2::new(1.0, 0.0),
             Point2::new(1.0, 0.0),
         )];
-        state.ac_couple_vector_samples(&mut first, 100, 2.0, false);
+        state.vector_overlay.ac_couple(&mut first, 100, 2.0, false);
         let mut changing = vec![(
             3,
             Pos2::new(40.0, 50.0),
             Point2::new(1.4, 0.0),
             Point2::new(1.4, 0.0),
         )];
-        state.ac_couple_vector_samples(&mut changing, 110, 2.1, false);
+        state
+            .vector_overlay
+            .ac_couple(&mut changing, 110, 2.1, false);
         let before = changing[0].2;
 
         let new_samples = vec![(
@@ -2314,7 +2061,7 @@ mod tests {
             Point2::new(1.45, 0.0),
             Point2::new(1.45, 0.0),
         )];
-        state.retain_vector_overlay_filter_owner(
+        state.vector_overlay.retain_filter_owner(
             VectorFilter::AcCoupled,
             VectorOverlayFilterOwner {
                 mesh_revision: 18,
@@ -2326,9 +2073,11 @@ mod tests {
             80.0,
         );
         let mut accepted = new_samples;
-        state.ac_couple_vector_samples(&mut accepted, 110, 2.1, false);
+        state
+            .vector_overlay
+            .ac_couple(&mut accepted, 110, 2.1, false);
         assert_eq!(accepted[0].2, before, "remesh blinked the AC arrows");
-        assert_eq!(state.vector_overlay_filter_state[&91].input.x, 1.45);
+        assert_eq!(state.vector_overlay.filter_state[&91].input.x, 1.45);
     }
 
     /// The point of the low-pass: a harmonic flow ripples at twice its
@@ -2344,7 +2093,9 @@ mod tests {
             // A 4 Hz source.
             let value = mean * (1.0 + (std::f64::consts::TAU * 8.0 * time).cos());
             let mut samples = vec![(0, Pos2::ZERO, value, value)];
-            state.low_pass_vector_samples(&mut samples, frame * 10, time, rate, 80.0);
+            state
+                .vector_overlay
+                .low_pass(&mut samples, frame * 10, time, rate, 80.0);
             if time >= 6.0 {
                 let magnitude = samples[0].2.norm();
                 least = least.min(magnitude);
@@ -2377,7 +2128,9 @@ mod tests {
             for frame in 0..=2 * per_second {
                 samples[0].2 = value;
                 let time = frame as f64 / per_second as f64;
-                state.low_pass_vector_samples(&mut samples, frame, time, rate, 80.0);
+                state
+                    .vector_overlay
+                    .low_pass(&mut samples, frame, time, rate, 80.0);
             }
             samples[0].2.x
         };
@@ -2431,7 +2184,9 @@ mod tests {
                 .iter()
                 .map(|(key, origin)| (*key, *origin, value, value))
                 .collect::<Vec<_>>();
-            state.low_pass_vector_samples(&mut samples, step, time, rate, 80.0);
+            state
+                .vector_overlay
+                .low_pass(&mut samples, step, time, rate, 80.0);
             samples
                 .into_iter()
                 .map(|sample| sample.2)
@@ -2485,12 +2240,16 @@ mod tests {
         let value = Point2::new(1.0, 0.0);
         for (step, time) in [(100, 2.0), (110, 2.1), (120, 2.2)] {
             let mut samples = vec![(0, Pos2::ZERO, value, value)];
-            state.low_pass_vector_samples(&mut samples, step, time, rate, 80.0);
+            state
+                .vector_overlay
+                .low_pass(&mut samples, step, time, rate, 80.0);
         }
         let mut after_reset = vec![(0, Pos2::ZERO, value, value)];
-        state.low_pass_vector_samples(&mut after_reset, 5, 0.1, rate, 80.0);
+        state
+            .vector_overlay
+            .low_pass(&mut after_reset, 5, 0.1, rate, 80.0);
         assert_eq!(after_reset[0].2, Point2::default());
-        assert_eq!(state.vector_overlay_filter_step, 5);
+        assert_eq!(state.vector_overlay.filter_step, 5);
     }
 
     #[test]
@@ -2503,28 +2262,38 @@ mod tests {
             physics: PhysicsModel::Mechanical,
         };
         let filter = VectorFilter::LowPass;
-        state.retain_vector_overlay_filter_owner(filter, owner, &[], 100, 2.0, 80.0);
+        state
+            .vector_overlay
+            .retain_filter_owner(filter, owner, &[], 100, 2.0, 80.0);
         let origin = Pos2::new(40.0, 50.0);
         let mut first = vec![(3, origin, value, value)];
-        state.low_pass_vector_samples(&mut first, 100, 2.0, rate, 80.0);
+        state
+            .vector_overlay
+            .low_pass(&mut first, 100, 2.0, rate, 80.0);
         let mut second = vec![(3, origin, value, value)];
-        state.low_pass_vector_samples(&mut second, 110, 2.1, rate, 80.0);
+        state
+            .vector_overlay
+            .low_pass(&mut second, 110, 2.1, rate, 80.0);
         let before = second[0].2;
         assert!(before.x > 0.0);
 
         // A same-mesh handoff keeps the history and carries on from it.
-        state.retain_vector_overlay_filter_owner(filter, owner, &[], 120, 2.2, 80.0);
+        state
+            .vector_overlay
+            .retain_filter_owner(filter, owner, &[], 120, 2.2, 80.0);
         let mut after_handoff = vec![(3, origin, value, value)];
-        state.low_pass_vector_samples(&mut after_handoff, 120, 2.2, rate, 80.0);
+        state
+            .vector_overlay
+            .low_pass(&mut after_handoff, 120, 2.2, rate, 80.0);
         assert!(
             after_handoff[0].2.x > before.x,
             "handoff cold-started arrows"
         );
-        let carried = state.vector_overlay_filter_state[&3];
+        let carried = state.vector_overlay.filter_state[&3];
 
         // A remesh carries the average whole to the nearest new sample.
         let new_samples = vec![(91, Pos2::new(43.0, 48.0), value, value)];
-        state.retain_vector_overlay_filter_owner(
+        state.vector_overlay.retain_filter_owner(
             filter,
             VectorOverlayFilterOwner {
                 mesh_revision: 18,
@@ -2536,12 +2305,14 @@ mod tests {
             80.0,
         );
         let mut accepted = new_samples;
-        state.low_pass_vector_samples(&mut accepted, 120, 2.2, rate, 80.0);
+        state
+            .vector_overlay
+            .low_pass(&mut accepted, 120, 2.2, rate, 80.0);
         assert_eq!(accepted[0].2, carried.output, "remesh blinked the average");
-        assert_eq!(state.vector_overlay_filter_state[&91].inner, carried.inner);
+        assert_eq!(state.vector_overlay.filter_state[&91].inner, carried.inner);
 
         // A physics change discards it.
-        state.retain_vector_overlay_filter_owner(
+        state.vector_overlay.retain_filter_owner(
             filter,
             VectorOverlayFilterOwner {
                 mesh_revision: 18,
@@ -2554,7 +2325,7 @@ mod tests {
             2.3,
             80.0,
         );
-        assert!(state.vector_overlay_filter_state.is_empty());
+        assert!(state.vector_overlay.filter_state.is_empty());
     }
 
     /// Every arrow starts silent on the first frame, so a scale measured on
@@ -2584,9 +2355,10 @@ mod tests {
             })
             .collect::<Vec<_>>();
         state.draw_vector_overlay(&painter, viewport(), samples, None, owner, 10, 0.1);
-        assert_eq!(state.vector_overlay_filter, Some(VectorFilter::LowPass));
+        assert_eq!(state.vector_overlay.filter, Some(VectorFilter::LowPass));
         let reference = state
-            .vector_overlay_exposure
+            .vector_overlay
+            .exposure
             .reference()
             .expect("a scale from the raw samples");
         assert!((reference - 2.7).abs() < 1.0e-9, "{reference}");
@@ -2610,10 +2382,10 @@ mod tests {
             mesh_revision: 1,
             physics: state.editor.document.model.draft.physics,
         };
-        let world_spacing = 20.0 / state.scale;
+        let world_spacing = 20.0 / state.camera.scale;
         let corners = [
-            state.world(viewport.min, viewport),
-            state.world(viewport.max, viewport),
+            state.camera.world(viewport.min, viewport),
+            state.camera.world(viewport.max, viewport),
         ];
         let bin = |value: f64| (value / world_spacing).floor() as i64;
         let (columns, rows) = (
@@ -2629,7 +2401,7 @@ mod tests {
             })
             .map(|(key, center)| {
                 let value = Point2::new(1.0, 0.2);
-                (key, state.screen(center, viewport), value, value)
+                (key, state.camera.screen(center, viewport), value, value)
             })
             .collect::<Vec<_>>();
         state.draw_vector_overlay(
@@ -2641,14 +2413,14 @@ mod tests {
             10,
             0.1,
         );
-        let lines = state.vector_overlay_streamlines.lines.len();
+        let lines = state.vector_overlay.streamlines.lines.len();
         assert!(lines >= 5, "{lines} lines");
-        assert!(state.vector_overlay_streamlines.lines.iter().all(|line| {
+        assert!(state.vector_overlay.streamlines.lines.iter().all(|line| {
             line.points
                 .windows(2)
                 .all(|pair| (pair[1] - pair[0]).dot(Point2::new(1.0, 0.2)) > 0.0)
         }));
-        let phase = state.streamline_dash_phase;
+        let phase = state.vector_overlay.dash_phase;
         state.draw_vector_overlay(
             &painter,
             viewport,
@@ -2658,8 +2430,8 @@ mod tests {
             10,
             0.1,
         );
-        assert_eq!(state.streamline_dash_phase, phase, "paused: no drift");
-        assert_eq!(state.vector_overlay_streamlines.lines.len(), lines);
+        assert_eq!(state.vector_overlay.dash_phase, phase, "paused: no drift");
+        assert_eq!(state.vector_overlay.streamlines.lines.len(), lines);
         state.draw_vector_overlay(
             &painter,
             viewport,
@@ -2670,20 +2442,20 @@ mod tests {
             0.2,
         );
         assert!(
-            (state.streamline_dash_phase - phase - 0.1 * STREAMLINE_DASH_SPEED).abs() < 1.0e-9,
+            (state.vector_overlay.dash_phase - phase - 0.1 * STREAMLINE_DASH_SPEED).abs() < 1.0e-9,
             "drifted to {}",
-            state.streamline_dash_phase
+            state.vector_overlay.dash_phase
         );
 
         state.draw_vector_overlay(&painter, viewport, samples, None, owner, 30, 0.3);
         assert_eq!(
-            state.vector_overlay_streamlines.lines.len(),
+            state.vector_overlay.streamlines.lines.len(),
             lines,
             "arrows drawn from an arrow layout leave the lines' seeds alone"
         );
-        state.clear_vector_overlay_filter();
-        assert!(state.vector_overlay_streamlines.lines.is_empty());
-        assert_eq!(state.streamline_dash_time, None);
+        state.vector_overlay.clear_filter();
+        assert!(state.vector_overlay.streamlines.lines.is_empty());
+        assert_eq!(state.vector_overlay.dash_time, None);
     }
 
     #[test]
@@ -2710,7 +2482,9 @@ mod tests {
             let scalar = (std::f64::consts::TAU * frequency * time).sin();
             let value = Point2::new(scalar, 0.0);
             let mut samples = vec![(0, Pos2::ZERO, value, value)];
-            state.ac_couple_vector_samples(&mut samples, step, time, false);
+            state
+                .vector_overlay
+                .ac_couple(&mut samples, step, time, false);
             if frame >= 300 {
                 input_square += scalar * scalar;
                 output_square += samples[0].2.x * samples[0].2.x;
@@ -2732,7 +2506,9 @@ mod tests {
             let scalar = 4.0 + (std::f64::consts::TAU * frequency * time).sin();
             let value = Point2::new(scalar, 0.0);
             let mut samples = vec![(0, Pos2::ZERO, value, value)];
-            state.ac_couple_vector_samples(&mut samples, frame, time, false);
+            state
+                .vector_overlay
+                .ac_couple(&mut samples, frame, time, false);
             if time >= 20.0 {
                 mean += samples[0].2.x;
                 count += 1;

@@ -52,7 +52,7 @@ impl Playground {
                     .map_err(|e| e.to_string())
                     .and_then(|update| self.editor.apply_transform_updates(&[update]));
             match result {
-                Ok(()) => self.invalidate_samples(),
+                Ok(()) => self.camera.invalidate_samples(),
                 Err(error) => self.notify(error),
             }
         }
@@ -67,7 +67,7 @@ impl Playground {
                 match self.editor.remove_control(curve, control) {
                     Ok(()) => {
                         self.selection = TopologySelection::None;
-                        self.invalidate_samples();
+                        self.camera.invalidate_samples();
                     }
                     Err(error) => self.notify(error),
                 }
@@ -194,7 +194,7 @@ impl Playground {
             .ctx()
             .pointer_hover_pos()
             .filter(|pos| r.contains(*pos))
-            .and_then(|pos| self.draft_region_at(self.world(pos, r)))
+            .and_then(|pos| self.draft_region_at(self.camera.world(pos, r)))
             .filter(|region| candidates.contains(region));
         let fill = |region: RegionId| {
             Color32::from_rgba_unmultiplied(
@@ -216,7 +216,8 @@ impl Playground {
                 let color = fill(triangle.region);
                 let first = highlight.vertices.len() as u32;
                 for index in triangle.vertices {
-                    highlight.colored_vertex(self.screen(mesh.vertices[index].point, r), color);
+                    highlight
+                        .colored_vertex(self.camera.screen(mesh.vertices[index].point, r), color);
                 }
                 highlight.add_triangle(first, first + 1, first + 2);
             }
@@ -241,8 +242,8 @@ impl Playground {
             if region_of(edge.left).is_some() || region_of(edge.right).is_some() {
                 painter.line_segment(
                     [
-                        self.screen(edge.points[0], r),
-                        self.screen(edge.points[1], r),
+                        self.camera.screen(edge.points[0], r),
+                        self.camera.screen(edge.points[1], r),
                     ],
                     Stroke::new(2.4, GOLD),
                 );
@@ -255,7 +256,7 @@ impl Playground {
             let Some(centroid) = face.centroid() else {
                 continue;
             };
-            let point = self.screen(centroid, r);
+            let point = self.camera.screen(centroid, r);
             let label = format!("Keep {}", self.region_choice_name(region));
             let galley =
                 painter.layout_no_wrap(label, egui::FontId::proportional(13.0), Color32::WHITE);
@@ -315,7 +316,7 @@ impl Playground {
                     Ok((target, removal)) => {
                         self.pending_merge = None;
                         self.selection = TopologySelection::None;
-                        self.invalidate_samples();
+                        self.camera.invalidate_samples();
                         self.report_removal(&target, &removal);
                     }
                     Err(error) => self.message = error,
@@ -547,7 +548,7 @@ impl Playground {
                             if response.clicked() && continuity != target {
                                 match self.editor.set_curve_continuity(curve, breakpoint, target) {
                                     Ok(displacement) => {
-                                        self.invalidate_samples();
+                                        self.camera.invalidate_samples();
                                         if displacement > 0.0 {
                                             self.notify(format!(
                                                 "Curve smoothed; maximum displacement {displacement:.3e}"
@@ -568,7 +569,7 @@ impl Playground {
                     .clicked()
                 {
                     match self.editor.straighten_spans(&curve_spans) {
-                        Ok(()) => self.invalidate_samples(),
+                        Ok(()) => self.camera.invalidate_samples(),
                         Err(error) => self.notify(error),
                     }
                 }
@@ -583,7 +584,7 @@ impl Playground {
                     .clicked()
                 {
                     match self.editor.straighten_span_sections(&curve_spans) {
-                        Ok(()) => self.invalidate_samples(),
+                        Ok(()) => self.camera.invalidate_samples(),
                         Err(error) => self.notify(error),
                     }
                 }
@@ -593,7 +594,7 @@ impl Playground {
                     .clicked()
                 {
                     match self.editor.isolate_span_boundaries(&curve_spans) {
-                        Ok(()) => self.invalidate_samples(),
+                        Ok(()) => self.camera.invalidate_samples(),
                         Err(error) => self.notify(error),
                     }
                 }
@@ -669,7 +670,7 @@ impl Playground {
                             self.transform_translation = Point2::default();
                             self.transform_rotation_degrees = 0.0;
                             self.transform_scale = 1.0;
-                            self.invalidate_samples();
+                            self.camera.invalidate_samples();
                         }
                         Err(error) => self.notify(error),
                     }
@@ -681,7 +682,7 @@ impl Playground {
             let (_, hover) = span_deletion(self.selected_complete_curves(&curve_spans).len());
             if ui.button("Delete").on_hover_text(hover).clicked() {
                 self.delete_selection();
-                self.invalidate_samples();
+                self.camera.invalidate_samples();
             }
         }
         let outer = spans
@@ -732,7 +733,7 @@ impl Playground {
             });
             if domain != before {
                 match self.editor.set_domain(domain) {
-                    Ok(()) => self.invalidate_samples(),
+                    Ok(()) => self.camera.invalidate_samples(),
                     Err(error) => self.notify(error),
                 }
             }

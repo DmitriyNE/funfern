@@ -39,7 +39,7 @@ impl Playground {
 
     pub(super) fn view_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("View");
-        let field_reference = self.field_exposure.reference();
+        let field_reference = self.field_display.exposure.reference();
         // Gate O: an oscillator generation carries `r = ∫u dt`, which is
         // where its kinks and domains show; the displayed field is its rate.
         let oscillator = self.oscillator_active();

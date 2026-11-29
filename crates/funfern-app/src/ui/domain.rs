@@ -110,7 +110,7 @@ impl Playground {
         r: Rect,
     ) -> Option<MaterialFrameGizmoHit> {
         let (_, frame) = self.selected_material_frame()?;
-        let distance = self.screen(frame.origin, r).distance(point);
+        let distance = self.camera.screen(frame.origin, r).distance(point);
         if distance <= self.hit_tolerance(11.0) {
             Some(MaterialFrameGizmoHit::Origin)
         } else if (distance - MATERIAL_FRAME_RADIUS).abs() <= self.hit_tolerance(9.0) {
@@ -126,7 +126,7 @@ impl Playground {
         let Some((_, frame)) = self.selected_material_frame() else {
             return;
         };
-        let center = self.screen(frame.origin, r);
+        let center = self.camera.screen(frame.origin, r);
         let (sin, cos) = frame.angle_radians.sin_cos();
         let x_end = center + egui::vec2((cos * 33.0) as f32, (-sin * 33.0) as f32);
         let y_end = center + egui::vec2((-sin * 27.0) as f32, (-cos * 27.0) as f32);
@@ -187,7 +187,7 @@ impl Playground {
             .into_iter()
             .enumerate()
         {
-            let center = self.screen(corner, r);
+            let center = self.camera.screen(corner, r);
             if !r.contains(center) {
                 continue;
             }
@@ -222,7 +222,7 @@ impl Playground {
             .corners()
             .into_iter()
             .enumerate()
-            .map(|(index, corner)| (index, self.screen(corner, viewport).distance(point)))
+            .map(|(index, corner)| (index, self.camera.screen(corner, viewport).distance(point)))
             .filter(|(_, distance)| *distance <= self.hit_tolerance(10.0))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(index, _)| index)
@@ -322,7 +322,7 @@ mod tests {
         let state = Playground::default();
         let domain = state.editor.document.model.draft.geometry.domain;
         for (index, corner) in domain.corners().into_iter().enumerate() {
-            let centre = state.screen(corner, viewport());
+            let centre = state.camera.screen(corner, viewport());
             assert_eq!(
                 state.hit_domain_corner(centre, viewport()),
                 Some(index),
@@ -364,7 +364,7 @@ mod tests {
             .find(|probe| probe.name == "Spot")
             .unwrap()
             .id;
-        let centre = state.screen(Point2::new(0.0, 0.0), viewport());
+        let centre = state.camera.screen(Point2::new(0.0, 0.0), viewport());
         let threshold = egui::InputOptions::default().max_click_dist;
         // The drawn marker reaches 9 px with its selected ring.
         let visual = 9.0;
@@ -500,7 +500,7 @@ mod tests {
             .expect("a frame-using material must expose its gizmo");
         assert_eq!(region, BACKGROUND_REGION);
 
-        let centre = state.screen(frame.origin, viewport());
+        let centre = state.camera.screen(frame.origin, viewport());
         assert_eq!(
             state.hit_material_frame_gizmo(centre, viewport()),
             Some(MaterialFrameGizmoHit::Origin)

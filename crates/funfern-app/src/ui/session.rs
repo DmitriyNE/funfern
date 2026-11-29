@@ -179,7 +179,7 @@ impl Playground {
             self.example_opened = None;
             self.scene_replaced(true);
         } else {
-            self.invalidate_samples();
+            self.camera.invalidate_samples();
         }
     }
 
@@ -223,10 +223,10 @@ impl Playground {
         self.coordinator.scene_replaced(fresh);
         // Framed as at launch: the new domain need not be where, or as
         // large as, the old one.
-        self.fit = true;
+        self.camera.fit = true;
         // The scale is started again when the new field arrives: with the
         // outgoing generation dropped there is no field to measure until then.
-        self.invalidate_samples();
+        self.camera.invalidate_samples();
     }
     pub(super) fn update_files(&mut self) {
         let events = self.receiver.lock().unwrap().try_iter().collect::<Vec<_>>();
@@ -648,7 +648,7 @@ mod tests {
         let mut state = with_baffles(&[]);
         let context = viewport_context(&mut state);
         let none = egui::Modifiers::NONE;
-        let from = state.screen(Point2::new(1.0, 0.0), viewport());
+        let from = state.camera.screen(Point2::new(1.0, 0.0), viewport());
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -705,7 +705,7 @@ mod tests {
         let mut state = with_baffles(&[]);
         let context = viewport_context(&mut state);
         let none = egui::Modifiers::NONE;
-        let on_baffle = state.screen(Point2::new(0.0, 0.25), viewport());
+        let on_baffle = state.camera.screen(Point2::new(0.0, 0.25), viewport());
         let mut time = viewport_click(&mut state, &context, 1.0, none, on_baffle);
         let (pivot, from, ..) = state.transform_gizmo(viewport()).unwrap();
         let to = from + egui::vec2(100.0, -50.0);
@@ -755,7 +755,7 @@ mod tests {
         state.set_document(other.document, true, true).unwrap();
         settle(&mut state.editor);
         viewport_frame(&mut state, &context, time + 1.0, none, vec![]);
-        let on_new = state.screen(Point2::new(0.0, -0.6), viewport());
+        let on_new = state.camera.screen(Point2::new(0.0, -0.6), viewport());
         viewport_click(&mut state, &context, time + 2.0, none, on_new);
         let selected = state.selection.spans().cloned().unwrap();
         assert_eq!(selected, moved_for, "the same ids selected");
@@ -776,20 +776,23 @@ mod tests {
     #[test]
     fn a_replaced_scene_opens_fitted_to_the_view() {
         let mut state = Playground {
-            fit: false,
+            camera: ViewCamera {
+                fit: false,
+                ..ViewCamera::default()
+            },
             ..Playground::default()
         };
         state.open_example(0);
-        assert!(state.fit, "an opened example");
-        state.fit = false;
+        assert!(state.camera.fit, "an opened example");
+        state.camera.fit = false;
         state.new_scene();
-        assert!(state.fit, "a new scene");
-        state.fit = false;
+        assert!(state.camera.fit, "a new scene");
+        state.camera.fit = false;
         state.undo();
-        assert!(state.fit, "undo across a new scene");
-        state.fit = false;
+        assert!(state.camera.fit, "undo across a new scene");
+        state.camera.fit = false;
         state.history_moved(false);
-        assert!(!state.fit, "a step within the scene");
+        assert!(!state.camera.fit, "a step within the scene");
     }
 
     /// PER-3 of the 2026-10-20 review: undo across a New or an opened example
@@ -884,8 +887,8 @@ mod tests {
     #[test]
     fn a_replaced_scene_starts_its_scales_from_nothing() {
         let mut state = Playground::default();
-        state.field_exposure.update(34.8, 0.016);
-        state.vector_overlay_exposure.update(2.0, 0.016);
+        state.field_display.exposure.update(34.8, 0.016);
+        state.vector_overlay.exposure.update(2.0, 0.016);
         // The outgoing scene's arrow lattices: drawn over the new scene and
         // re-seeding the exposure peak until they were replaced, so a
         // quieter scene's arrows stayed faded for 16 s or vanished (UI-12 of
@@ -903,8 +906,8 @@ mod tests {
             points: vec![],
             frames_waited: 0,
         };
-        state.vector_overlay_layout = Some(layout());
-        state.vector_overlay_previous_layout = Some(layout());
+        state.vector_overlay.layout = Some(layout());
+        state.vector_overlay.previous_layout = Some(layout());
         let example = &crate::topology_examples::catalog()[0];
         state
             .set_document(example.document.clone(), true, true)
@@ -912,14 +915,17 @@ mod tests {
         state.coordinator.drop_requested = false;
         state.drop_generation();
         assert!(
-            state.vector_overlay_layout.is_none() && state.vector_overlay_previous_layout.is_none(),
+            state.vector_overlay.layout.is_none() && state.vector_overlay.previous_layout.is_none(),
             "the outgoing scene's lattices are dropped with its generation"
         );
         let quiet = 5.0e-3;
-        assert_eq!(state.field_exposure.update(quiet, 0.016), Some(quiet));
-        assert_eq!(state.field_exposure.visibility(quiet), 1.0);
         assert_eq!(
-            state.vector_overlay_exposure.update(quiet, 0.016),
+            state.field_display.exposure.update(quiet, 0.016),
+            Some(quiet)
+        );
+        assert_eq!(state.field_display.exposure.visibility(quiet), 1.0);
+        assert_eq!(
+            state.vector_overlay.exposure.update(quiet, 0.016),
             Some(quiet)
         );
     }

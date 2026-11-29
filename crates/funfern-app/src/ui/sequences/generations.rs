@@ -606,11 +606,11 @@ impl Session {
         });
         queue.apply(world);
         if *adaptive {
-            state.display_fell_back |= refresh_canonical_wave_display(
+            state.field_display.fell_back |= refresh_canonical_wave_display(
                 state.runtime.active(),
                 display,
                 request,
-                state.display_material_runtime.as_ref(),
+                state.field_display.material_runtime.as_ref(),
                 wave,
             );
         }

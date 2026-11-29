@@ -2604,7 +2604,7 @@ fn observe_mid_run(
         let slots = None;
         observing.recorded = Some((started.elapsed(), slots));
         state.stop_video_recording();
-        observing.resized_from = Some(state.viewport_rect.size());
+        observing.resized_from = Some(state.camera.viewport.size());
         resize(windows)?;
         let context = context.ok_or("no egui context to zoom")?;
         context.set_zoom_factor(context.zoom_factor() * ZOOMED);
@@ -2673,7 +2673,8 @@ fn observed(
         ));
     }
     let Some(level) = state
-        .field_exposure
+        .field_display
+        .exposure
         .reference()
         .filter(|_| state.editor.document.presentation.field_auto_exposure)
     else {
@@ -2698,7 +2699,7 @@ fn observed(
     let (Some(paused), Some(before)) = (observing.paused_at, observing.resized_from) else {
         return Err("the run was not paused and resized".into());
     };
-    let after = state.viewport_rect.size();
+    let after = state.camera.viewport.size();
     if after == before {
         return Err(format!("the viewport stayed {before:?} through the resize"));
     }

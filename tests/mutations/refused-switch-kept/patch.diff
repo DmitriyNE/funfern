@@ -1,7 +1,7 @@
 --- a/crates/funfern-app/src/ui/runtime.rs
 +++ b/crates/funfern-app/src/ui/runtime.rs
 @@ -480,11 +480,6 @@
-             self.display_material_runtime = Some(runtime);
+             self.field_display.material_runtime = Some(runtime);
          }
          self.finish_source_commit(request);
 -        // Before any press goes out, so that it reads where the medium is.

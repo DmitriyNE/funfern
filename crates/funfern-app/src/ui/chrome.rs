@@ -443,7 +443,7 @@ impl Playground {
             }
             ToolbarItem::FitView => {
                 if named(ui.button(label), "Fit view").clicked() {
-                    self.fit = true;
+                    self.camera.fit = true;
                 }
             }
             ToolbarItem::Tab(panel) => {
@@ -512,7 +512,7 @@ impl Playground {
                         ui.close();
                     }
                     if ui.button("Fit view").clicked() {
-                        self.fit = true;
+                        self.camera.fit = true;
                         ui.close();
                     }
                     ui.separator();

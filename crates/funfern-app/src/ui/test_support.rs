@@ -79,8 +79,11 @@ pub(super) fn viewport_click(
 pub(super) fn with_baffles(extra: &[[Point2; 2]]) -> Playground {
     let mut state = Playground {
         editor: TopologyEditor::default(),
-        scale: 250.0,
-        center: Point2::new(0.0, 0.0),
+        camera: ViewCamera {
+            scale: 250.0,
+            center: Point2::new(0.0, 0.0),
+            ..ViewCamera::default()
+        },
         ..Playground::default()
     };
     for [start, end] in [[Point2::new(0.0, -0.5), Point2::new(0.0, 0.5)]]
