@@ -1658,7 +1658,7 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   six commits, and only a method that touches its group alone moves onto it.
   Under way: the view (`ViewCamera`, `VectorOverlayView`, `FieldDisplay`),
   the probes (`ProbeRecorders`, `ProbePanel`), adaptation (`Adaptation`),
-  2026-11-29. Two smaller follow-ups belong with it:
+  capture and files (`Capture`, `Files`), 2026-11-29. Two smaller follow-ups belong with it:
   `crates/funfern-app/src/topology_editor.rs` is 12,365 lines, 5,700 of them
   code, most in one 3,000-line `impl` over 16 fields, so its treatment is a
   split by operation rather than by field; and the carving pass marked every

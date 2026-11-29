@@ -120,7 +120,7 @@ impl Playground {
         }
     }
     pub(super) fn draw_material_frame(&self, painter: &egui::Painter, r: Rect) {
-        if self.capturing() {
+        if self.capture.capturing() {
             return;
         }
         let Some((_, frame)) = self.selected_material_frame() else {
@@ -160,7 +160,7 @@ impl Playground {
     /// the user can see rather than have to know about. Hidden while a gesture
     /// that has nothing to do with the domain is running.
     pub(super) fn draw_domain_handles(&self, painter: &egui::Painter, r: Rect) {
-        if self.capturing()
+        if self.capture.capturing()
             || self.draw.is_some()
             || self.pending_merge.is_some()
             || matches!(

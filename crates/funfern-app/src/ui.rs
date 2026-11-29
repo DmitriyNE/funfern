@@ -47,6 +47,7 @@ use std::sync::{Arc, Mutex, mpsc::Receiver};
 mod adaptation;
 mod amr;
 mod camera;
+mod capture;
 mod chrome;
 mod coordinator;
 mod diagnostics;
@@ -58,6 +59,7 @@ pub(crate) mod e2e;
 mod events;
 mod exposure;
 mod field_display;
+mod file_state;
 mod flux_cleanup;
 mod gesture;
 mod gizmo;
@@ -109,10 +111,12 @@ pub use state::Playground;
 // needs is re-exported here.
 use adaptation::Adaptation;
 use camera::ViewCamera;
+use capture::Capture;
 use coordinator::Coordinator;
 use events::*;
 use exposure::*;
 use field_display::FieldDisplay;
+use file_state::Files;
 use flux_cleanup::*;
 use gesture::*;
 use guide::*;
@@ -1013,7 +1017,7 @@ impl Playground {
                 viewport = self.viewport(ui, display, vector_display);
             });
         self.keep_diagnostics(root.ctx().input(|input| input.time));
-        if !self.capturing() {
+        if !self.capture.capturing() {
             self.probe_windows(root.ctx());
             self.pulse_shape_window(root.ctx());
             self.diagnostics_window(root.ctx());
@@ -2684,7 +2688,7 @@ pub fn frame(
     state.frame_delta = time.delta_secs();
     state.update_files();
     state.update_recording();
-    state.begin_capture_frame();
+    state.capture.begin_frame();
     if !state.startup_done {
         state.startup_done = true;
         state.fit_inspector_to_screen(ctx.content_rect().width());
@@ -2730,9 +2734,9 @@ pub fn frame(
     let logical_canvas = ctx.viewport_rect();
     let logical_viewport = state.show(&mut root, &display, &vector_display);
     state.commit_typed_names();
-    if state.snapshot_state == SnapshotState::Armed {
-        state.snapshot_state = SnapshotState::Capturing;
-        let sender = state.sender.clone();
+    if state.capture.snapshot == SnapshotState::Armed {
+        state.capture.snapshot = SnapshotState::Capturing;
+        let sender = state.files.sender.clone();
         commands.spawn(Screenshot::primary_window()).observe(
             move |captured: On<ScreenshotCaptured>| {
                 let event = match crate::capture::encode_viewport_png(
@@ -2747,7 +2751,7 @@ pub fn frame(
             },
         );
     }
-    if state.recording_state == RecordingState::Preparing {
+    if state.capture.recording == RecordingState::Preparing {
         let pixels_per_point = ctx.pixels_per_point() as f64;
         let physical_width = (logical_canvas.width() as f64 * pixels_per_point).round() as u32;
         let physical_height = (logical_canvas.height() as f64 * pixels_per_point).round() as u32;
@@ -2759,7 +2763,7 @@ pub fn frame(
         )
         .and_then(crate::capture::video_dimensions)
         .and_then(|(width, height)| {
-            state.video_recorder.start(
+            state.capture.recorder.start(
                 RecordingSpec {
                     width,
                     height,
@@ -2770,39 +2774,41 @@ pub fn frame(
             )
         });
         match result {
-            Ok(()) => state.recording_state = RecordingState::Starting,
+            Ok(()) => state.capture.recording = RecordingState::Starting,
             Err(error) => {
-                state.recording_state = RecordingState::Idle;
+                state.capture.recording = RecordingState::Idle;
                 state.notify(error);
             }
         }
     }
     if matches!(
-        state.recording_state,
+        state.capture.recording,
         RecordingState::Starting | RecordingState::Recording
     ) {
         state
-            .video_recorder
+            .capture
+            .recorder
             .update_viewport(logical_canvas, logical_viewport);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if state.recording_state == RecordingState::Recording
-        && let Some(started) = state.recording_started
+    if state.capture.recording == RecordingState::Recording
+        && let Some(started) = state.capture.started
     {
         let slot = (started.elapsed().as_secs_f64() * recording::VIDEO_FPS as f64).floor() as u64;
-        if state.recording_last_requested_slot != Some(slot)
-            && state.recording_readback_in_flight.load(Ordering::Acquire)
+        if state.capture.last_requested_slot != Some(slot)
+            && state.capture.readback_in_flight.load(Ordering::Acquire)
                 < recording::MAX_READBACKS_IN_FLIGHT
-            && let Some(target) = state.video_recorder.native_frame_target()
+            && let Some(target) = state.capture.recorder.native_frame_target()
         {
-            state.recording_last_requested_slot = Some(slot);
+            state.capture.last_requested_slot = Some(slot);
             // The schedule is the only producer, so the load above and this
             // increment cannot race each other; the capture observers only
             // ever decrement.
             state
-                .recording_readback_in_flight
+                .capture
+                .readback_in_flight
                 .fetch_add(1, Ordering::AcqRel);
-            let in_flight = state.recording_readback_in_flight.clone();
+            let in_flight = state.capture.readback_in_flight.clone();
             commands.spawn(Screenshot::primary_window()).observe(
                 move |captured: On<ScreenshotCaptured>| {
                     target.submit(

@@ -35144,3 +35144,31 @@ the device.
   and `flux-cleanup-adds-the-stationary-part`. Every patch applies.
 - **Docs.** plan.md (the item's progress).
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-11-29 — Playground's capture and file state in two groups
+
+- **Why.** The fourth of the six commits splitting `Playground`'s state.
+- **Change.** 18 fields leave `Playground`, with no change in behaviour:
+  - `Capture` (`ui/capture.rs`): the snapshot's and the recording's state,
+    the video recorder, and the recording's start, destination, dropped
+    frames, last requested slot and readbacks in flight. `capturing`, the
+    strip's `capture_status` (as `status`), `stop_video_recording` (as
+    `stop_video`) and `begin_capture_frame` (as `begin_frame`) move onto
+    it; starting a recording also tells the status line, and stays.
+  - `Files` (`ui/file_state.rs`, apart from `crate::files`): the file
+    events' channel, the busy flag, a load under way, the autosave's
+    observed document, due time, failure, writer and unsaved copy, and the
+    address's link. It is made from the document the session opens on
+    (`Files::new`), which the autosave starts from. The autosave writer and
+    the unsaved copy were `pub(crate)`, though only `ui/session.rs` reads
+    them; `lib.rs` goes through `unsaved()`, which stays.
+  - `recorder_failure_reported` is the probe recorders' shader failure,
+    not the video's, and waits for the diagnostics; `startup_done` stays
+    with `Playground`, whose first frame does more than open a scene.
+- **How.** As before. Four test literals in `ui/session.rs` set the busy
+  flag or the autosave writer on a default `Playground` instead, since
+  `Files` has no default; one in `ui/diagnostics.rs` sets the snapshot
+  through `Capture { .. }`. The wasm build found one use the native one
+  does not compile. Every mutation patch applies.
+- **Docs.** plan.md (the item's progress).
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

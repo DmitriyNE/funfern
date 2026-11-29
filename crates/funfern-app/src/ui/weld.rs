@@ -138,7 +138,7 @@ impl Playground {
     }
     /// Targets and the live snap while a loose end is being dragged.
     pub(super) fn draw_weld_targets(&self, painter: &egui::Painter, r: Rect) {
-        if self.capturing() {
+        if self.capture.capturing() {
             return;
         }
         let Some(DragGesture::Endpoint { curve, node, snap }) = &self.drag else {

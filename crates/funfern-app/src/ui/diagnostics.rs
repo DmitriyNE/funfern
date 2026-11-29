@@ -2,7 +2,6 @@
 //! event log, the example gallery and the formula reference.
 
 use super::pacing::MAX_STEPS_PER_FRAME;
-use crate::recording::{self};
 use crate::topology_editor::{TopologyAcceptance, TopologyDocument};
 use crate::topology_runtime::TopologyPreparationPhase;
 use bevy::prelude::*;
@@ -930,36 +929,6 @@ impl Playground {
         ]
     }
 
-    /// What the strip says about a recording or snapshot in progress, and
-    /// whether it offers Stop.
-    fn capture_status(&self) -> (Vec<(Color32, String)>, bool) {
-        match self.recording_state {
-            RecordingState::SelectingDestination => (
-                vec![(GOLD, "Choosing recording destination…".into())],
-                false,
-            ),
-            RecordingState::Requested | RecordingState::Preparing | RecordingState::Starting => {
-                (vec![(GOLD, "Preparing recording…".into())], false)
-            }
-            RecordingState::Recording => {
-                let elapsed = self
-                    .recording_started
-                    .map(recording::elapsed_label)
-                    .unwrap_or_else(|| "00:00".into());
-                let mut labels = vec![(RED, format!("● REC {elapsed}"))];
-                if self.recording_dropped_frames > 0 {
-                    labels.push((GOLD, format!("{} dropped", self.recording_dropped_frames)));
-                }
-                (labels, true)
-            }
-            RecordingState::Finalizing => (vec![(GOLD, "Finalizing recording…".into())], false),
-            _ if self.snapshot_state != SnapshotState::Idle => {
-                (vec![(GOLD, "Capturing snapshot…".into())], false)
-            }
-            _ => (vec![], false),
-        }
-    }
-
     /// The strip along the bottom: what is being rebuilt and the last message
     /// at its left end, the performance summary at its right. The right end
     /// is laid out first and the left end takes what is left, cut rather than
@@ -976,7 +945,7 @@ impl Playground {
             .show(root, |ui| {
                 ui.horizontal(|ui| {
                     let (status, activity) = self.status();
-                    let (capture, stop) = self.capture_status();
+                    let (capture, stop) = self.capture.status();
                     let summaries = self.summary_lines();
                     let warning = self.diagnostics_warning();
                     let spacing = ui.spacing().item_spacing.x;
@@ -1051,7 +1020,7 @@ impl Playground {
                                     ui.colored_label(*color, label);
                                 }
                                 if stop && ui.small_button("Stop").clicked() {
-                                    self.stop_video_recording();
+                                    self.capture.stop_video();
                                 }
                                 if plan.message.is_some() {
                                     ui.separator();
@@ -1433,14 +1402,17 @@ mod tests {
     #[test]
     fn the_log_is_kept_while_capturing() {
         let mut state = Playground {
-            snapshot_state: SnapshotState::Armed,
+            capture: Capture {
+                snapshot: SnapshotState::Armed,
+                ..Capture::default()
+            },
             adaptation: Adaptation {
                 error: Some("Invalid adaptation source".into()),
                 ..Adaptation::default()
             },
             ..Playground::default()
         };
-        assert!(state.capturing());
+        assert!(state.capture.capturing());
         let context = egui::Context::default();
         let _ = context.run_ui(egui::RawInput::default(), |ui| {
             state.show(
@@ -1731,8 +1703,8 @@ mod tests {
             state.message = "Scene contains a readout for no probe of its own".into();
             state.unseen_error = true;
             if recording {
-                state.recording_state = RecordingState::Recording;
-                state.recording_dropped_frames = 3;
+                state.capture.recording = RecordingState::Recording;
+                state.capture.dropped_frames = 3;
             }
             for width in (320..=1600).rev().step_by(4) {
                 let fit = strip_at(&mut state, &context, width as f32);

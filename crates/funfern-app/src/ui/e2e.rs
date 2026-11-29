@@ -2590,20 +2590,21 @@ fn observe_mid_run(
     }
     if observing.paused_at.is_some() && observing.resized_from.is_none() && completed >= RESIZE_AT {
         let Some(started) = state
-            .recording_started
-            .filter(|_| state.recording_state == RecordingState::Recording)
+            .capture
+            .started
+            .filter(|_| state.capture.recording == RecordingState::Recording)
         else {
             return Err(format!(
                 "the recording was {:?} at step {completed}",
-                state.recording_state
+                state.capture.recording
             ));
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let slots = state.recording_last_requested_slot;
+        let slots = state.capture.last_requested_slot;
         #[cfg(target_arch = "wasm32")]
         let slots = None;
         observing.recorded = Some((started.elapsed(), slots));
-        state.stop_video_recording();
+        state.capture.stop_video();
         observing.resized_from = Some(state.camera.viewport.size());
         resize(windows)?;
         let context = context.ok_or("no egui context to zoom")?;
@@ -3224,7 +3225,7 @@ fn advance(
             // for, and running, before the pulse is placed.
             if driver.fixture.observes()
                 && !driver.hashes.is_empty()
-                && state.recording_state != RecordingState::Recording
+                && state.capture.recording != RecordingState::Recording
             {
                 if !driver.observing.recording_asked {
                     driver.observing.recording_asked = true;
@@ -3235,7 +3236,7 @@ fn advance(
                     }
                     state.request_video_recording();
                 }
-                if state.recording_state == RecordingState::Idle {
+                if state.capture.recording == RecordingState::Idle {
                     return Some(Err(format!(
                         "the recording did not start: {}",
                         state.message
@@ -4312,7 +4313,7 @@ fn advance(
             }
         }
         Phase::Recorded { run, since } => {
-            if state.recording_state != RecordingState::Idle {
+            if state.capture.recording != RecordingState::Idle {
                 if since.elapsed() > RECORDING_FINISH {
                     return Some(Err(format!(
                         "the recording was not written within {} s of its stop",

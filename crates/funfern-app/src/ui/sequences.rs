@@ -1219,6 +1219,7 @@ impl Panel {
         match route {
             Route::File => {
                 self.state
+                    .files
                     .sender
                     .send(FileEvent::Loaded(bytes))
                     .expect("the file channel is open");

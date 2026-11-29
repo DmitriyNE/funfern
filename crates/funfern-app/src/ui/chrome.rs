@@ -226,7 +226,7 @@ impl Playground {
         // cover half the scene, a drawing has the palette to itself: its kind
         // of curve with what that kind takes, and the controls. The tools
         // come back when it ends.
-        if self.draw_open && !self.capturing() {
+        if self.draw_open && !self.capture.capturing() {
             let ctx = root.ctx().clone();
             let mut open = true;
             let active = self.draw.as_ref().map(|draw| draw.tool);
@@ -535,8 +535,8 @@ impl Playground {
         }
         ui.separator();
         if ui.button("Open…").clicked() {
-            self.file_busy = true;
-            files::load(self.sender.clone());
+            self.files.busy = true;
+            files::load(self.files.sender.clone());
             ui.close();
         }
         if ui.button("Save…").clicked() {
@@ -547,8 +547,8 @@ impl Playground {
             self.copy_link(ui.ctx());
             ui.close();
         }
-        let capture_ready = self.snapshot_state == SnapshotState::Idle
-            && self.recording_state == RecordingState::Idle;
+        let capture_ready = self.capture.snapshot == SnapshotState::Idle
+            && self.capture.recording == RecordingState::Idle;
         if ui
             .add_enabled(capture_ready, egui::Button::new("Export viewport PNG"))
             .clicked()
@@ -557,11 +557,11 @@ impl Playground {
             ui.close();
         }
         let recording_label = if matches!(
-            self.recording_state,
+            self.capture.recording,
             RecordingState::Starting | RecordingState::Recording
         ) {
             "Stop recording"
-        } else if self.recording_state != RecordingState::Idle {
+        } else if self.capture.recording != RecordingState::Idle {
             "Preparing recording…"
         } else {
             "Record viewport"
@@ -570,17 +570,17 @@ impl Playground {
             .add_enabled(
                 capture_ready
                     || matches!(
-                        self.recording_state,
+                        self.capture.recording,
                         RecordingState::Starting | RecordingState::Recording
                     ),
                 egui::Button::new(recording_label),
             )
             .clicked()
         {
-            if self.recording_state == RecordingState::Idle {
+            if self.capture.recording == RecordingState::Idle {
                 self.request_video_recording();
             } else {
-                self.stop_video_recording();
+                self.capture.stop_video();
             }
             ui.close();
         }
@@ -600,7 +600,7 @@ impl Playground {
         let title = panel.title();
         // On a narrow layout the inspector floats over the viewport instead of
         // docking beside it, which would put a panel inside the capture crop.
-        if self.capturing() && root.available_width() < FLOATING_INSPECTOR_BELOW {
+        if self.capture.capturing() && root.available_width() < FLOATING_INSPECTOR_BELOW {
             return;
         }
         if root.available_width() < FLOATING_INSPECTOR_BELOW {

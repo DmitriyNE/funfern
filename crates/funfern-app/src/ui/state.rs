@@ -1,11 +1,8 @@
 //! The editor resource itself: every piece of state one Playground carries,
 //! and the scene it starts on.
 
-use crate::files::FileEvent;
 use crate::material_overlay::{MaterialOverlayJob, MaterialOverlaySnapshot};
-use crate::recording::VideoRecorder;
-use crate::topology_editor::{TopologyDocument, TopologyEditor};
-use crate::topology_persistence::TopologyLoadCandidate;
+use crate::topology_editor::TopologyEditor;
 use crate::topology_runtime::TopologyRuntime;
 use crate::topology_viewport::{TopologySelection, TopologySpanTarget};
 use bevy::platform::time::Instant;
@@ -13,12 +10,6 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use funfern_core::*;
 use std::collections::{BTreeSet, VecDeque};
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Arc, atomic::AtomicUsize};
-use std::sync::{
-    Mutex,
-    mpsc::{self, Receiver, Sender},
-};
 
 use super::events::EventEntry;
 use super::gesture::{DragGesture, DrawGesture, PendingMerge};
@@ -207,33 +198,11 @@ pub struct Playground {
     pub(super) message: String,
     /// What the status line would lose, held in a window until closed.
     pub(super) notices: Vec<super::session::Notice>,
-    pub(super) file_busy: bool,
-    pub(super) load: Option<TopologyLoadCandidate>,
-    pub(super) sender: Sender<FileEvent>,
-    pub(super) receiver: Mutex<Receiver<FileEvent>>,
-    pub(super) snapshot_state: SnapshotState,
-    pub(super) video_recorder: VideoRecorder,
-    pub(super) recording_state: RecordingState,
-    pub(super) recording_started: Option<Instant>,
-    pub(super) recording_description: String,
-    pub(super) recording_dropped_frames: u64,
-    pub(super) recording_last_requested_slot: Option<u64>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) recording_readback_in_flight: Arc<AtomicUsize>,
+    /// Snapshots and video recordings of the viewport.
+    pub(super) capture: Capture,
+    /// The file dialogs, a load, the autosave and the address's link.
+    pub(super) files: Files,
     pub(super) startup_done: bool,
-    pub(super) autosave_observed: TopologyDocument,
-    pub(super) autosave_due: Option<Instant>,
-    /// The address carries a scene link, opened or copied, which autosave
-    /// keeps up with the document.
-    pub(super) link_in_address: bool,
-    /// Why the last autosave failed, which it said once.
-    pub(super) autosave_failure: Option<String>,
-    /// What writes the autosave: [`crate::recovery::save`], but in host
-    /// tests, which must not write the real one.
-    pub(crate) autosave_writer: fn(&TopologyDocument) -> Result<(), String>,
-    /// The document an autosave is due for and has not written, shared with
-    /// what writes it where no frame is left to.
-    pub(crate) unsaved: super::session::Unsaved,
     pub(super) frame_ms: f32,
     pub(super) wave_energy: Option<f64>,
     /// Each field-dependent material's peak response at the last full
@@ -299,7 +268,6 @@ impl Default for Playground {
     fn default() -> Self {
         let document = crate::topology_examples::catalog()[0].document.clone();
         let editor = TopologyEditor::from_document(document.clone()).unwrap_or_default();
-        let (sender, receiver) = mpsc::channel();
         Self {
             editor,
             runtime: TopologyRuntime::default(),
@@ -388,29 +356,9 @@ impl Default for Playground {
             logo_texture: None,
             message: String::new(),
             notices: vec![],
-            file_busy: false,
-            load: None,
-            sender,
-            receiver: Mutex::new(receiver),
-            snapshot_state: SnapshotState::Idle,
-            video_recorder: VideoRecorder::default(),
-            recording_state: RecordingState::Idle,
-            recording_started: None,
-            recording_description: String::new(),
-            recording_dropped_frames: 0,
-            recording_last_requested_slot: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            recording_readback_in_flight: Arc::new(AtomicUsize::new(0)),
+            capture: Capture::default(),
+            files: Files::new(document),
             startup_done: false,
-            autosave_observed: document,
-            autosave_due: None,
-            link_in_address: false,
-            autosave_failure: None,
-            #[cfg(not(test))]
-            autosave_writer: crate::recovery::save,
-            #[cfg(test)]
-            autosave_writer: |_| Ok(()),
-            unsaved: Default::default(),
             frame_ms: 16.0,
             wave_energy: None,
             nonlinear_strength: Vec::new(),

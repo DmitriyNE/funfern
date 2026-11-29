@@ -229,36 +229,42 @@ impl Playground {
         self.camera.invalidate_samples();
     }
     pub(super) fn update_files(&mut self) {
-        let events = self.receiver.lock().unwrap().try_iter().collect::<Vec<_>>();
+        let events = self
+            .files
+            .receiver
+            .lock()
+            .unwrap()
+            .try_iter()
+            .collect::<Vec<_>>();
         for event in events {
             match event {
                 FileEvent::Loaded(bytes) => match persistence::parse(&bytes) {
                     Ok(candidate) => {
-                        self.load = Some(candidate);
-                        self.file_busy = true;
+                        self.files.load = Some(candidate);
+                        self.files.busy = true;
                     }
                     Err(error) => {
-                        self.file_busy = false;
+                        self.files.busy = false;
                         self.raise_notice("Scene not opened", error);
                     }
                 },
                 FileEvent::SnapshotCaptured(bytes) => {
-                    self.snapshot_state = SnapshotState::Saving;
-                    self.file_busy = true;
-                    files::save(self.sender.clone(), bytes, SaveKind::SnapshotPng);
+                    self.capture.snapshot = SnapshotState::Saving;
+                    self.files.busy = true;
+                    files::save(self.files.sender.clone(), bytes, SaveKind::SnapshotPng);
                 }
                 FileEvent::Saved(message) => {
-                    self.file_busy = false;
-                    self.snapshot_state = SnapshotState::Idle;
+                    self.files.busy = false;
+                    self.capture.snapshot = SnapshotState::Idle;
                     self.notify(message);
                 }
                 FileEvent::Cancelled => {
-                    self.file_busy = false;
-                    self.snapshot_state = SnapshotState::Idle;
+                    self.files.busy = false;
+                    self.capture.snapshot = SnapshotState::Idle;
                 }
                 FileEvent::Error(title, error) => {
-                    self.file_busy = false;
-                    self.snapshot_state = SnapshotState::Idle;
+                    self.files.busy = false;
+                    self.capture.snapshot = SnapshotState::Idle;
                     self.raise_notice(title, error);
                 }
                 // A copy settles on its own, whatever save or capture is under
@@ -273,9 +279,9 @@ impl Playground {
                 ),
             }
         }
-        if let Some(result) = self.load.as_mut().and_then(|load| load.advance(1)) {
-            self.load = None;
-            self.file_busy = false;
+        if let Some(result) = self.files.load.as_mut().and_then(|load| load.advance(1)) {
+            self.files.load = None;
+            self.files.busy = false;
             match result.and_then(|document| {
                 TopologyEditor::from_document(document.clone())?;
                 self.set_document(document, false, true)
@@ -300,7 +306,7 @@ impl Playground {
     ) {
         // A link that does not open is still in the address, and is replaced
         // by the scene that opens in its place.
-        self.link_in_address = link.is_some();
+        self.files.link_in_address = link.is_some();
         let link_error = match link.map(|link| link.and_then(|bytes| self.open_scene_bytes(&bytes)))
         {
             Some(Ok(())) => return,
@@ -397,18 +403,19 @@ impl Playground {
         self.set_document(document, false, true)
     }
     pub(crate) fn unsaved(&self) -> Unsaved {
-        self.unsaved.clone()
+        self.files.unsaved.clone()
     }
 
     pub(super) fn autosave(&mut self) {
-        if self.editor.document != self.autosave_observed {
-            self.autosave_observed = self.editor.document.clone();
-            self.autosave_due = Some(Instant::now());
-            if let Ok(mut unsaved) = self.unsaved.lock() {
-                *unsaved = Some((self.editor.document.clone(), self.link_in_address));
+        if self.editor.document != self.files.autosave_observed {
+            self.files.autosave_observed = self.editor.document.clone();
+            self.files.autosave_due = Some(Instant::now());
+            if let Ok(mut unsaved) = self.files.unsaved.lock() {
+                *unsaved = Some((self.editor.document.clone(), self.files.link_in_address));
             }
         }
         if self
+            .files
             .autosave_due
             .is_some_and(|at| at.elapsed().as_secs_f32() > 0.8)
         {
@@ -423,22 +430,22 @@ impl Playground {
     /// not, why: a failure that nothing has written over since leaves it
     /// unsaved too (PER-1 of the 2026-10-20 review).
     pub(crate) fn autosave_now(&mut self) -> Result<(), String> {
-        if self.editor.document != self.autosave_observed
-            || self.autosave_due.is_some()
-            || self.autosave_failure.is_some()
+        if self.editor.document != self.files.autosave_observed
+            || self.files.autosave_due.is_some()
+            || self.files.autosave_failure.is_some()
         {
-            self.autosave_observed = self.editor.document.clone();
+            self.files.autosave_observed = self.editor.document.clone();
             self.write_autosave();
         }
-        self.autosave_failure.clone().map_or(Ok(()), Err)
+        self.files.autosave_failure.clone().map_or(Ok(()), Err)
     }
 
     fn write_autosave(&mut self) {
-        self.autosave_due = None;
-        if let Ok(mut unsaved) = self.unsaved.lock() {
+        self.files.autosave_due = None;
+        if let Ok(mut unsaved) = self.files.unsaved.lock() {
             *unsaved = None;
         }
-        let written = (self.autosave_writer)(&self.editor.document);
+        let written = (self.files.autosave_writer)(&self.editor.document);
         self.autosave_written(written);
         self.refresh_link();
     }
@@ -447,10 +454,12 @@ impl Playground {
     /// it should have kept would otherwise be lost to a reload unannounced.
     fn autosave_written(&mut self, written: Result<(), String>) {
         match written {
-            Ok(()) => self.autosave_failure = None,
-            Err(error) if self.autosave_failure.is_some() => self.autosave_failure = Some(error),
+            Ok(()) => self.files.autosave_failure = None,
+            Err(error) if self.files.autosave_failure.is_some() => {
+                self.files.autosave_failure = Some(error)
+            }
             Err(error) => {
-                self.autosave_failure = Some(error.clone());
+                self.files.autosave_failure = Some(error.clone());
                 self.raise_notice(
                     "Autosave failed",
                     format!(
@@ -465,7 +474,7 @@ impl Playground {
     /// the document: a reload opens the link ahead of the autosave, and a
     /// link left behind would drop every edit since.
     fn refresh_link(&mut self) {
-        if self.link_in_address {
+        if self.files.link_in_address {
             self.follow_link(
                 crate::sharing::encode(&self.editor.document)
                     .and_then(|fragment| crate::sharing::replace_fragment(&fragment)),
@@ -477,7 +486,7 @@ impl Playground {
     /// link out of the address, so a reload restores the autosave instead.
     fn follow_link(&mut self, written: Result<(), String>) {
         if let Err(error) = written {
-            self.link_in_address = false;
+            self.files.link_in_address = false;
             let _ = crate::sharing::clear_fragment();
             self.raise_notice(
                 "Scene link taken out of the address",
@@ -490,100 +499,82 @@ impl Playground {
     pub(super) fn save_scene(&mut self) {
         match persistence::save(&self.editor.document) {
             Ok(json) => {
-                self.file_busy = true;
-                files::save(self.sender.clone(), json.into_bytes(), SaveKind::Scene);
+                self.files.busy = true;
+                files::save(
+                    self.files.sender.clone(),
+                    json.into_bytes(),
+                    SaveKind::Scene,
+                );
             }
             Err(error) => self.raise_notice("Scene not saved", error),
         }
     }
     pub(super) fn export_viewport_png(&mut self) {
-        if self.snapshot_state == SnapshotState::Idle
-            && self.recording_state == RecordingState::Idle
+        if self.capture.snapshot == SnapshotState::Idle
+            && self.capture.recording == RecordingState::Idle
         {
             // The request is armed at the start of the next frame. This gives
             // egui one complete frame to close the File menu before readback.
-            self.snapshot_state = SnapshotState::Requested;
-            self.file_busy = true;
+            self.capture.snapshot = SnapshotState::Requested;
+            self.files.busy = true;
         }
     }
     pub(super) fn request_video_recording(&mut self) {
-        if self.snapshot_state != SnapshotState::Idle
-            || self.recording_state != RecordingState::Idle
+        if self.capture.snapshot != SnapshotState::Idle
+            || self.capture.recording != RecordingState::Idle
         {
             return;
         }
-        self.recording_started = None;
-        self.recording_description.clear();
-        self.recording_dropped_frames = 0;
-        self.recording_last_requested_slot = None;
-        match self.video_recorder.request_destination() {
-            Ok(DestinationRequest::Ready) => self.recording_state = RecordingState::Requested,
+        self.capture.started = None;
+        self.capture.description.clear();
+        self.capture.dropped_frames = 0;
+        self.capture.last_requested_slot = None;
+        match self.capture.recorder.request_destination() {
+            Ok(DestinationRequest::Ready) => self.capture.recording = RecordingState::Requested,
             Ok(DestinationRequest::Pending) => {
-                self.recording_state = RecordingState::SelectingDestination
+                self.capture.recording = RecordingState::SelectingDestination
             }
             Err(error) => self.notify(error),
         }
     }
-    pub(super) fn stop_video_recording(&mut self) {
-        match self.recording_state {
-            RecordingState::Requested | RecordingState::Preparing => {
-                self.recording_state = RecordingState::Idle;
-            }
-            RecordingState::Starting | RecordingState::Recording => {
-                self.video_recorder.stop();
-                self.recording_state = RecordingState::Finalizing;
-            }
-            _ => {}
-        }
-    }
-    pub(super) fn begin_capture_frame(&mut self) {
-        if self.snapshot_state == SnapshotState::Requested {
-            self.snapshot_state = SnapshotState::Armed;
-        }
-        if self.recording_state == RecordingState::Requested {
-            self.recording_state = RecordingState::Preparing;
-        }
-    }
     pub(super) fn update_recording(&mut self) {
-        for event in self.video_recorder.poll() {
+        for event in self.capture.recorder.poll() {
             match event {
                 RecordingEvent::DestinationReady => {
-                    if self.recording_state == RecordingState::SelectingDestination {
-                        self.recording_state = RecordingState::Requested;
+                    if self.capture.recording == RecordingState::SelectingDestination {
+                        self.capture.recording = RecordingState::Requested;
                     }
                 }
                 RecordingEvent::Started(description) => {
-                    if self.recording_state == RecordingState::Starting {
-                        self.recording_description = description;
-                        self.recording_started = Some(Instant::now());
-                        self.recording_last_requested_slot = None;
+                    if self.capture.recording == RecordingState::Starting {
+                        self.capture.description = description;
+                        self.capture.started = Some(Instant::now());
+                        self.capture.last_requested_slot = None;
                         #[cfg(not(target_arch = "wasm32"))]
                         {
-                            self.recording_readback_in_flight = Arc::new(AtomicUsize::new(0));
+                            self.capture.readback_in_flight = Arc::new(AtomicUsize::new(0));
                         }
-                        self.recording_state = RecordingState::Recording;
+                        self.capture.recording = RecordingState::Recording;
                     }
                 }
                 RecordingEvent::Finished(message) => {
-                    self.video_recorder.stop();
-                    self.recording_state = RecordingState::Idle;
-                    self.recording_started = None;
-                    self.recording_last_requested_slot = None;
+                    self.capture.recorder.stop();
+                    self.capture.recording = RecordingState::Idle;
+                    self.capture.started = None;
+                    self.capture.last_requested_slot = None;
                     #[cfg(not(target_arch = "wasm32"))]
-                    self.recording_readback_in_flight
-                        .store(0, Ordering::Release);
+                    self.capture.readback_in_flight.store(0, Ordering::Release);
                     self.notify(message);
                 }
-                RecordingEvent::Cancelled => self.recording_state = RecordingState::Idle,
-                RecordingEvent::DroppedFrame => self.recording_dropped_frames += 1,
+                RecordingEvent::Cancelled => self.capture.recording = RecordingState::Idle,
+                RecordingEvent::DroppedFrame => self.capture.dropped_frames += 1,
                 RecordingEvent::Error(error) => {
-                    self.video_recorder.stop();
-                    self.recording_state = RecordingState::Idle;
-                    self.recording_started = None;
-                    self.recording_last_requested_slot = None;
+                    self.capture.recorder.stop();
+                    self.capture.recording = RecordingState::Idle;
+                    self.capture.started = None;
+                    self.capture.last_requested_slot = None;
                     #[cfg(not(target_arch = "wasm32"))]
-                    self.recording_readback_in_flight
-                        .store(0, Ordering::Release);
+                    self.capture.readback_in_flight.store(0, Ordering::Release);
                     self.raise_notice("Recording stopped", error);
                 }
             }
@@ -594,7 +585,7 @@ impl Playground {
             .and_then(|fragment| crate::sharing::link(&fragment))
         {
             Ok(link) => {
-                self.link_in_address = true;
+                self.files.link_in_address = true;
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     context.copy_text(link);
@@ -606,7 +597,7 @@ impl Playground {
                 #[cfg(target_arch = "wasm32")]
                 {
                     let _ = context;
-                    files::copy_link(self.sender.clone(), link);
+                    files::copy_link(self.files.sender.clone(), link);
                 }
             }
             Err(error) => self.notify(error),
@@ -670,13 +661,14 @@ mod tests {
 
         let loaded = crate::topology_examples::catalog()[2].document.clone();
         state
+            .files
             .sender
             .send(FileEvent::Loaded(
                 persistence::save(&loaded).unwrap().into_bytes(),
             ))
             .unwrap();
         state.update_files();
-        while state.load.is_some() {
+        while state.files.load.is_some() {
             state.update_files();
         }
         assert_eq!(state.message, "Scene loaded; history cleared");
@@ -1096,34 +1088,34 @@ mod tests {
     #[test]
     fn a_capture_hides_the_chrome_inside_its_crop() {
         let mut state = Playground::default();
-        assert!(!state.capturing(), "idle is not a capture");
+        assert!(!state.capture.capturing(), "idle is not a capture");
         for snapshot in [SnapshotState::Armed, SnapshotState::Capturing] {
-            state.snapshot_state = snapshot;
-            assert!(state.capturing(), "{snapshot:?}");
+            state.capture.snapshot = snapshot;
+            assert!(state.capture.capturing(), "{snapshot:?}");
         }
-        state.snapshot_state = SnapshotState::Saving;
+        state.capture.snapshot = SnapshotState::Saving;
         assert!(
-            !state.capturing(),
+            !state.capture.capturing(),
             "saving happens after the pixels are taken"
         );
-        state.snapshot_state = SnapshotState::Idle;
+        state.capture.snapshot = SnapshotState::Idle;
         for recording in [
             RecordingState::Preparing,
             RecordingState::Starting,
             RecordingState::Recording,
         ] {
-            state.recording_state = recording;
-            assert!(state.capturing(), "{recording:?}");
+            state.capture.recording = recording;
+            assert!(state.capture.capturing(), "{recording:?}");
         }
-        state.recording_state = RecordingState::SelectingDestination;
+        state.capture.recording = RecordingState::SelectingDestination;
         assert!(
-            !state.capturing(),
+            !state.capture.capturing(),
             "choosing a destination is not yet a capture"
         );
 
         // Selection emphasis is the one thing that has to read through the
         // predicate rather than be gated at a call site.
-        state.recording_state = RecordingState::Recording;
+        state.capture.recording = RecordingState::Recording;
         state.selection = TopologySelection::Spans(
             [TopologySpanTarget::Outer(OuterSide::Bottom)]
                 .into_iter()
@@ -1133,7 +1125,7 @@ mod tests {
             !state.span_selected(TopologySpanTarget::Outer(OuterSide::Bottom)),
             "a selected span must not read as selected in a capture"
         );
-        state.recording_state = RecordingState::Idle;
+        state.capture.recording = RecordingState::Idle;
         assert!(state.span_selected(TopologySpanTarget::Outer(OuterSide::Bottom)));
     }
     /// Loading a document used to raise `reset_requested`, which the GPU reset
@@ -1359,7 +1351,7 @@ mod tests {
             state.coordinator.fresh_requested = false;
             let document = state.editor.document.clone();
             let history = state.editor.history_len();
-            state.sender.send(FileEvent::Loaded(bytes)).unwrap();
+            state.files.sender.send(FileEvent::Loaded(bytes)).unwrap();
             state.update_files();
             assert_eq!(state.editor.document, document, "{reason}");
             assert_eq!(state.editor.history_len(), history, "{reason}");
@@ -1368,7 +1360,7 @@ mod tests {
                 !state.coordinator.fresh_requested,
                 "{reason}: the run was restarted"
             );
-            assert!(!state.file_busy, "{reason}");
+            assert!(!state.files.busy, "{reason}");
             let notices = notices(&state);
             assert!(
                 matches!(&notices[..], [("Scene not opened", text)] if text.contains(reason)),
@@ -1381,11 +1373,10 @@ mod tests {
     /// for what did not happen.
     #[test]
     fn a_file_that_fails_raises_a_notice_for_what_did_not_happen() {
-        let mut state = Playground {
-            file_busy: true,
-            ..Playground::default()
-        };
+        let mut state = Playground::default();
+        state.files.busy = true;
         state
+            .files
             .sender
             .send(FileEvent::Error(
                 "Scene not saved",
@@ -1393,7 +1384,7 @@ mod tests {
             ))
             .unwrap();
         state.update_files();
-        assert!(!state.file_busy);
+        assert!(!state.files.busy);
         assert_eq!(
             notices(&state),
             [(
@@ -1422,10 +1413,8 @@ mod tests {
             world.resource::<crate::stopped::RenderStopped>().message()
         };
         let edited = |writer| {
-            let mut playground = Playground {
-                autosave_writer: writer,
-                ..Default::default()
-            };
+            let mut playground = Playground::default();
+            playground.files.autosave_writer = writer;
             playground.editor.document.presentation.grid ^= true;
             playground
         };
@@ -1462,10 +1451,8 @@ mod tests {
 
     /// An edited session, its autosave due and not yet written.
     fn edited_inside_the_debounce() -> Playground {
-        let mut state = Playground {
-            autosave_writer: record,
-            ..Default::default()
-        };
+        let mut state = Playground::default();
+        state.files.autosave_writer = record;
         state.editor.document.presentation.grid ^= true;
         state.autosave();
         state
@@ -1611,28 +1598,31 @@ mod tests {
     /// settling during a save leaves the save's state alone.
     #[test]
     fn a_refused_copy_is_told_and_leaves_a_save_alone() {
-        let mut state = Playground {
-            file_busy: true,
-            ..Default::default()
-        };
+        let mut state = Playground::default();
+        state.files.busy = true;
         state
+            .files
             .sender
             .send(FileEvent::LinkCopied(Err(
                 "NotAllowedError: Write permission denied.".into(),
             )))
             .unwrap();
         state.update_files();
-        assert!(state.file_busy);
+        assert!(state.files.busy);
         assert!(
             matches!(&notices(&state)[..], [("Scene link not copied", text)]
                 if text.contains("NotAllowedError") && text.contains("address bar")),
             "{:?}",
             notices(&state)
         );
-        state.sender.send(FileEvent::LinkCopied(Ok(()))).unwrap();
+        state
+            .files
+            .sender
+            .send(FileEvent::LinkCopied(Ok(())))
+            .unwrap();
         state.update_files();
         assert_eq!(state.message, "Scene link copied");
-        assert!(state.file_busy);
+        assert!(state.files.busy);
     }
 
     #[test]

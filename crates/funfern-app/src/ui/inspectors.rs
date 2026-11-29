@@ -183,7 +183,7 @@ impl Playground {
     /// candidate filled gold, its boundary stroked, and its region named at
     /// the face centre. The one under the cursor reads stronger.
     pub(super) fn draw_removal_candidates(&self, painter: &egui::Painter, r: Rect) {
-        if self.capturing() {
+        if self.capture.capturing() {
             return;
         }
         let Some(pending) = &self.pending_merge else {
@@ -269,7 +269,7 @@ impl Playground {
     /// The question a staged deletion asks, anchored over the viewport so it is
     /// visible whatever panels are open.
     pub(super) fn removal_prompt(&mut self, ctx: &egui::Context, viewport: Rect) {
-        if self.pending_merge.is_none() || self.capturing() {
+        if self.pending_merge.is_none() || self.capture.capturing() {
             return;
         }
         let mut cancel = false;

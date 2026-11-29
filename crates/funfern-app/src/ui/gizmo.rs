@@ -76,7 +76,7 @@ impl Playground {
         Some((pivot, center, radius, x_radius, y_radius))
     }
     pub(super) fn draw_transform_gizmo(&self, painter: &egui::Painter, r: Rect) {
-        if self.capturing() {
+        if self.capture.capturing() {
             return;
         }
         let Some((_, center, radius, x_radius, y_radius)) = self.transform_gizmo(r) else {

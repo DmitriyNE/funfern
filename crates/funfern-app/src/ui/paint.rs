@@ -816,13 +816,13 @@ impl Playground {
             let owned_controls = self
                 .selection
                 .spans()
-                .filter(|_| !self.capturing())
+                .filter(|_| !self.capture.capturing())
                 .map(|spans| {
                     selected_span_controls(&self.editor.document.model.draft.geometry, spans)
                 })
                 .unwrap_or_default();
             for handle in &sampled.handles {
-                let active = !self.capturing()
+                let active = !self.capture.capturing()
                     && matches!(self.selection, TopologySelection::Handle(value) if value == handle.handle);
                 let owned = matches!(
                     handle.handle,
@@ -853,24 +853,9 @@ impl Playground {
             }
         }
     }
-    /// True while a PNG snapshot or a video frame is being taken. The capture
-    /// crops to the viewport, so panels and the status bar are outside it by
-    /// construction; what has to go is the chrome drawn inside the crop and the
-    /// windows that float over it. `browser-checks.md` sets the rule: the field,
-    /// the active View overlays, probes and the logo stay, while readouts,
-    /// selection emphasis, gizmos, marquees and tool prompts do not.
-    pub(super) fn capturing(&self) -> bool {
-        matches!(
-            self.snapshot_state,
-            SnapshotState::Armed | SnapshotState::Capturing
-        ) || matches!(
-            self.recording_state,
-            RecordingState::Preparing | RecordingState::Starting | RecordingState::Recording
-        )
-    }
 
     pub(super) fn span_selected(&self, target: TopologySpanTarget) -> bool {
-        !self.capturing()
+        !self.capture.capturing()
             && matches!(&self.selection, TopologySelection::Spans(spans) if spans.contains(&target))
     }
     pub(super) fn span_condition_colors(
@@ -909,7 +894,7 @@ impl Playground {
             if !self.probe_visible(&probe.target) {
                 continue;
             }
-            let selected = !self.capturing() && self.probe_panel.selected == Some(probe.id);
+            let selected = !self.capture.capturing() && self.probe_panel.selected == Some(probe.id);
             let color = self.probe_panel.color(probe);
             match &probe.target {
                 TopologyProbeTarget::Point(position) => {
@@ -1153,7 +1138,7 @@ impl Playground {
                 painter.line_segment([center - offset, center + offset], Stroke::new(1.0, GOLD));
             }
         }
-        let show_region = !self.capturing()
+        let show_region = !self.capture.capturing()
             && (self.inspector == Some(InspectorPanel::Materials)
                 || matches!(
                     p.material_overlay,
@@ -1210,7 +1195,7 @@ impl Playground {
                 GOLD,
             );
         }
-        if !self.capturing()
+        if !self.capture.capturing()
             && let Some(DragGesture::Marquee {
                 start,
                 current,
@@ -1269,7 +1254,7 @@ impl Playground {
                 border_color,
             );
         }
-        if let Some(draw) = &self.draw.as_ref().filter(|_| !self.capturing()) {
+        if let Some(draw) = &self.draw.as_ref().filter(|_| !self.capture.capturing()) {
             self.draw_attachment_targets(painter, r, draw);
             let points = draw
                 .points
