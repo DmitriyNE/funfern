@@ -61,7 +61,7 @@ impl Playground {
             }
         }
         if let MaterialOverlay::Property(property) = presentation.material_overlay
-            && let Some(snapshot) = &self.material_overlay_snapshot
+            && let Some(snapshot) = &self.material_overlay.snapshot
             && let Some(range) = self.material_overlay_range(property)
         {
             let alpha = (presentation.material_overlay_opacity * 255.0).round() as u8;
@@ -782,7 +782,7 @@ impl Playground {
                 for segment in span.samples.windows(2) {
                     let a = self.camera.screen(segment[0].point, r);
                     let b = self.camera.screen(segment[1].point, r);
-                    let normal = side_offset(b - a, self.selected_side);
+                    let normal = side_offset(b - a, self.tools.selected_side);
                     if normal == egui::Vec2::ZERO {
                         continue;
                     }
@@ -1071,7 +1071,7 @@ impl Playground {
             .model
             .draft
             .face_assignments
-            .get(self.face_selection)?;
+            .get(self.region_panel.face)?;
         let face = assignment.anchor.resolve(&compiled.topology).ok()?;
         Some((face, assignment.region))
     }
@@ -1149,7 +1149,11 @@ impl Playground {
                 ));
         // A selected hole has no region to outline: its face is outlined
         // instead, in grey.
-        let selected_face = self.hole_selected.then(|| self.selected_face()).flatten();
+        let selected_face = self
+            .region_panel
+            .hole_selected
+            .then(|| self.selected_face())
+            .flatten();
         if show_region && let Some(sampled) = &self.camera.sampled {
             let color = match selected_face {
                 Some((_, Some(region))) => {
@@ -1158,14 +1162,14 @@ impl Playground {
                 Some((_, None)) => Color32::from_gray(150),
                 None => subdomain_color(
                     &self.editor.document.model.draft,
-                    self.region_selection,
+                    self.region_panel.selected,
                     1.0,
                 ),
             };
             for span in &sampled.spans {
                 let bounds = match selected_face {
                     Some((face, _)) => self.span_bounds_face(span.target, face),
-                    None => self.span_bounds_region(span.target, self.region_selection),
+                    None => self.span_bounds_region(span.target, self.region_panel.selected),
                 };
                 if !bounds {
                     continue;
@@ -1204,7 +1208,7 @@ impl Playground {
                 current,
                 operation,
                 ..
-            }) = &self.drag
+            }) = &self.tools.drag
         {
             let marquee = Rect::from_two_pos(*start, *current).intersect(r);
             let operation_color = match operation {
@@ -1257,7 +1261,12 @@ impl Playground {
                 border_color,
             );
         }
-        if let Some(draw) = &self.draw.as_ref().filter(|_| !self.capture.capturing()) {
+        if let Some(draw) = &self
+            .tools
+            .draw
+            .as_ref()
+            .filter(|_| !self.capture.capturing())
+        {
             self.draw_attachment_targets(painter, r, draw);
             let points = draw
                 .points
@@ -1319,7 +1328,10 @@ impl Playground {
                     .draw_attachment_hit(ScreenPoint::new(pointer.x as f64, pointer.y as f64), r)
                     .map(|hit| self.camera.screen(hit.point, r))
                     .unwrap_or_else(|| {
-                        if self.snapping(painter.ctx().input(|input| input.modifiers.shift)) {
+                        if self
+                            .tools
+                            .snapping(painter.ctx().input(|input| input.modifiers.shift))
+                        {
                             self.camera.screen(
                                 Self::snap_point(
                                     self.camera.world(pointer, r),
@@ -1336,7 +1348,9 @@ impl Playground {
                     // The circle the second click makes, its radius taken as
                     // the click will take it.
                     let center = draw.points[0];
-                    let snap = self.snapping(painter.ctx().input(|input| input.modifiers.shift));
+                    let snap = self
+                        .tools
+                        .snapping(painter.ctx().input(|input| input.modifiers.shift));
                     let radius = Self::placed_disk_radius(
                         center,
                         self.camera.world(pointer, r),
@@ -1359,7 +1373,9 @@ impl Playground {
         if let Some(pointer) = painter.ctx().pointer_hover_pos() {
             let current = self.camera.world(pointer, r);
             // Where the click will land, not where the cursor is.
-            let snap = self.snapping(painter.ctx().input(|input| input.modifiers.shift));
+            let snap = self
+                .tools
+                .snapping(painter.ctx().input(|input| input.modifiers.shift));
             match self.probe_panel.placement {
                 Some(ProbePlacement::Segment { start: Some(start) }) => {
                     let end = if snap {

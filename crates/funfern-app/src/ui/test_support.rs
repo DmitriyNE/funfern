@@ -303,3 +303,26 @@ pub(super) fn pointer_at(at: Pos2, pressed: bool) -> Vec<egui::Event> {
         },
     ]
 }
+
+/// What host tests set to decide when the app's own work lands; the app
+/// leaves each at its default.
+#[derive(Default)]
+pub(super) struct TestHooks {
+    /// Slices of 4096 work units each frame lends preparation, for tests that
+    /// decide when a candidate is ready; none, the frame's wall-clock budget,
+    /// as in the app.
+    pub(super) preparation_grant: Option<usize>,
+    /// Slices of 64 work units each frame lends an estimate or adaptation
+    /// job running on the frame, for tests that decide when it finishes;
+    /// none, the frame's 2 ms, as in the app.
+    pub(super) amr_grant: Option<usize>,
+    /// Packs a candidate on the frame that asks for it rather than on a
+    /// thread, for tests that decide when the device sees it.
+    pub(super) pack_inline: bool,
+    /// Holds each pack back until the test makes it, where it is some, for
+    /// tests that decide in which frame a pack comes back.
+    pub(super) held_packs: Option<Vec<HeldPack>>,
+    /// Makes Reset's zero-state plan fail, for the test of what follows: no
+    /// plan the suite builds fails, so only a defect makes one.
+    pub(super) reset_plan_fails: bool,
+}

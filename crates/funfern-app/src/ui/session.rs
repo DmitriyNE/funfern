@@ -118,7 +118,7 @@ impl Playground {
         } else {
             self.editor.replace_validated(document)?;
         }
-        self.example_opened = None;
+        self.gallery.opened = None;
         self.scene_replaced(fresh);
         Ok(())
     }
@@ -174,9 +174,9 @@ impl Playground {
         // A name field takes the document's name again; what it held is of
         // the step the history left.
         self.probe_panel.name_edit = None;
-        self.region_name_edit = None;
+        self.region_panel.name_edit = None;
         if replaced_scene {
-            self.example_opened = None;
+            self.gallery.opened = None;
             self.scene_replaced(true);
         } else {
             self.camera.invalidate_samples();
@@ -193,33 +193,33 @@ impl Playground {
         // and the incoming scene numbers its spans from the same small ids:
         // selecting a span there turned the gizmo about the outgoing scene's
         // pivot.
-        self.gizmo_pivot = None;
+        self.tools.gizmo_pivot = None;
         self.probe_panel.selected = None;
-        self.draw = None;
+        self.tools.draw = None;
         // A drag under way is of the outgoing scene: a load finishing during
         // a domain-edge drag had the rest of it resize the loaded domain from
         // the old rectangle, with no history step to undo it. Its pending
         // edit left with the outgoing editor.
-        self.drag = None;
-        self.pending_merge = None;
+        self.tools.drag = None;
+        self.tools.pending_merge = None;
         // A placement under way keeps its first point in the outgoing
         // scene's coordinates: a disk's centre clicked there anchored the
         // first disk clicked in the new one.
         self.probe_panel.placement = None;
-        self.pulse_mode = false;
+        self.pulse.armed = false;
         // The incoming scene numbers its materials and subdomains from the
         // same small ids, so none of the outgoing ones carries over: a copy
         // left open in the Materials panel would pass for unapplied edits to
         // the material sharing its id, show it as the old one, and hold a
         // click on a subdomain back from selecting its material.
         self.material_session.scene_replaced();
-        self.region_selection = BACKGROUND_REGION;
-        self.hole_selected = false;
-        self.region_name_edit = None;
+        self.region_panel.selected = BACKGROUND_REGION;
+        self.region_panel.hole_selected = false;
+        self.region_panel.name_edit = None;
         // Probe ids start again in the incoming scene, so text typed for an
         // outgoing probe would land on the new one sharing its id.
         self.probe_panel.name_edit = None;
-        self.face_selection = 0;
+        self.region_panel.face = 0;
         self.coordinator.scene_replaced(fresh);
         // Framed as at launch: the new domain need not be where, or as
         // large as, the old one.
@@ -624,7 +624,7 @@ mod tests {
 
         state.toggle_pulse_mode();
         state.new_scene();
-        assert!(!state.pulse_mode);
+        assert!(!state.pulse.armed);
     }
 
     use crate::topology_editor::TopologyEditor;
@@ -657,7 +657,7 @@ mod tests {
         for dx in [10.0, 20.0, 30.0] {
             move_to(&mut state, dx, vec![]);
         }
-        assert!(state.drag.is_some(), "the edge drag is under way");
+        assert!(state.tools.drag.is_some(), "the edge drag is under way");
 
         let loaded = crate::topology_examples::catalog()[2].document.clone();
         state
@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(state.message, "Scene loaded; history cleared");
         let domain = state.editor.document.model.draft.geometry.domain;
         assert_eq!(domain, loaded.model.draft.geometry.domain);
-        assert!(state.drag.is_none());
+        assert!(state.tools.drag.is_none());
 
         for dx in [50.0, 70.0, 100.0] {
             move_to(&mut state, dx, vec![]);
@@ -1016,12 +1016,12 @@ mod tests {
         let context = egui::Context::default();
         state.begin_draw(DrawTool::Polygon);
         press_z(&mut state, &context, egui::Modifiers::COMMAND, None);
-        assert!(state.draw.is_none(), "the draw survived");
+        assert!(state.tools.draw.is_none(), "the draw survived");
         assert_eq!(state.editor.history_len(), (1, 0));
         for button in [Playground::undo, Playground::redo] {
             state.begin_draw(DrawTool::Polygon);
             button(&mut state);
-            assert!(state.draw.is_none(), "the draw survived the button");
+            assert!(state.tools.draw.is_none(), "the draw survived the button");
             assert_eq!(state.editor.history_len(), (1, 0));
         }
 
@@ -1193,7 +1193,7 @@ mod tests {
             let mut state = Playground::default();
             state.open_startup_scene(None, || autosave, true);
             assert!(
-                state.example_opened.is_some(),
+                state.gallery.opened.is_some(),
                 "{reason}: no example opened"
             );
             let notices = notices(&state);
@@ -1213,7 +1213,7 @@ mod tests {
         let mut state = Playground::default();
         state.open_startup_scene(None, || Ok(None), false);
         assert!(state.guide.active);
-        assert_eq!(state.example_opened, None);
+        assert_eq!(state.gallery.opened, None);
         assert_eq!(
             state.editor.document,
             crate::topology_examples::guide_scene()
@@ -1223,7 +1223,7 @@ mod tests {
         let mut state = Playground::default();
         state.open_startup_scene(None, || Ok(None), true);
         assert!(!state.guide.active);
-        assert!(state.example_opened.is_some());
+        assert!(state.gallery.opened.is_some());
     }
 
     /// With the tour seen, a launch with nothing to restore opens an
@@ -1232,14 +1232,14 @@ mod tests {
     fn a_first_run_opens_an_example_quietly_and_an_autosave_restores() {
         let mut state = Playground::default();
         state.open_startup_scene(None, || Ok(None), true);
-        assert!(state.example_opened.is_some());
+        assert!(state.gallery.opened.is_some());
         assert!(state.notices.is_empty());
 
         let mut state = Playground::default();
         state.open_startup_scene(None, || Ok(Some(example_bytes(2))), true);
         let expected = &crate::topology_examples::catalog()[2].document;
         assert_eq!(&state.editor.document, expected);
-        assert_eq!(state.example_opened, None);
+        assert_eq!(state.gallery.opened, None);
         assert!(state.notices.is_empty());
         assert_eq!(state.editor.history_len(), (0, 0));
     }
@@ -1270,7 +1270,7 @@ mod tests {
             || Ok(Some(b"[]".to_vec())),
             true,
         );
-        assert!(state.example_opened.is_some());
+        assert!(state.gallery.opened.is_some());
         let notices = notices(&state);
         assert!(
             matches!(&notices[..], [("Shared link not opened", link), ("Previous session not restored", _)]
@@ -1355,7 +1355,7 @@ mod tests {
             state.update_files();
             assert_eq!(state.editor.document, document, "{reason}");
             assert_eq!(state.editor.history_len(), history, "{reason}");
-            assert_eq!(state.example_opened, Some(2), "{reason}");
+            assert_eq!(state.gallery.opened, Some(2), "{reason}");
             assert!(
                 !state.coordinator.fresh_requested,
                 "{reason}: the run was restarted"

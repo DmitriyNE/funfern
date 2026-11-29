@@ -43,17 +43,18 @@ impl Playground {
         // Gate O: an oscillator generation carries `r = ∫u dt`, which is
         // where its kinks and domains show; the displayed field is its rate.
         let oscillator = self.oscillator_active();
-        let overlay_error = self.material_overlay_error.clone();
-        let overlay_progress = self.material_overlay_job.as_ref().map(|job| job.progress());
+        let overlay_error = self.material_overlay.error.clone();
+        let overlay_progress = self.material_overlay.job.as_ref().map(|job| job.progress());
         let overlay_invalid = match self.editor.document.presentation.material_overlay {
             MaterialOverlay::Property(property) => self
-                .material_overlay_snapshot
+                .material_overlay
+                .snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.invalid_count(property)),
             _ => None,
         };
         ui.checkbox(&mut self.editor.document.presentation.grid, "Grid");
-        self.snap_checkbox(ui);
+        self.tools.snap_checkbox(ui);
         let p = &mut self.editor.document.presentation;
         ui.checkbox(&mut p.control_polygons, "Control polygons");
         ui.checkbox(&mut p.handles, "Handles");
@@ -539,19 +540,19 @@ impl Playground {
         // Framed, because arming a mode is an action. A bare selectable label
         // reads as a caption until it is switched on.
         if ui
-            .add(egui::Button::new("Place pulse").selected(self.pulse_mode))
+            .add(egui::Button::new("Place pulse").selected(self.pulse.armed))
             .on_hover_text("Click in the scene to drop a pulse; click here again to stop")
             .clicked()
         {
             self.toggle_pulse_mode();
         }
-        ui.add(egui::Slider::new(&mut self.pulse_amplitude, -5.0..=5.0).text("Pulse amplitude"));
-        ui.add(egui::Slider::new(&mut self.pulse_width, 0.01..=0.25).text("Pulse width"));
+        ui.add(egui::Slider::new(&mut self.pulse.amplitude, -5.0..=5.0).text("Pulse amplitude"));
+        ui.add(egui::Slider::new(&mut self.pulse.width, 0.01..=0.25).text("Pulse width"));
         if self.runtime.active().is_some() {
             ui.separator();
             ui.label(format!(
                 "Stored energy: {}",
-                self.wave_energy.map_or("—".into(), |v| format!("{v:.3e}"))
+                self.energy.total.map_or("—".into(), |v| format!("{v:.3e}"))
             ))
             .on_hover_text(
                 "Bulk field, plus thin-gap baffles and the memory of \

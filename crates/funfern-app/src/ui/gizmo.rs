@@ -12,7 +12,7 @@ use super::*;
 
 impl Playground {
     pub(super) fn transform_gizmo(&self, r: Rect) -> Option<(Point2, Pos2, f32, f32, f32)> {
-        if self.draw.is_some() || self.pulse_mode || self.probe_panel.placement.is_some() {
+        if self.tools.draw.is_some() || self.pulse.armed || self.probe_panel.placement.is_some() {
             return None;
         }
         let selected = self.selection.spans()?;
@@ -166,7 +166,7 @@ impl Playground {
     /// A mode that owns the whole viewport says so with the cursor, since there
     /// is no handle anywhere to carry the meaning.
     pub(super) fn modal_cursor(&self, pos: Pos2, r: Rect) -> Option<egui::CursorIcon> {
-        if let Some(pending) = &self.pending_merge {
+        if let Some(pending) = &self.tools.pending_merge {
             // Only the candidates are clickable; everywhere else the click does
             // nothing and the cursor should not promise otherwise.
             return self
@@ -174,14 +174,14 @@ impl Playground {
                 .filter(|region| pending.choices.contains(region))
                 .map(|_| egui::CursorIcon::PointingHand);
         }
-        (self.draw.is_some() || self.pulse_mode || self.probe_panel.placement.is_some())
+        (self.tools.draw.is_some() || self.pulse.armed || self.probe_panel.placement.is_some())
             .then_some(egui::CursorIcon::Crosshair)
     }
 
     /// The cursor a live gesture holds on to, so what appeared under the pointer
     /// does not vanish the moment the drag begins.
     pub(super) fn drag_cursor(&self) -> Option<egui::CursorIcon> {
-        Some(match self.drag.as_ref()? {
+        Some(match self.tools.drag.as_ref()? {
             DragGesture::Pivot { .. } | DragGesture::Spans { .. } => egui::CursorIcon::Move,
             DragGesture::Rotate { .. } => egui::CursorIcon::Grabbing,
             DragGesture::Scale { axis, .. } => Self::scale_axis_cursor(*axis),
@@ -411,13 +411,13 @@ mod tests {
         let r = viewport();
         let centre = state.camera.screen(Point2::default(), r);
         assert_eq!(state.modal_cursor(centre, r), None);
-        state.pulse_mode = true;
+        state.pulse.armed = true;
         assert_eq!(
             state.modal_cursor(centre, r),
             Some(egui::CursorIcon::Crosshair)
         );
-        state.pulse_mode = false;
-        state.pending_merge = Some(PendingMerge {
+        state.pulse.armed = false;
+        state.tools.pending_merge = Some(PendingMerge {
             action: MergeAction::Delete(BTreeSet::from([CurveSpanId(99)])),
             choices: vec![],
         });
@@ -433,7 +433,7 @@ mod tests {
     fn a_gesture_keeps_the_cursor_it_began_with() {
         let mut state = Playground::default();
         assert_eq!(state.drag_cursor(), None);
-        state.drag = Some(DragGesture::Domain {
+        state.tools.drag = Some(DragGesture::Domain {
             drag: DomainDrag::Side {
                 side: OuterSide::Left,
                 start: state.editor.document.model.draft.geometry.domain,
@@ -443,7 +443,7 @@ mod tests {
             state.drag_cursor(),
             Some(egui::CursorIcon::ResizeHorizontal)
         );
-        state.drag = Some(DragGesture::Marquee {
+        state.tools.drag = Some(DragGesture::Marquee {
             start: Pos2::ZERO,
             current: Pos2::ZERO,
             base: BTreeSet::new(),

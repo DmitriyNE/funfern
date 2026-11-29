@@ -646,7 +646,7 @@ fn advance(
                 presentation.simulation_speed,
                 mesh_hashes(&active.mesh)
             ));
-            state.pulse_width = driver.fixture.pulse_width();
+            state.pulse.width = driver.fixture.pulse_width();
             let pulse = match strike(state) {
                 Ok(pulse) => pulse,
                 Err(failure) => return Some(Err(failure)),
@@ -794,8 +794,8 @@ fn strike(state: &mut Playground) -> Result<Fired, String> {
     Ok(Fired::Pulse {
         position,
         region,
-        amplitude: f64::from(state.pulse_amplitude),
-        width: f64::from(state.pulse_width),
+        amplitude: f64::from(state.pulse.amplitude),
+        width: f64::from(state.pulse.width),
     })
 }
 

@@ -1,18 +1,14 @@
 //! The editor resource itself: every piece of state one Playground carries,
 //! and the scene it starts on.
 
-use crate::material_overlay::{MaterialOverlayJob, MaterialOverlaySnapshot};
 use crate::topology_editor::TopologyEditor;
 use crate::topology_runtime::TopologyRuntime;
-use crate::topology_viewport::{TopologySelection, TopologySpanTarget};
+use crate::topology_viewport::TopologySelection;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy_egui::egui;
 use funfern_core::*;
-use std::collections::BTreeSet;
 
-use super::gesture::{DragGesture, DrawGesture, PendingMerge};
-use super::scene_card::SceneCard;
 use super::workers::{BackgroundAmrWorker, BackgroundPreparationWorker};
 use super::*;
 
@@ -40,28 +36,9 @@ pub struct Playground {
     pub(super) coordinator: Coordinator,
     pub(super) background_preparation: Option<BackgroundPreparationWorker>,
     pub(super) background_amr: Option<BackgroundAmrWorker>,
-    /// Slices of 4096 work units each frame lends preparation, for tests that
-    /// decide when a candidate is ready; none, the frame's wall-clock budget,
-    /// as in the app.
+    /// What host tests set to decide when the app's own work lands.
     #[cfg(test)]
-    pub(super) preparation_grant: Option<usize>,
-    /// Slices of 64 work units each frame lends an estimate or adaptation
-    /// job running on the frame, for tests that decide when it finishes;
-    /// none, the frame's 2 ms, as in the app.
-    #[cfg(test)]
-    pub(super) amr_grant: Option<usize>,
-    /// Packs a candidate on the frame that asks for it rather than on a
-    /// thread, for tests that decide when the device sees it.
-    #[cfg(test)]
-    pub(super) pack_inline: bool,
-    /// Holds each pack back until the test makes it, where it is some, for
-    /// tests that decide in which frame a pack comes back.
-    #[cfg(test)]
-    pub(super) held_packs: Option<Vec<HeldPack>>,
-    /// Makes Reset's zero-state plan fail, for the test of what follows: no
-    /// plan the suite builds fails, so only a defect makes one.
-    #[cfg(test)]
-    pub(super) reset_plan_fails: bool,
+    pub(super) test_hooks: TestHooks,
     /// What the runtime decided, where something runs the protocol model
     /// beside it.
     pub(super) protocol_log: ProtocolLog,
@@ -69,76 +46,34 @@ pub struct Playground {
     pub(super) e2e_steps: e2e::E2eSteps,
     pub(super) selection: TopologySelection,
     pub(super) inspector: Option<InspectorPanel>,
-    pub(super) draw_open: bool,
-    /// Whether placing and dragging land on the grid as Shift makes them,
-    /// Shift then inverting it: the way to snap without a keyboard.
-    pub(super) snap_to_grid: bool,
-    pub(super) closed_purpose: ClosedPurpose,
-    pub(super) open_purpose: OpenPurpose,
-    pub(super) draw: Option<DrawGesture>,
-    /// The latest viewport click finished a drawing, so the second click of
-    /// a double click on it belongs to the drawing rather than to whatever
-    /// the drawing was made onto.
-    pub(super) click_finished_draw: bool,
-    pub(super) drag: Option<DragGesture>,
-    pub(super) touch_navigation: bool,
-    pub(super) touch_active: bool,
-    pub(super) suppress_touch_click: bool,
+    /// The editing tools and the gestures that drive them.
+    pub(super) tools: EditTools,
     /// Where the view looks.
     pub(super) camera: ViewCamera,
     /// The vector overlay's lattice, filters and scale.
     pub(super) vector_overlay: VectorOverlayView,
     /// How the field is painted.
     pub(super) field_display: FieldDisplay,
-    pub(super) selected_side: CurveTraceSide,
-    pub(super) transform_translation: Point2,
-    pub(super) transform_rotation_degrees: f64,
-    pub(super) transform_scale: f64,
-    pub(super) gizmo_pivot: Option<(BTreeSet<TopologySpanTarget>, Point2)>,
-    pub(super) pending_merge: Option<PendingMerge>,
     /// The Materials panel's open material and what is staged or typed for
     /// it.
     pub(super) material_session: MaterialSession,
-    pub(super) region_selection: RegionId,
-    /// Whether a widget held keyboard focus when the previous frame ended. egui
-    /// clears focus on Escape before any app code runs, so the live predicate is
-    /// already false on the one frame where it matters.
-    pub(super) keyboard_focus_previous: bool,
-    /// Whether the Materials panel's roster leaves the holes out.
-    pub(super) hide_holes: bool,
-    /// Index into `face_assignments` of the selected face; kept on the
-    /// selected region's face, and on a hole while one is selected.
-    pub(super) face_selection: usize,
-    /// Whether the selection is a hole, which has no region: the face at
-    /// `face_selection`, outlined, with no region detail below the roster.
-    pub(super) hole_selected: bool,
-    /// The selected region's name while its field is being typed in.
-    pub(super) region_name_edit: Option<(RegionId, String)>,
-    /// Whether `region_name_edit` was typed into since it was last taken
-    /// from the document: only typing is committed when the field goes.
-    pub(super) region_name_typed: bool,
+    /// The Materials panel's selected region or hole, and its name being typed.
+    pub(super) region_panel: RegionPanel,
     /// Whether the formula reference is showing. It is a window rather than a
     /// menu so it stays readable while a formula is being typed.
     pub(super) formula_help_open: bool,
-    /// Whether the example gallery is showing. A pick closes it; the scene
-    /// card steps through the catalog from there.
-    pub(super) examples_open: bool,
-    /// One thumbnail per catalog entry, built lazily and at most one per frame.
-    pub(super) example_previews: Vec<Option<ExamplePreview>>,
-    /// The catalog entry the document came from, for the gallery's own marker
-    /// and the scene card. Any other load clears it.
-    pub(super) example_opened: Option<usize>,
-    pub(super) scene_card: SceneCard,
+    /// The example gallery and the scene card.
+    pub(super) gallery: Gallery,
     /// The guided tour, and where the controls it lights were drawn this
     /// frame.
     pub(super) guide: Guide,
     pub(super) spotlights: Spotlights,
-    pub(super) new_separator_material: MaterialId,
     /// The slider produces a value per frame; the rebuild waits for release.
     pub(super) mesh_edge_dragging: bool,
     pub(super) wave_running: bool,
     pub(super) wave_step: bool,
-    /// How the frames and the solver's steps are paced, and what was measured of them.
+    /// How the frames and the solver's steps are paced, and what was measured
+    /// of them.
     pub(super) pacing: Pacing,
     /// The diagnostics log and the flags that light its marker.
     pub(super) event_log: EventLog,
@@ -152,11 +87,10 @@ pub struct Playground {
     pub(super) sim_time_offset: f64,
     pub(super) sim_time_step: f64,
     pub(super) completed_steps: u64,
-    pub(super) pulse_mode: bool,
+    /// The pulse tool and the pulse it sends.
+    pub(super) pulse: PulseTool,
     /// The pulse shape window, which a signal editor's "Shape" opens.
     pub(super) pulse_preview: PulsePreview,
-    pub(super) pulse_amplitude: f32,
-    pub(super) pulse_width: f32,
     /// Each Switch material's accepted ramp from the latest snapshot:
     /// `(material, target blend, blend now)`.
     pub(super) switch_states: Vec<(MaterialId, f64, f64)>,
@@ -164,9 +98,6 @@ pub struct Playground {
     pub(super) probe_recorders: ProbeRecorders,
     /// The probes as the editor shows them: placement, selection, readouts.
     pub(super) probe_panel: ProbePanel,
-    /// The region whose name field this frame drew, so a frame that did not
-    /// draw it commits the typing, as the probe panel's `name_drawn` does.
-    pub(super) region_name_drawn: Option<RegionId>,
     pub(super) logo_texture: Option<egui::TextureHandle>,
     pub(super) message: String,
     /// What the status line would lose, held in a window until closed.
@@ -176,20 +107,13 @@ pub struct Playground {
     /// The file dialogs, a load, the autosave and the address's link.
     pub(super) files: Files,
     pub(super) startup_done: bool,
-    pub(super) wave_energy: Option<f64>,
-    /// Each field-dependent material's peak response at the last full
-    /// readback, beside the energy it was read with.
-    pub(super) nonlinear_strength: Vec<funfern_core::CanonicalNonlinearStrength>,
-    /// Full-state energy is a diagnostic, not a render input. Recomputing it
-    /// over every canonical node and sample at display rate made large meshes
-    /// consume a main-thread core even when the diagnostics window was closed.
-    pub(super) energy_readback: u64,
-    pub(super) energy_updated: Instant,
+    /// The run's energy, read from the full readbacks.
+    pub(super) energy: EnergyReadout,
     pub(super) full_snapshot_requested: Instant,
-    pub(super) material_overlay_job: Option<MaterialOverlayJob>,
-    pub(super) material_overlay_snapshot: Option<MaterialOverlaySnapshot>,
-    pub(super) material_overlay_error: Option<String>,
-    /// The error estimate, the new mesh and the flux cleanup, in flight or done.
+    /// The material overlay's job, snapshot and error.
+    pub(super) material_overlay: MaterialOverlayView,
+    /// The error estimate, the new mesh and the flux cleanup, in flight or
+    /// done.
     pub(super) adaptation: Adaptation,
     pub(super) ready: bool,
 }
@@ -205,57 +129,21 @@ impl Default for Playground {
             background_preparation: BackgroundPreparationWorker::spawn(),
             background_amr: BackgroundAmrWorker::spawn(),
             #[cfg(test)]
-            preparation_grant: None,
-            #[cfg(test)]
-            amr_grant: None,
-            #[cfg(test)]
-            pack_inline: false,
-            #[cfg(test)]
-            held_packs: None,
-            #[cfg(test)]
-            reset_plan_fails: false,
+            test_hooks: TestHooks::default(),
             protocol_log: ProtocolLog::default(),
             e2e_steps: e2e::E2eSteps::default(),
             selection: TopologySelection::None,
             inspector: Some(InspectorPanel::Edit),
-            draw_open: false,
-            snap_to_grid: false,
-            closed_purpose: ClosedPurpose::Subdomain,
-            open_purpose: OpenPurpose::Baffle,
-            draw: None,
-            click_finished_draw: false,
-            drag: None,
-            touch_navigation: false,
-            touch_active: false,
-            suppress_touch_click: false,
+            tools: EditTools::default(),
             camera: ViewCamera::default(),
             vector_overlay: VectorOverlayView::default(),
             field_display: FieldDisplay::default(),
-            selected_side: CurveTraceSide::Left,
-            transform_translation: Point2::default(),
-            transform_rotation_degrees: 0.0,
-            transform_scale: 1.0,
-            gizmo_pivot: None,
-            pending_merge: None,
             material_session: MaterialSession::default(),
-            region_selection: BACKGROUND_REGION,
-            keyboard_focus_previous: false,
-            hide_holes: false,
-            face_selection: 0,
-            hole_selected: false,
-            region_name_edit: None,
-            region_name_typed: false,
+            region_panel: RegionPanel::default(),
             formula_help_open: false,
-            examples_open: false,
-            example_previews: crate::topology_examples::catalog()
-                .iter()
-                .map(|_| None)
-                .collect(),
-            example_opened: Some(0),
-            scene_card: SceneCard::default(),
+            gallery: Gallery::default(),
             guide: Guide::default(),
             spotlights: Spotlights::default(),
-            new_separator_material: DEFAULT_MATERIAL,
             mesh_edge_dragging: false,
             wave_running: true,
             wave_step: false,
@@ -266,28 +154,20 @@ impl Default for Playground {
             sim_time_offset: 0.0,
             sim_time_step: 0.0,
             completed_steps: 0,
-            pulse_mode: false,
+            pulse: PulseTool::default(),
             pulse_preview: PulsePreview::default(),
-            pulse_amplitude: 1.0,
-            pulse_width: 0.06,
             switch_states: Vec::new(),
             probe_recorders: ProbeRecorders::default(),
             probe_panel: ProbePanel::default(),
-            region_name_drawn: None,
             logo_texture: None,
             message: String::new(),
             notices: vec![],
             capture: Capture::default(),
             files: Files::new(document),
             startup_done: false,
-            wave_energy: None,
-            nonlinear_strength: Vec::new(),
-            energy_readback: 0,
-            energy_updated: Instant::now(),
+            energy: EnergyReadout::default(),
             full_snapshot_requested: Instant::now(),
-            material_overlay_job: None,
-            material_overlay_snapshot: None,
-            material_overlay_error: None,
+            material_overlay: MaterialOverlayView::default(),
             adaptation: Adaptation::default(),
             ready: false,
         }

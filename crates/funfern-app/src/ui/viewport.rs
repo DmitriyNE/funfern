@@ -84,7 +84,8 @@ impl Playground {
             self.editor.document.presentation.material_overlay
             && let Some(pointer) = response.hover_pos()
             && let Some(sample) = self
-                .material_overlay_snapshot
+                .material_overlay
+                .snapshot
                 .as_ref()
                 .and_then(|snapshot| {
                     snapshot.samples.iter().min_by(|left, right| {

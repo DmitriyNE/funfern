@@ -141,7 +141,7 @@ impl Playground {
     /// bootstrap or channels use the existing bounded cooperative runner.
     pub(super) fn advance_runtime_preparation(&mut self) {
         #[cfg(test)]
-        if let Some(slices) = self.preparation_grant {
+        if let Some(slices) = self.test_hooks.preparation_grant {
             for _ in 0..slices {
                 if self.runtime.preparing_timing().is_none() {
                     break;
@@ -325,7 +325,7 @@ impl Playground {
     ) {
         let running_time = self.simulated_time();
         #[cfg(test)]
-        if let Some(held) = &mut self.held_packs {
+        if let Some(held) = &mut self.test_hooks.held_packs {
             held.push(HeldPack {
                 sender,
                 candidate,
@@ -337,7 +337,7 @@ impl Playground {
             return;
         }
         #[cfg(test)]
-        if self.pack_inline {
+        if self.test_hooks.pack_inline {
             let _ = sender.send(compile_gpu_upload(
                 candidate,
                 active,
@@ -841,8 +841,8 @@ impl Playground {
                             self.coordinator.started_afresh();
                             self.pacing.accumulator = 0.0;
                             self.restart_probe_traces();
-                            self.wave_energy = None;
-                            self.nonlinear_strength.clear();
+                            self.energy.total = None;
+                            self.energy.nonlinear_strength.clear();
                             self.adaptation.controller.energy_peak = 0.0;
                         } else if let Some(snapshot) = request.handed_over_at() {
                             // The recorders are set up for the target later
@@ -918,7 +918,7 @@ impl Playground {
                             }),
                     });
                 #[cfg(test)]
-                let reset = if self.reset_plan_fails {
+                let reset = if self.test_hooks.reset_plan_fails {
                     Err("the reset plan was made to fail".to_owned())
                 } else {
                     reset
@@ -1015,8 +1015,8 @@ impl Playground {
                     active,
                     position,
                     region,
-                    f64::from(self.pulse_amplitude),
-                    f64::from(self.pulse_width),
+                    f64::from(self.pulse.amplitude),
+                    f64::from(self.pulse.width),
                 )
                 .and_then(|increment| {
                     CanonicalGpuLiveEvent::primary_pulse(
@@ -1214,9 +1214,9 @@ impl Playground {
             && display.generation == request.generation()
             && display.primary_flux.len() == active.canonical_operator.degrees_of_freedom()
         {
-            if display.full_readbacks != self.energy_readback
+            if display.full_readbacks != self.energy.readback
                 && display.full_readback_at == display.readbacks
-                && self.energy_updated.elapsed().as_secs_f64() >= 0.25
+                && self.energy.updated.elapsed().as_secs_f64() >= 0.25
             {
                 let primary = display
                     .primary_flux
@@ -1261,7 +1261,7 @@ impl Playground {
                 // review).
                 let aligned = view.as_ref().is_none_or(|(.., aligned)| *aligned);
                 let energy = match (breakdown, view) {
-                    _ if !aligned => self.wave_energy,
+                    _ if !aligned => self.energy.total,
                     // A snapshot without its `r` has no energy to report,
                     // rather than one missing the restoring store.
                     (Some(breakdown), Some((temporal, runtime, time, _)))
@@ -1290,9 +1290,9 @@ impl Playground {
                     // "run" peak from the numerical tail it is meant to ignore.
                     self.adaptation.controller.observe_energy(energy);
                 }
-                self.wave_energy = energy;
+                self.energy.total = energy;
                 if aligned {
-                    self.nonlinear_strength = super::field_law_view(active, display, held)
+                    self.energy.nonlinear_strength = super::field_law_view(active, display, held)
                         .and_then(|(temporal, runtime, time, _)| {
                             temporal
                                 .nonlinear_strength(&primary, &complementary, time, &runtime)
@@ -1300,8 +1300,8 @@ impl Playground {
                         })
                         .unwrap_or_default();
                 }
-                self.energy_readback = display.full_readbacks;
-                self.energy_updated = Instant::now();
+                self.energy.readback = display.full_readbacks;
+                self.energy.updated = Instant::now();
             }
             if let Some(clock) = display.clock {
                 self.read_device_clock(clock);
@@ -1637,7 +1637,7 @@ mod tests {
         state.coordinator.requested_revision = Some(state.editor.revision);
         state.coordinator.requested_edge = state.editor.document.presentation.mesh_edge;
         state.coordinator.reset_requested = true;
-        state.reset_plan_fails = true;
+        state.test_hooks.reset_plan_fails = true;
         world.resource_scope(|world, mut assets: Mut<Assets<ShaderBuffer>>| {
             let mut queue = bevy::ecs::world::CommandQueue::default();
             let mut commands = Commands::new(&mut queue, world);
@@ -2140,7 +2140,7 @@ mod tests {
         let active = activate(&mut state);
         let position = Point2::new(-0.03, 0.0);
         let region = state.region_at(position).unwrap();
-        let width = f64::from(state.pulse_width);
+        let width = f64::from(state.pulse.width);
         let increment = pulse_increment(&active, position, region, 1.0, width).unwrap();
         let operator = &active.canonical_operator;
         let elements = active

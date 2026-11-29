@@ -37,12 +37,12 @@ impl Playground {
         }
         let touch_active = ui.input(|input| {
             touch_still_active(
-                self.touch_active,
+                self.tools.touch_active,
                 input.any_touches(),
                 input.pointer.any_released(),
             )
         });
-        self.touch_active = touch_active;
+        self.tools.touch_active = touch_active;
         let multi_touch = ui.input(|input| input.multi_touch());
         if !touch_active {
             // Hover, not interaction: `interact_pointer_pos` is `None` until a
@@ -58,12 +58,12 @@ impl Playground {
             }
         }
         if let Some(gesture) = multi_touch
-            && (self.touch_navigation || r.contains(gesture.center_pos))
+            && (self.tools.touch_navigation || r.contains(gesture.center_pos))
         {
-            if !self.touch_navigation {
+            if !self.tools.touch_navigation {
                 self.cancel_interaction();
-                self.touch_navigation = true;
-                self.suppress_touch_click = true;
+                self.tools.touch_navigation = true;
+                self.tools.suppress_touch_click = true;
             }
             // A gesture takes the camera from the fit.
             self.camera.fit = false;
@@ -79,15 +79,15 @@ impl Playground {
             self.camera.invalidate_samples();
             return;
         }
-        if self.touch_navigation {
+        if self.tools.touch_navigation {
             if !touch_active {
-                self.touch_navigation = false;
+                self.tools.touch_navigation = false;
             }
             return;
         }
-        if self.suppress_touch_click {
+        if self.tools.suppress_touch_click {
             if !touch_active {
-                self.suppress_touch_click = false;
+                self.tools.suppress_touch_click = false;
             }
             return;
         }
@@ -115,13 +115,13 @@ impl Playground {
         // The first Escape leaves the text field, which egui has already done by
         // now; only a second one reaches the viewport.
         if !typing
-            && !self.keyboard_focus_previous
+            && !self.tools.keyboard_focus_previous
             && ui.input(|i| i.key_pressed(egui::Key::Escape))
         {
             self.cancel_interaction();
             return;
         }
-        if self.pending_merge.is_some() {
+        if self.tools.pending_merge.is_some() {
             // The survivor question owns the viewport until it is answered or
             // cancelled: a click picks, everything else waits.
             if response.clicked_by(egui::PointerButton::Primary)
@@ -134,8 +134,8 @@ impl Playground {
         // A drawing owns the viewport, so its clicks never reach the curves
         // underneath: a double click there used to insert a control into one,
         // and so did one whose first click finished the drawing.
-        if self.click_finished_draw && response.clicked() {
-            self.click_finished_draw = false;
+        if self.tools.click_finished_draw && response.clicked() {
+            self.tools.click_finished_draw = false;
             if response.double_clicked() {
                 return;
             }
@@ -144,8 +144,8 @@ impl Playground {
         // double click is a placement, where a double click beside a baffle
         // used to insert a control into it in place of the second.
         if response.double_clicked()
-            && self.draw.is_none()
-            && !self.pulse_mode
+            && self.tools.draw.is_none()
+            && !self.pulse.armed
             && self.probe_panel.placement.is_none()
             && let Some(pos) = pointer
         {
@@ -187,20 +187,20 @@ impl Playground {
                 return;
             }
         }
-        if let Some(draw) = self.draw.as_ref().map(|d| d.tool) {
+        if let Some(draw) = self.tools.draw.as_ref().map(|d| d.tool) {
             if response.clicked_by(egui::PointerButton::Primary) {
                 if let Some(pos) = pointer {
                     self.draw_click(
                         self.camera.world(pos, r),
                         ScreenPoint::new(pos.x as f64, pos.y as f64),
                         r,
-                        self.snapping(ui.input(|input| input.modifiers.shift)),
+                        self.tools.snapping(ui.input(|input| input.modifiers.shift)),
                     );
-                    self.click_finished_draw = self.draw.is_none();
+                    self.tools.click_finished_draw = self.tools.draw.is_none();
                 }
             }
             if !typing && ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
-                self.undo_draw_point();
+                self.tools.undo_draw_point();
             }
             if !typing && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 self.finish_draw();
@@ -211,7 +211,7 @@ impl Playground {
         // An armed placement owns the viewport as a drawing does: only its
         // clicks act. A press that became a drag used to fall through and
         // reshape the baffle under it, with the placement still armed.
-        if self.pulse_mode {
+        if self.pulse.armed {
             if response.clicked()
                 && let Some(pos) = pointer
             {
@@ -225,7 +225,7 @@ impl Playground {
             {
                 self.probe_placement_click(
                     self.camera.world(pos, r),
-                    self.snapping(ui.input(|input| input.modifiers.shift)),
+                    self.tools.snapping(ui.input(|input| input.modifiers.shift)),
                 );
             }
             return;
@@ -260,7 +260,7 @@ impl Playground {
                 {
                     let world = self.camera.world(grab, r);
                     self.editor.begin();
-                    self.drag = Some(DragGesture::MaterialFrame {
+                    self.tools.drag = Some(DragGesture::MaterialFrame {
                         region,
                         start,
                         hit,
@@ -276,13 +276,13 @@ impl Playground {
                 }
                 if let Some((hit, pivot)) = self.hit_transform_gizmo(grab, r) {
                     let relative = self.camera.world(pos, r) - pivot;
-                    self.drag = Some(match hit {
+                    self.tools.drag = Some(match hit {
                         TransformGizmoHit::Move => {
                             self.editor.begin();
                             self.span_drag(pos, r)
                         }
                         TransformGizmoHit::Pivot => DragGesture::Pivot {
-                            previous: self.gizmo_pivot.clone(),
+                            previous: self.tools.gizmo_pivot.clone(),
                             offset: pivot - self.camera.world(pos, r),
                         },
                         TransformGizmoHit::Rotate => {
@@ -311,10 +311,10 @@ impl Playground {
                 let source = self.editor.document.model.source;
                 if source.enabled
                     && self.camera.screen(source.position, r).distance(grab)
-                        <= self.hit_tolerance(13.0)
+                        <= self.tools.hit_tolerance(13.0)
                 {
                     self.editor.begin();
-                    self.drag = Some(DragGesture::Source);
+                    self.tools.drag = Some(DragGesture::Source);
                     return;
                 }
                 if let Some(hit) = self.hit_probe(grab, r) {
@@ -331,7 +331,7 @@ impl Playground {
                             .map(|probe| probe.target.clone())
                     {
                         self.editor.begin();
-                        self.drag = Some(DragGesture::Probe {
+                        self.tools.drag = Some(DragGesture::Probe {
                             hit,
                             grab: self.camera.world(pos, r),
                             original,
@@ -355,7 +355,7 @@ impl Playground {
                         .collect(),
                     );
                     self.editor.begin();
-                    self.drag = Some(DragGesture::Domain {
+                    self.tools.drag = Some(DragGesture::Domain {
                         drag: DomainDrag::Corner {
                             index,
                             start: self.editor.document.model.draft.geometry.domain,
@@ -392,7 +392,7 @@ impl Playground {
                         } if !shift && !ui.input(|i| i.modifiers.command) => Some(side),
                         _ => None,
                     };
-                    self.drag = Some(if let Some(side) = outer_side {
+                    self.tools.drag = Some(if let Some(side) = outer_side {
                         DragGesture::Domain {
                             drag: DomainDrag::Side {
                                 side,
@@ -416,7 +416,7 @@ impl Playground {
                     // clears, so a selected probe goes either way.
                     self.probe_panel.selected = None;
                     let base = self.selection.spans().cloned().unwrap_or_default();
-                    self.drag = Some(DragGesture::Marquee {
+                    self.tools.drag = Some(DragGesture::Marquee {
                         start: pos,
                         current: pos,
                         base,
@@ -426,9 +426,9 @@ impl Playground {
             }
         }
         if response.dragged_by(egui::PointerButton::Primary) {
-            if let (Some(pos), Some(drag)) = (pointer, self.drag.clone()) {
+            if let (Some(pos), Some(drag)) = (pointer, self.tools.drag.clone()) {
                 let point = self.camera.world(pos, r);
-                let snap = self.snapping(ui.input(|input| input.modifiers.shift));
+                let snap = self.tools.snapping(ui.input(|input| input.modifiers.shift));
                 let invalidates_geometry = !matches!(
                     &drag,
                     DragGesture::Marquee { .. } | DragGesture::Pivot { .. }
@@ -456,7 +456,7 @@ impl Playground {
                                 self.editor.apply_transform_updates_during_edit(&[update])
                             });
                         let weld = self.weld_hit_for(pos, r, Some((curve, node)));
-                        self.drag = Some(DragGesture::Endpoint {
+                        self.tools.drag = Some(DragGesture::Endpoint {
                             curve,
                             node,
                             snap: weld,
@@ -518,7 +518,7 @@ impl Playground {
                             self.editor
                                 .apply_transform_updates_from_during_edit(&geometry, &updates)?;
                             if custom_pivot {
-                                self.gizmo_pivot = Some((selected, pivot + translation));
+                                self.tools.gizmo_pivot = Some((selected, pivot + translation));
                             }
                             Ok(())
                         })
@@ -593,7 +593,7 @@ impl Playground {
                         } else {
                             point + offset
                         };
-                        self.gizmo_pivot = Some((selected, target));
+                        self.tools.gizmo_pivot = Some((selected, target));
                         Ok(())
                     }
                     DragGesture::Marquee { start, base, .. } => {
@@ -613,7 +613,7 @@ impl Playground {
                         self.selection = Self::selection_from_spans(Self::marquee_result(
                             &base, hits, operation,
                         ));
-                        self.drag = Some(DragGesture::Marquee {
+                        self.tools.drag = Some(DragGesture::Marquee {
                             start,
                             current: pos,
                             base,
@@ -683,7 +683,7 @@ impl Playground {
             }
         }
         if response.drag_stopped_by(egui::PointerButton::Primary) {
-            if let Some(drag) = self.drag.take() {
+            if let Some(drag) = self.tools.drag.take() {
                 match drag {
                     DragGesture::Marquee {
                         start,
@@ -736,7 +736,7 @@ impl Playground {
                 }
             }
         }
-        if response.clicked() && self.drag.is_none() {
+        if response.clicked() && self.tools.drag.is_none() {
             if let Some(pos) = pointer {
                 if let Some(hit) = self.hit_probe(pos, r) {
                     self.probe_panel.selected = Some(hit.id());

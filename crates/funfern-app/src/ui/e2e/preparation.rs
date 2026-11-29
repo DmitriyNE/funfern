@@ -391,7 +391,7 @@ fn open(state: &mut Playground, name: &str) -> Result<(), String> {
         .position(|example| example.name == name)
         .ok_or_else(|| format!("no gallery scene named {name:?}"))?;
     state.open_example(index);
-    if state.example_opened != Some(index) {
+    if state.gallery.opened != Some(index) {
         return Err(format!("{name} did not open"));
     }
     state.editor.document.presentation.adaptation.enabled = false;

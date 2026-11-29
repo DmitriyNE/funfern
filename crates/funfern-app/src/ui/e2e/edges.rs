@@ -1446,8 +1446,8 @@ fn advance(
                     return Some(Err(format!("the driver's latch was not set: {error}")));
                 }
                 let processed = request.stats().processed_event();
-                state.pulse_amplitude = 1.0;
-                state.pulse_width = WIDTH;
+                state.pulse.amplitude = 1.0;
+                state.pulse.width = WIDTH;
                 state.place_pulse(Point2::new(-0.3, -0.2));
                 driver.phase = EdgePhase::Latched {
                     at: completed,
@@ -1751,8 +1751,8 @@ fn advance(
                 return None;
             }
             if !first && known == 0 && idle && sent < 40 {
-                state.pulse_amplitude = 0.5;
-                state.pulse_width = WIDTH;
+                state.pulse.amplitude = 0.5;
+                state.pulse.width = WIDTH;
                 state.place_pulse(Point2::new(-0.3, -0.2));
                 sent += 1;
             }
@@ -1785,8 +1785,8 @@ fn begin_strike(
         driver.phase = EdgePhase::Run;
         return None;
     };
-    state.pulse_amplitude = strike.amplitude;
-    state.pulse_width = WIDTH;
+    state.pulse.amplitude = strike.amplitude;
+    state.pulse.width = WIDTH;
     let processed = request.stats().processed_event();
     let before = state.coordinator.pending_pulses.len();
     state.place_pulse(strike.at);

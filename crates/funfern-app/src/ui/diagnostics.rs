@@ -204,7 +204,7 @@ impl Playground {
     /// the scene and closes the gallery, so the scene is not left behind it;
     /// the scene card steps on from there and comes back here.
     pub(super) fn examples_window(&mut self, ctx: &egui::Context) {
-        if !self.examples_open {
+        if !self.gallery.open {
             return;
         }
         let catalog = crate::topology_examples::catalog();
@@ -212,11 +212,11 @@ impl Playground {
         // about twenty milliseconds to compile, so building all of them at once
         // would drop a frame outright; this way a tile shows its name
         // immediately and its thumbnail a few frames later.
-        if let Some(index) = self.example_previews.iter().position(Option::is_none) {
-            self.example_previews[index] = Some(build_example_preview(&catalog[index]));
+        if let Some(index) = self.gallery.previews.iter().position(Option::is_none) {
+            self.gallery.previews[index] = Some(build_example_preview(&catalog[index]));
         }
-        let previews = &self.example_previews;
-        let opened = self.example_opened;
+        let previews = &self.gallery.previews;
+        let opened = self.gallery.opened;
         let mut open = true;
         let mut selected = None;
         let mut tour = false;
@@ -311,7 +311,7 @@ impl Playground {
                         }
                     });
             });
-        self.examples_open = open;
+        self.gallery.open = open;
         if tour {
             self.start_guide(true);
         } else if let Some(index) = selected {
@@ -322,7 +322,7 @@ impl Playground {
     /// A pick in the gallery: the scene opens and the gallery gets out of
     /// its way.
     pub(super) fn pick_example(&mut self, index: usize) {
-        self.examples_open = false;
+        self.gallery.open = false;
         self.open_example(index);
     }
 
@@ -330,8 +330,8 @@ impl Playground {
         let catalog = crate::topology_examples::catalog();
         match self.set_document(catalog[index].document.clone(), true, true) {
             Ok(()) => {
-                self.example_opened = Some(index);
-                self.scene_card.dismissed = false;
+                self.gallery.opened = Some(index);
+                self.gallery.card.dismissed = false;
                 self.notify(format!("Opened {}", catalog[index].name));
             }
             Err(error) => self.notify(error),
@@ -358,8 +358,8 @@ impl Playground {
         if let Err(error) = self.set_document(catalog[index].document.clone(), false, true) {
             self.notify(error);
         } else {
-            self.example_opened = Some(index);
-            self.scene_card.dismissed = false;
+            self.gallery.opened = Some(index);
+            self.gallery.card.dismissed = false;
         }
     }
 
@@ -772,7 +772,7 @@ impl Playground {
                         "paused"
                     },
                 ));
-                if let Some(energy) = self.wave_energy {
+                if let Some(energy) = self.energy.total {
                     ui.small(format!(
                         "Canonical discrete energy {energy:.6e} · bulk + gaps + outgoing memory"
                     ));
@@ -1626,7 +1626,7 @@ mod tests {
             );
         }
         assert!(state.editor.document.model.source.enabled);
-        assert_eq!(state.example_opened, None, "a new scene is not an example");
+        assert_eq!(state.gallery.opened, None, "a new scene is not an example");
         assert!(state.editor.undo(), "New is one undoable action");
     }
 
@@ -1719,7 +1719,10 @@ mod tests {
         let context = egui::Context::default();
         theme::apply(&context);
         let mut state = Playground {
-            examples_open: true,
+            gallery: Gallery {
+                open: true,
+                ..Gallery::default()
+            },
             ..Playground::default()
         };
         let margin = egui::Frame::window(&context.global_style())
@@ -1765,7 +1768,10 @@ mod tests {
         theme::apply(&context);
         context.enable_accesskit();
         let mut state = Playground {
-            examples_open: true,
+            gallery: Gallery {
+                open: true,
+                ..Gallery::default()
+            },
             ..Playground::default()
         };
         for width in [360.0, 1400.0] {
@@ -1811,7 +1817,10 @@ mod tests {
     #[test]
     fn picking_an_example_closes_the_gallery_and_marks_the_tile() {
         let mut state = Playground {
-            examples_open: true,
+            gallery: Gallery {
+                open: true,
+                ..Gallery::default()
+            },
             ..Playground::default()
         };
         let index = crate::topology_examples::catalog()
@@ -1819,14 +1828,14 @@ mod tests {
             .position(|example| example.name == "Double slit")
             .unwrap();
         state.pick_example(index);
-        assert!(!state.examples_open, "the gallery stayed over the scene");
-        assert_eq!(state.example_opened, Some(index));
+        assert!(!state.gallery.open, "the gallery stayed over the scene");
+        assert_eq!(state.gallery.opened, Some(index));
         assert_eq!(
             state.editor.document.model,
             crate::topology_examples::catalog()[index].document.model
         );
         state.new_scene();
-        assert_eq!(state.example_opened, None, "the marker outlived its scene");
+        assert_eq!(state.gallery.opened, None, "the marker outlived its scene");
     }
 
     /// Every catalog entry has to reach the gallery, and building them all is
@@ -1835,27 +1844,29 @@ mod tests {
     fn every_example_previews_and_the_cache_fills_one_per_frame() {
         let mut state = Playground::default();
         let total = crate::topology_examples::catalog().len();
-        assert_eq!(state.example_previews.len(), total);
-        assert!(state.example_previews.iter().all(Option::is_none));
+        assert_eq!(state.gallery.previews.len(), total);
+        assert!(state.gallery.previews.iter().all(Option::is_none));
         for filled in 1..=total {
             let index = state
-                .example_previews
+                .gallery
+                .previews
                 .iter()
                 .position(Option::is_none)
                 .expect("an unbuilt preview");
-            state.example_previews[index] = Some(build_example_preview(
+            state.gallery.previews[index] = Some(build_example_preview(
                 &crate::topology_examples::catalog()[index],
             ));
             assert_eq!(
                 state
-                    .example_previews
+                    .gallery
+                    .previews
                     .iter()
                     .filter(|p| p.is_some())
                     .count(),
                 filled
             );
         }
-        for (index, preview) in state.example_previews.iter().enumerate() {
+        for (index, preview) in state.gallery.previews.iter().enumerate() {
             let preview = preview.as_ref().unwrap();
             assert!(
                 !preview.quads.is_empty(),

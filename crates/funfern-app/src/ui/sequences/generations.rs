@@ -385,8 +385,8 @@ impl Session {
         let mut session = Self::opening_with(fixture_of(false, false), false);
         let (host, worker) = Worker::connect();
         session.state.background_preparation = Some(host);
-        session.state.preparation_grant = None;
-        session.state.held_packs = Some(Vec::new());
+        session.state.test_hooks.preparation_grant = None;
+        session.state.test_hooks.held_packs = Some(Vec::new());
         session.worker = Some(worker);
         session
     }
@@ -399,9 +399,12 @@ impl Session {
         let mut state = Playground {
             background_preparation: None,
             background_amr: None,
-            preparation_grant: Some(usize::MAX),
-            amr_grant: Some(usize::MAX),
-            pack_inline: true,
+            test_hooks: TestHooks {
+                preparation_grant: Some(usize::MAX),
+                amr_grant: Some(usize::MAX),
+                pack_inline: true,
+                ..TestHooks::default()
+            },
             protocol_log: ProtocolLog::kept(),
             ..Playground::default()
         };
@@ -586,9 +589,9 @@ impl Session {
         } = self;
         match worker {
             Some(worker) => worker.work(grant.unwrap_or(usize::MAX)),
-            None => state.preparation_grant = Some(grant.unwrap_or(usize::MAX)),
+            None => state.test_hooks.preparation_grant = Some(grant.unwrap_or(usize::MAX)),
         }
-        state.amr_grant = Some(grant.unwrap_or(usize::MAX));
+        state.test_hooks.amr_grant = Some(grant.unwrap_or(usize::MAX));
         state.editor.validate_frame(12000);
         let mut queue = world.resource_scope(|world, mut assets: Mut<Assets<ShaderBuffer>>| {
             let mut queue = CommandQueue::default();
@@ -741,7 +744,7 @@ impl Session {
                 }
             }
             Act::Pack(all) => {
-                if let Some(held) = &mut self.state.held_packs {
+                if let Some(held) = &mut self.state.test_hooks.held_packs {
                     let packs = if *all { held.len() } else { held.len().min(1) };
                     for pack in held.drain(..packs) {
                         pack.release();

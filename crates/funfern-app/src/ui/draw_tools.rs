@@ -129,7 +129,7 @@ impl Playground {
         snap_to_grid: bool,
     ) {
         let hit = self.draw_attachment_hit(screen, r);
-        let Some(mut gesture) = self.draw.take() else {
+        let Some(mut gesture) = self.tools.draw.take() else {
             return;
         };
         let clicked = point;
@@ -153,7 +153,7 @@ impl Playground {
                 Self::placed_disk_radius(center, clicked, snap_to_grid, self.camera.snap_step());
             if radius * self.camera.scale < CIRCLE_MIN_PIXELS {
                 self.notify("Click away from the centre to set the radius");
-                self.draw = Some(gesture);
+                self.tools.draw = Some(gesture);
                 return;
             }
             point = center + Self::circle_direction(center, clicked) * radius;
@@ -165,7 +165,7 @@ impl Playground {
             && gesture.points.len() >= 3
             && !open
         {
-            self.draw = Some(gesture);
+            self.tools.draw = Some(gesture);
             self.finish_draw();
             return;
         }
@@ -177,7 +177,7 @@ impl Playground {
         let ends_here = attachment.is_some() && gesture.points.len() > 1;
         let finish = matches!(gesture.tool, DrawTool::Rectangle | DrawTool::Circle)
             && gesture.points.len() == 2;
-        self.draw = Some(gesture);
+        self.tools.draw = Some(gesture);
         if finish || ends_here {
             self.finish_draw();
             // Refused: the click that finished comes back off, the attachment
@@ -185,14 +185,14 @@ impl Playground {
             // second so the next click tries again rather than add a point
             // to a shape that finishes only at two; the reason stays in the
             // status.
-            if let Some(gesture) = &mut self.draw {
+            if let Some(gesture) = &mut self.tools.draw {
                 gesture.points.pop();
                 gesture.attachments.pop();
             }
         }
     }
     pub(super) fn finish_draw(&mut self) {
-        let Some(gesture) = self.draw.take() else {
+        let Some(gesture) = self.tools.draw.take() else {
             return;
         };
         let result = gesture.curve().and_then(|spline| match spline {
@@ -207,32 +207,15 @@ impl Playground {
             }
             Err(error) => {
                 self.message = error.clone();
-                self.draw = Some(DrawGesture {
+                self.tools.draw = Some(DrawGesture {
                     refused: Some((gesture.points.clone(), error)),
                     ..gesture
                 });
             }
         }
     }
-    /// Takes the latest point back out of the drawing: Backspace, or Undo
-    /// point in the Draw palette.
-    pub(super) fn undo_draw_point(&mut self) {
-        if let Some(draw) = &mut self.draw {
-            draw.points.pop();
-            draw.attachments.pop();
-        }
-    }
-    /// Opens or closes the Draw palette. It holds the drawing's own controls,
-    /// so closing it gives the drawing up rather than leave one going that
-    /// only a keyboard could finish or cancel.
-    pub(super) fn set_draw_open(&mut self, open: bool) {
-        if !open {
-            self.draw = None;
-        }
-        self.draw_open = open;
-    }
     pub(super) fn create_closed(&mut self, spline: PeriodicCubicSpline) -> Result<CurveId, String> {
-        let purpose = match self.closed_purpose {
+        let purpose = match self.tools.closed_purpose {
             ClosedPurpose::Subdomain => ClosedCurvePurpose::Subdomain {
                 material: self.resolved_material_selection(),
             },
@@ -245,9 +228,9 @@ impl Playground {
         spline: OpenCubicSpline,
         gesture: &DrawGesture,
     ) -> Result<CurveId, String> {
-        let purpose = match self.open_purpose {
+        let purpose = match self.tools.open_purpose {
             OpenPurpose::Separator => OpenCurvePurpose::SubdomainSeparator {
-                material: self.new_separator_material,
+                material: self.tools.new_separator_material,
             },
             OpenPurpose::Baffle => OpenCurvePurpose::BoundaryBaffle,
         };
@@ -388,7 +371,7 @@ impl Playground {
         // Merging two assigned subdomains needs an explicit survivor, so hand
         // the choice to the scene instead of failing the gesture.
         if choices.len() > 1 {
-            self.pending_merge = Some(PendingMerge {
+            self.tools.pending_merge = Some(PendingMerge {
                 action: MergeAction::Delete(spans),
                 choices,
             });
@@ -509,7 +492,10 @@ mod tests {
     fn a_subdomain_drawn_after_its_material_vanished_takes_the_default() {
         let mut state = Playground {
             editor: TopologyEditor::default(),
-            closed_purpose: ClosedPurpose::Subdomain,
+            tools: EditTools {
+                closed_purpose: ClosedPurpose::Subdomain,
+                ..EditTools::default()
+            },
             ..Playground::default()
         };
         let added = state.editor.add_material().unwrap();
@@ -584,14 +570,14 @@ mod tests {
         settle(&mut state.editor);
         let handle = TopologyHandle::Control { curve, control: 1 };
         state.selection = TopologySelection::Handle(handle);
-        state.drag = Some(super::super::gesture::DragGesture::Handle { handle });
+        state.tools.drag = Some(super::super::gesture::DragGesture::Handle { handle });
         let before = state.editor.document.model.draft.geometry.clone();
         let history = state.editor.history_len();
         state.delete_selection();
         assert_eq!(state.editor.document.model.draft.geometry, before);
         assert_eq!(state.editor.history_len(), history);
-        assert!(state.drag.is_some(), "the gesture goes on");
-        state.drag = None;
+        assert!(state.tools.drag.is_some(), "the gesture goes on");
+        state.tools.drag = None;
         state.delete_selection();
         assert_ne!(
             state.editor.document.model.draft.geometry, before,
@@ -633,7 +619,11 @@ mod tests {
         let history = state.editor.history_len();
 
         state.delete_selection();
-        let pending = state.pending_merge.clone().expect("a survivor question");
+        let pending = state
+            .tools
+            .pending_merge
+            .clone()
+            .expect("a survivor question");
         assert_eq!(
             pending.choices.len(),
             3,
@@ -648,7 +638,7 @@ mod tests {
 
         state.pick_merge_survivor(Point2::new(0.0, 0.95));
         settle(&mut state.editor);
-        assert!(state.pending_merge.is_none());
+        assert!(state.tools.pending_merge.is_none());
         assert!(
             state.editor.document.model.draft.geometry.curves.is_empty(),
             "the whole selection goes, not the curve the question was about"
@@ -708,7 +698,7 @@ mod tests {
 
         state.delete_selection();
         settle(&mut state.editor);
-        assert!(state.pending_merge.is_none(), "{}", state.message);
+        assert!(state.tools.pending_merge.is_none(), "{}", state.message);
         let curves = &state.editor.document.model.draft.geometry.curves;
         assert_eq!(curves.len(), 1, "one baffle is left, and only that");
         assert_eq!(
@@ -807,7 +797,10 @@ mod tests {
         let viewport = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
         // A hole, so its deletion merges no subdomains and asks nothing.
         let mut state = Playground {
-            closed_purpose: ClosedPurpose::Hole,
+            tools: EditTools {
+                closed_purpose: ClosedPurpose::Hole,
+                ..EditTools::default()
+            },
             ..Playground::default()
         };
         let probe = state.editor.document.model.probes[0].id;
@@ -830,7 +823,7 @@ mod tests {
         );
         settle(&mut state.editor);
         state.delete_selection();
-        assert!(state.pending_merge.is_none(), "{}", state.message);
+        assert!(state.tools.pending_merge.is_none(), "{}", state.message);
         assert_eq!(
             state.editor.document.model.draft.geometry.curves.len(),
             curves
@@ -897,7 +890,7 @@ mod tests {
             viewport,
             false,
         );
-        let points = &state.draw.as_ref().unwrap().points;
+        let points = &state.tools.draw.as_ref().unwrap().points;
         assert_eq!(points[0], Point2::new(0.10, -0.25));
         assert_eq!(
             points[1],
@@ -981,7 +974,7 @@ mod tests {
             ] {
                 click_at(&mut state, point);
             }
-            assert!(state.draw.is_none(), "{tool:?}: {}", state.message);
+            assert!(state.tools.draw.is_none(), "{tool:?}: {}", state.message);
             let nodes = &last_curve(&state).nodes;
             assert!(nodes[0].vertex.is_none(), "{tool:?} starts free");
             assert!(
@@ -993,9 +986,12 @@ mod tests {
             settle(&mut state.editor);
             state.begin_draw(tool);
             click_at(&mut state, Point2::new(0.0, -0.2));
-            assert_eq!(state.draw.as_ref().map(|draw| draw.points.len()), Some(1));
+            assert_eq!(
+                state.tools.draw.as_ref().map(|draw| draw.points.len()),
+                Some(1)
+            );
             click_at(&mut state, Point2::new(-1.0, -0.3));
-            assert!(state.draw.is_none(), "{tool:?}: {}", state.message);
+            assert!(state.tools.draw.is_none(), "{tool:?}: {}", state.message);
             let nodes = &last_curve(&state).nodes;
             assert!(nodes.iter().all(|node| node.vertex.is_some()), "{tool:?}");
             settle(&mut state.editor);
@@ -1014,7 +1010,7 @@ mod tests {
         click_at(&mut state, Point2::new(-0.6, 0.0));
         // Straight across the other baffle to this one.
         click_at(&mut state, Point2::new(0.0, 0.1));
-        let draw = state.draw.as_ref().expect("the drawing stays open");
+        let draw = state.tools.draw.as_ref().expect("the drawing stays open");
         assert_eq!(draw.points, vec![Point2::new(-0.6, 0.0)]);
         assert_eq!(draw.attachments, vec![None]);
         assert!(state.message.contains("cross"), "{}", state.message);
@@ -1025,7 +1021,7 @@ mod tests {
 
         click_at(&mut state, Point2::new(-0.6, 0.7));
         state.finish_draw();
-        assert!(state.draw.is_none(), "{}", state.message);
+        assert!(state.tools.draw.is_none(), "{}", state.message);
         assert!(
             last_curve(&state)
                 .nodes
@@ -1049,7 +1045,7 @@ mod tests {
             click_at(&mut state, point);
         }
         state.finish_draw();
-        assert!(state.draw.is_none(), "{}", state.message);
+        assert!(state.tools.draw.is_none(), "{}", state.message);
         let CurveSpline::Open(spline) = &last_curve(&state).spline else {
             panic!("an open curve");
         };
@@ -1101,10 +1097,10 @@ mod tests {
                     tool.finishes_with(count),
                     "{tool:?} {count}"
                 );
-                state.draw = Some(gesture);
+                state.tools.draw = Some(gesture);
                 state.finish_draw();
                 assert_eq!(
-                    state.draw.is_none(),
+                    state.tools.draw.is_none(),
                     tool.finishes_with(count),
                     "{tool:?} with {count}: {}",
                     state.message
@@ -1141,7 +1137,7 @@ mod tests {
                 ..Playground::default()
             };
             if hole {
-                state.closed_purpose = ClosedPurpose::Hole;
+                state.tools.closed_purpose = ClosedPurpose::Hole;
             }
             let step = state.camera.snap_step();
             let placed = if snap {
@@ -1151,11 +1147,11 @@ mod tests {
             };
             state.begin_draw(DrawTool::Circle);
             click(&mut state, center, snap);
-            assert_eq!(state.draw.as_ref().unwrap().points, vec![placed]);
+            assert_eq!(state.tools.draw.as_ref().unwrap().points, vec![placed]);
             if !snap {
                 click(&mut state, center, snap);
                 assert_eq!(
-                    state.draw.as_ref().map(|draw| draw.points.len()),
+                    state.tools.draw.as_ref().map(|draw| draw.points.len()),
                     Some(1),
                     "a click on the centre is a slip"
                 );
@@ -1163,7 +1159,7 @@ mod tests {
             let curves = state.editor.document.model.draft.geometry.curves.len();
             let regions = state.editor.document.model.draft.regions.len();
             click(&mut state, rim, snap);
-            assert!(state.draw.is_none(), "{}", state.message);
+            assert!(state.tools.draw.is_none(), "{}", state.message);
             assert_eq!(
                 state.editor.document.model.draft.geometry.curves.len(),
                 curves + 1
@@ -1237,13 +1233,13 @@ mod tests {
             click(&mut state, refused);
             assert!(!state.message.is_empty(), "{tool:?}: the reason is said");
             assert_eq!(
-                state.draw.as_ref().map(|draw| draw.points.clone()),
+                state.tools.draw.as_ref().map(|draw| draw.points.clone()),
                 Some(vec![first]),
                 "{tool:?}: the refused click comes back off"
             );
             click(&mut state, clear);
             settle(&mut state.editor);
-            assert!(state.draw.is_none(), "{tool:?}: {}", state.message);
+            assert!(state.tools.draw.is_none(), "{tool:?}: {}", state.message);
             assert_eq!(
                 state.editor.document.model.draft.geometry.curves.len(),
                 curves + 1,
@@ -1258,15 +1254,21 @@ mod tests {
     #[test]
     fn closing_the_draw_palette_gives_the_drawing_up() {
         let mut state = Playground {
-            draw_open: true,
+            tools: EditTools {
+                draw_open: true,
+                ..EditTools::default()
+            },
             ..Playground::default()
         };
         state.begin_draw(DrawTool::Polyline);
-        state.set_draw_open(false);
-        assert!(state.draw.is_none());
-        assert!(!state.draw_open);
-        state.set_draw_open(true);
-        assert!(state.draw.is_none(), "opening it again starts nothing");
+        state.tools.set_draw_open(false);
+        assert!(state.tools.draw.is_none());
+        assert!(!state.tools.draw_open);
+        state.tools.set_draw_open(true);
+        assert!(
+            state.tools.draw.is_none(),
+            "opening it again starts nothing"
+        );
     }
 
     /// Reported: dragging the point source left it at the raw pointer with
@@ -1281,7 +1283,7 @@ mod tests {
             (true, egui::Modifiers::SHIFT, false),
         ] {
             let mut state = with_baffles(&[]);
-            state.snap_to_grid = setting;
+            state.tools.snap_to_grid = setting;
             state.editor.document.model.source.enabled = true;
             let context = viewport_context(&mut state);
             assert_eq!(state.camera.snap_step(), 0.1);
@@ -1374,7 +1376,7 @@ mod tests {
             let geometry = state.editor.document.model.draft.geometry.clone();
             let history = state.editor.history_len();
             if pulse {
-                state.pulse_mode = true;
+                state.pulse.armed = true;
             } else {
                 state.probe_panel.placement = Some(super::super::ProbePlacement::Point);
             }
@@ -1400,8 +1402,8 @@ mod tests {
                 "pulse {pulse}"
             );
             assert_eq!(state.editor.history_len(), history, "pulse {pulse}");
-            assert!(state.drag.is_none() && !state.editor.editing());
-            assert_eq!(state.pulse_mode, pulse);
+            assert!(state.tools.drag.is_none() && !state.editor.editing());
+            assert_eq!(state.pulse.armed, pulse);
             assert_eq!(state.probe_panel.placement.is_some(), !pulse);
         }
     }
@@ -1423,7 +1425,7 @@ mod tests {
         let context = viewport_context(&mut state);
         let before = controls(&state);
         let near_baffle = state.camera.screen(Point2::new(-0.01, 0.1), viewport());
-        state.pulse_mode = true;
+        state.pulse.armed = true;
         let mut time = 1.0;
         let mut pulses = 0;
         for _ in 0..2 {
@@ -1481,7 +1483,7 @@ mod tests {
         let corner = state.camera.screen(Point2::new(-0.6, 0.3), viewport());
         let time = viewport_click(&mut state, &context, 1.0, egui::Modifiers::NONE, corner);
         state.toggle_probe_mode(super::super::ProbePlacement::Point);
-        assert!(state.draw.is_none());
+        assert!(state.tools.draw.is_none());
         let at = state.camera.screen(Point2::new(-0.4, 0.2), viewport());
         let time = viewport_click(&mut state, &context, time + 1.0, egui::Modifiers::NONE, at);
         assert_eq!(probes(&state), before_probes + 1, "{}", state.message);
@@ -1490,7 +1492,7 @@ mod tests {
         state.toggle_probe_mode(super::super::ProbePlacement::Point);
         state.toggle_pulse_mode();
         state.begin_draw(DrawTool::Rectangle);
-        assert!(!state.pulse_mode && state.probe_panel.placement.is_none());
+        assert!(!state.pulse.armed && state.probe_panel.placement.is_none());
         state.toggle_probe_mode(super::super::ProbePlacement::Point);
         state.begin_draw(DrawTool::Rectangle);
         assert!(state.probe_panel.placement.is_none());
@@ -1565,7 +1567,7 @@ mod tests {
         time += 1.0 / 60.0;
         frame(&mut state, time, vec![button(false, target)]);
         frame(&mut state, time + 1.0 / 60.0, vec![]);
-        assert!(state.drag.is_none() && state.camera.fit);
+        assert!(state.tools.drag.is_none() && state.camera.fit);
         let framed = state
             .camera
             .screen(Point2::new(max_x(&state), middle), viewport());
@@ -1594,7 +1596,10 @@ mod tests {
             time = viewport_click(&mut state, &context, time, egui::Modifiers::NONE, on_baffle);
         }
         assert_eq!(controls(&state), before, "{}", state.message);
-        assert_eq!(state.draw.as_ref().map(|draw| draw.points.len()), Some(2));
+        assert_eq!(
+            state.tools.draw.as_ref().map(|draw| draw.points.len()),
+            Some(2)
+        );
 
         let mut state = with_baffles(&[]);
         let context = viewport_context(&mut state);
@@ -1605,7 +1610,7 @@ mod tests {
         for _ in 0..2 {
             time = viewport_click(&mut state, &context, time, egui::Modifiers::NONE, on_baffle);
         }
-        assert!(state.draw.is_none());
+        assert!(state.tools.draw.is_none());
         assert_eq!(state.message, "Curve added");
         assert!(
             matches!(state.selection, TopologySelection::Spans(_)),
@@ -1625,7 +1630,10 @@ mod tests {
                 scale: 400.0,
                 ..ViewCamera::default()
             },
-            snap_to_grid: true,
+            tools: EditTools {
+                snap_to_grid: true,
+                ..EditTools::default()
+            },
             ..Playground::default()
         };
         let context = viewport_context(&mut state);
@@ -1633,7 +1641,7 @@ mod tests {
         let at = egui::pos2(437.3, 211.9);
         let time = viewport_click(&mut state, &context, 1.0, egui::Modifiers::NONE, at);
         viewport_click(&mut state, &context, time + 1.0, egui::Modifiers::SHIFT, at);
-        let points = &state.draw.as_ref().unwrap().points;
+        let points = &state.tools.draw.as_ref().unwrap().points;
         let on_grid = |point: Point2| {
             [point.x, point.y]
                 .iter()
@@ -1649,13 +1657,19 @@ mod tests {
     #[test]
     fn the_draw_palette_outlives_the_gesture_it_starts() {
         let mut state = Playground {
-            draw_open: true,
+            tools: EditTools {
+                draw_open: true,
+                ..EditTools::default()
+            },
             ..Playground::default()
         };
         state.begin_draw(DrawTool::Circle);
-        assert!(state.draw.is_some());
-        assert!(state.draw_open, "the palette closes only when it is closed");
+        assert!(state.tools.draw.is_some());
+        assert!(
+            state.tools.draw_open,
+            "the palette closes only when it is closed"
+        );
         state.begin_draw(DrawTool::Polyline);
-        assert!(state.draw_open);
+        assert!(state.tools.draw_open);
     }
 }

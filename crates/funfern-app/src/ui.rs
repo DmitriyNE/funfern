@@ -57,11 +57,14 @@ mod draw_tools;
 /// The end-to-end fixtures and their driver, which `crate::Build::Fixtures`
 /// adds to the app.
 pub(crate) mod e2e;
+mod edit_tools;
+mod energy;
 mod events;
 mod exposure;
 mod field_display;
 mod file_state;
 mod flux_cleanup;
+mod gallery;
 mod gesture;
 mod gizmo;
 mod guide;
@@ -71,6 +74,7 @@ mod inspectors;
 mod law_editor;
 mod line_plot;
 mod lockstep;
+mod material_overlay_view;
 mod material_session;
 mod materials;
 mod pacing;
@@ -81,7 +85,9 @@ mod probe_panel;
 mod probe_recorders;
 mod probe_view;
 mod probes;
+mod pulse_tool;
 mod readouts;
+mod region_panel;
 mod runtime;
 mod scene_card;
 mod selection;
@@ -116,19 +122,25 @@ use camera::ViewCamera;
 use capture::Capture;
 use coordinator::Coordinator;
 use device_status::DeviceStatus;
+use edit_tools::EditTools;
+use energy::EnergyReadout;
 use events::*;
 use exposure::*;
 use field_display::FieldDisplay;
 use file_state::Files;
 use flux_cleanup::*;
+use gallery::Gallery;
 use gesture::*;
 use guide::*;
 use handoff_timeline::HandoffTimeline;
+use material_overlay_view::MaterialOverlayView;
 use material_session::MaterialSession;
 use pacing::*;
 use probe_panel::ProbePanel;
 use probe_recorders::ProbeRecorders;
 use probe_view::*;
+use pulse_tool::PulseTool;
+use region_panel::RegionPanel;
 use signals::*;
 use streamlines::*;
 #[cfg(test)]
@@ -652,7 +664,7 @@ struct GpuUploadPreparation {
     result: Option<Result<PreparedGpuUpload, String>>,
 }
 
-/// A pack a test holds back until it makes it (`Playground::held_packs`).
+/// A pack a test holds back until it makes it (`TestHooks::held_packs`).
 #[cfg(test)]
 struct HeldPack {
     sender: std::sync::mpsc::Sender<Result<PreparedGpuUpload, String>>,
@@ -888,7 +900,7 @@ impl Playground {
     /// frame, and an edge held still near the viewport's own ran away, 1.9 to
     /// 67 in a second.
     fn refit(&mut self, viewport: Rect) {
-        if self.camera.fit && self.drag.is_none() {
+        if self.camera.fit && self.tools.drag.is_none() {
             self.fit_view(viewport);
         }
     }
@@ -926,9 +938,9 @@ impl Playground {
     /// its clicks to it; and a placement left armed through a drawing took
     /// the first click after it.
     fn begin_draw(&mut self, tool: DrawTool) {
-        self.pulse_mode = false;
+        self.pulse.armed = false;
         self.probe_panel.placement = None;
-        self.draw = Some(DrawGesture {
+        self.tools.draw = Some(DrawGesture {
             tool,
             points: vec![],
             attachments: vec![],
@@ -944,38 +956,38 @@ impl Playground {
             .placement
             .is_some_and(|active| std::mem::discriminant(&active) == std::mem::discriminant(&mode));
         self.probe_panel.placement = (!armed).then_some(mode);
-        self.pulse_mode = false;
+        self.pulse.armed = false;
         self.end_draw();
     }
     /// Arms the pulse tool, or disarms it, ending a drawing and probe
     /// placement.
     fn toggle_pulse_mode(&mut self) {
-        self.pulse_mode = !self.pulse_mode;
+        self.pulse.armed = !self.pulse.armed;
         self.probe_panel.placement = None;
         self.end_draw();
     }
     fn end_draw(&mut self) {
-        if self.draw.take().is_some() {
+        if self.tools.draw.take().is_some() {
             self.camera.invalidate_samples();
         }
     }
     /// Whether a gesture or a placement is under way: anything Escape would
     /// cancel.
     fn interaction_in_progress(&self) -> bool {
-        self.drag.is_some()
-            || self.draw.is_some()
+        self.tools.drag.is_some()
+            || self.tools.draw.is_some()
             || self.editor.editing()
-            || self.pending_merge.is_some()
-            || self.pulse_mode
+            || self.tools.pending_merge.is_some()
+            || self.pulse.armed
             || self.probe_panel.placement.is_some()
     }
     fn cancel_interaction(&mut self) {
-        match &self.drag {
+        match &self.tools.drag {
             Some(DragGesture::Pivot { previous, .. }) => {
-                self.gizmo_pivot = previous.clone();
+                self.tools.gizmo_pivot = previous.clone();
             }
             Some(DragGesture::Spans { gizmo_before, .. }) => {
-                self.gizmo_pivot = gizmo_before.clone();
+                self.tools.gizmo_pivot = gizmo_before.clone();
             }
             Some(DragGesture::Marquee { base, .. }) => {
                 self.selection = Self::selection_from_spans(base.clone());
@@ -985,10 +997,10 @@ impl Playground {
         if self.editor.editing() {
             self.editor.cancel();
         }
-        self.drag = None;
-        self.draw = None;
-        self.pending_merge = None;
-        self.pulse_mode = false;
+        self.tools.drag = None;
+        self.tools.draw = None;
+        self.tools.pending_merge = None;
+        self.pulse.armed = false;
         self.probe_panel.placement = None;
         self.camera.invalidate_samples();
     }
@@ -1031,7 +1043,7 @@ impl Playground {
             self.examples_window(root.ctx());
             self.guide_frame(root.ctx(), viewport);
         }
-        self.keyboard_focus_previous = root.ctx().egui_wants_keyboard_input();
+        self.tools.keyboard_focus_previous = root.ctx().egui_wants_keyboard_input();
         viewport
     }
 }

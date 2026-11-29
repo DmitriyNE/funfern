@@ -52,7 +52,7 @@ impl Playground {
         Some(TopologyBoundaryProbeTarget {
             curve: curve.id,
             spans: span_path(curve, &span_ids)?,
-            side: self.selected_side,
+            side: self.tools.selected_side,
             reversed: false,
             preset: ProbeSamplingPreset::Medium,
         })
@@ -232,7 +232,7 @@ impl Playground {
         // review).
         let probe = self.probe_panel.name_drawn.take();
         self.commit_typed_probe_name(probe);
-        let region = self.region_name_drawn.take();
+        let region = self.region_panel.name_drawn.take();
         self.commit_typed_region_name(region);
     }
 

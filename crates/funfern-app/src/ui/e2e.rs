@@ -1138,8 +1138,8 @@ fn follow_events(
                         Fired::Pulse {
                             position,
                             region,
-                            amplitude: f64::from(state.pulse_amplitude),
-                            width: f64::from(state.pulse_width),
+                            amplitude: f64::from(state.pulse.amplitude),
+                            width: f64::from(state.pulse.width),
                         },
                         order,
                     ));
@@ -3318,16 +3318,16 @@ fn advance(
             }
             let domain = state.editor.document.model.accepted.geometry.domain;
             if let Some(width) = driver.fixture.pulse_width() {
-                state.pulse_width = width;
+                state.pulse.width = width;
             }
             let mut points = driver.fixture.pulses_at(domain);
             if matches!(driver.fixture, Fixture::Superposition) {
                 let (struck, amplitude, _) = SUPERPOSED[driver.hashes.len()];
                 points = struck.iter().map(|index| points[*index]).collect();
-                state.pulse_amplitude = amplitude;
+                state.pulse.amplitude = amplitude;
             }
             if matches!(driver.fixture, Fixture::Similarity) && !driver.hashes.is_empty() {
-                state.pulse_amplitude = SOONER as f32;
+                state.pulse.amplitude = SOONER as f32;
             }
             let queued_before = state.coordinator.pending_pulses.len();
             for point in &points {
@@ -3350,8 +3350,8 @@ fn advance(
                         &active,
                         *position,
                         *region,
-                        f64::from(state.pulse_amplitude),
-                        f64::from(state.pulse_width),
+                        f64::from(state.pulse.amplitude),
+                        f64::from(state.pulse.width),
                     )?;
                     reference.pulse(&active, &increment)?;
                 }

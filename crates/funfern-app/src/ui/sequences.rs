@@ -803,7 +803,7 @@ impl Panel {
                     assert_eq!(self.state.material_session.selection, before.selection);
                     assert_eq!(self.state.material_session.staged, before.staged);
                 } else {
-                    assert_eq!(self.state.region_selection, target.id);
+                    assert_eq!(self.state.region_panel.selected, target.id);
                     assert_eq!(self.state.material_session.selection, target.material);
                     // Following to another material opens it as the document
                     // has it; staying on the open one keeps what was staged.
@@ -1037,7 +1037,7 @@ impl Panel {
         let pick = |nth: u8| (!curves.is_empty()).then(|| &curves[nth as usize % curves.len()]);
         match *action {
             Action::Draw { hole, cell, size } => {
-                state.closed_purpose = if hole {
+                state.tools.closed_purpose = if hole {
                     ClosedPurpose::Hole
                 } else {
                     ClosedPurpose::Subdomain
@@ -1072,7 +1072,7 @@ impl Panel {
                     .create_open_curve(
                         spline,
                         OpenCurvePurpose::SubdomainSeparator {
-                            material: state.new_separator_material,
+                            material: state.tools.new_separator_material,
                         },
                         wall(OuterSide::Bottom, fraction),
                         wall(OuterSide::Top, 1.0 - fraction),

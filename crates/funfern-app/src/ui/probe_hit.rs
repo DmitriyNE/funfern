@@ -16,13 +16,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 
 impl Playground {
-    pub(super) fn hit_tolerance(&self, mouse: f32) -> f32 {
-        if self.touch_active {
-            mouse.max(18.0)
-        } else {
-            mouse
-        }
-    }
     pub(super) fn probe_visible(&self, target: &TopologyProbeTarget) -> bool {
         let presentation = self.editor.document.presentation;
         match target {
@@ -127,17 +120,18 @@ impl Playground {
             .find_map(|probe| match &probe.target {
                 TopologyProbeTarget::Point(position) => {
                     (self.camera.screen(*position, viewport).distance(point)
-                        <= self.hit_tolerance(13.0))
+                        <= self.tools.hit_tolerance(13.0))
                     .then_some(ProbeHit::Point(probe.id))
                 }
                 TopologyProbeTarget::Segment { start, end, .. } => {
                     let a = self.camera.screen(*start, viewport);
                     let b = self.camera.screen(*end, viewport);
-                    if a.distance(point) <= self.hit_tolerance(13.0) {
+                    if a.distance(point) <= self.tools.hit_tolerance(13.0) {
                         Some(ProbeHit::SegmentEndpoint(probe.id, true))
-                    } else if b.distance(point) <= self.hit_tolerance(13.0) {
+                    } else if b.distance(point) <= self.tools.hit_tolerance(13.0) {
                         Some(ProbeHit::SegmentEndpoint(probe.id, false))
-                    } else if screen_segment_distance(point, a, b) <= self.hit_tolerance(9.0) {
+                    } else if screen_segment_distance(point, a, b) <= self.tools.hit_tolerance(9.0)
+                    {
                         Some(ProbeHit::SegmentBody(probe.id))
                     } else {
                         None
@@ -146,16 +140,16 @@ impl Playground {
                 TopologyProbeTarget::Boundary(target) => {
                     let badge = Self::polyline_midpoint(&self.boundary_probe_polyline(target))?;
                     (self.camera.screen(badge, viewport).distance(point)
-                        <= self.hit_tolerance(13.0))
+                        <= self.tools.hit_tolerance(13.0))
                     .then_some(ProbeHit::Boundary(probe.id))
                 }
                 TopologyProbeTarget::AreaDisk { center, radius } => {
                     let center = self.camera.screen(*center, viewport);
                     let radius = (radius * self.camera.scale) as f32;
                     let handle = center + egui::vec2(radius, 0.0);
-                    if handle.distance(point) <= self.hit_tolerance(13.0) {
+                    if handle.distance(point) <= self.tools.hit_tolerance(13.0) {
                         Some(ProbeHit::AreaDiskRadius(probe.id))
-                    } else if center.distance(point) <= radius + self.hit_tolerance(9.0) {
+                    } else if center.distance(point) <= radius + self.tools.hit_tolerance(9.0) {
                         Some(ProbeHit::AreaDiskBody(probe.id))
                     } else {
                         None
@@ -164,7 +158,7 @@ impl Playground {
                 TopologyProbeTarget::AreaRegion(_) => {
                     let anchor = self.probe_panel.anchors.get(&probe.id).copied()?;
                     (self.camera.screen(anchor, viewport).distance(point)
-                        <= self.hit_tolerance(15.0))
+                        <= self.tools.hit_tolerance(15.0))
                     .then_some(ProbeHit::AreaRegion(probe.id))
                 }
             })

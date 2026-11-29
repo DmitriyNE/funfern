@@ -968,8 +968,8 @@ fn place_pulse(state: &mut Playground, at: (f64, f64)) -> Result<Fired, String> 
     Ok(Fired::Pulse {
         position,
         region,
-        amplitude: f64::from(state.pulse_amplitude),
-        width: f64::from(state.pulse_width),
+        amplitude: f64::from(state.pulse.amplitude),
+        width: f64::from(state.pulse.width),
     })
 }
 

@@ -296,7 +296,7 @@ pub(super) static STEPS: [GuideStep; 10] = [
                 .region(GUIDE_REGION)
                 .map(|region| region.material)
                 != state.guide.baseline.region_material
-                && state.region_selection == GUIDE_REGION
+                && state.region_panel.selected == GUIDE_REGION
         },
     },
     GuideStep {
@@ -374,7 +374,7 @@ pub(super) static STEPS: [GuideStep; 10] = [
         dashed: false,
         needs: &[],
         checklist: &[],
-        done: |state| state.examples_open,
+        done: |state| state.gallery.open,
     },
 ];
 
@@ -432,7 +432,7 @@ impl Playground {
     pub(super) fn start_guide(&mut self, history: bool) {
         match self.set_document(guide_scene(), history, true) {
             Ok(()) => {
-                self.examples_open = false;
+                self.gallery.open = false;
                 // Each panel's step opens that panel; one already open would
                 // make its step a puzzle.
                 self.inspector = None;
@@ -473,7 +473,7 @@ impl Playground {
     /// point to be taken back or the line given up, or a draft the topology
     /// check found invalid, which Undo takes back.
     pub(super) fn guide_setback(&self) -> Option<GuideSetback> {
-        if let Some(reason) = self.draw.as_ref().and_then(DrawGesture::refusal) {
+        if let Some(reason) = self.tools.draw.as_ref().and_then(DrawGesture::refusal) {
             return Some(GuideSetback {
                 target: Spotlight::DrawBack,
                 text: format!(
@@ -720,7 +720,7 @@ impl Playground {
             // the panel, the region, its list.
             Spotlight::Region
                 if self.inspector != Some(InspectorPanel::Materials)
-                    || self.region_selection == GUIDE_REGION =>
+                    || self.region_panel.selected == GUIDE_REGION =>
             {
                 None
             }
@@ -729,7 +729,7 @@ impl Playground {
             | Spotlight::MaterialChoice {
                 region: GUIDE_REGION,
                 ..
-            } if self.region_selection != GUIDE_REGION => None,
+            } if self.region_panel.selected != GUIDE_REGION => None,
             // Lit once Edit is open, so the step reads Edit first, then the
             // wall.
             Spotlight::Wall if self.inspector != Some(InspectorPanel::Edit) => None,
@@ -1228,7 +1228,7 @@ mod tests {
         let mut state = Playground::default();
         state.start_guide(false);
         assert!(state.guide.active);
-        assert_eq!(state.example_opened, None, "the guide scene has no card");
+        assert_eq!(state.gallery.opened, None, "the guide scene has no card");
         assert_eq!(
             state.inspector, None,
             "the panels are closed for their steps"
@@ -1340,7 +1340,7 @@ mod tests {
             state.probe_panel.windows.insert(id);
         });
         expect_step(&mut state, 9, &|state| {
-            state.examples_open = true;
+            state.gallery.open = true;
         });
         assert!(!state.guide.active, "the last step ends the tour");
         assert!(state.guide.finished);
@@ -1371,7 +1371,7 @@ mod tests {
         state.begin_draw(DrawTool::Polyline);
         // Across the obstacle, which a wall cannot cross.
         for point in [Point2::new(0.0, 0.3), Point2::new(0.5, 0.3)] {
-            let draw = state.draw.as_mut().unwrap();
+            let draw = state.tools.draw.as_mut().unwrap();
             draw.points.push(point);
             draw.attachments.push(None);
         }
@@ -1389,7 +1389,7 @@ mod tests {
         assert_eq!(state.guide_light(viewport), Some((back, None)));
         state.guide_update(10.0);
         assert!(!state.guide_step_done());
-        state.undo_draw_point();
+        state.tools.undo_draw_point();
         assert_eq!(state.guide_setback(), None, "a point taken back clears it");
         assert_eq!(
             state.guide_light(viewport).map(|(rect, _)| rect),

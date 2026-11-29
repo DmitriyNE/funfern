@@ -120,7 +120,7 @@ impl Playground {
     /// Drops a staged survivor question when undo, a reload, or another edit
     /// moved the geometry out from under it, rather than act on something else.
     pub(super) fn prune_stale_pending_merge(&mut self) {
-        if self.pending_merge.as_ref().is_some_and(|pending| {
+        if self.tools.pending_merge.as_ref().is_some_and(|pending| {
             let geometry = &self.editor.document.model.draft.geometry;
             match &pending.action {
                 MergeAction::Delete(spans) => !spans.iter().all(|span| {
@@ -134,7 +134,7 @@ impl Playground {
                 }
             }
         }) {
-            self.pending_merge = None;
+            self.tools.pending_merge = None;
         }
     }
     /// The region owning the draft face under a world point, from the editor's
@@ -186,7 +186,7 @@ impl Playground {
         if self.capture.capturing() {
             return;
         }
-        let Some(pending) = &self.pending_merge else {
+        let Some(pending) = &self.tools.pending_merge else {
             return;
         };
         let candidates = pending.choices.iter().copied().collect::<BTreeSet<_>>();
@@ -269,7 +269,7 @@ impl Playground {
     /// The question a staged deletion asks, anchored over the viewport so it is
     /// visible whatever panels are open.
     pub(super) fn removal_prompt(&mut self, ctx: &egui::Context, viewport: Rect) {
-        if self.pending_merge.is_none() || self.capture.capturing() {
+        if self.tools.pending_merge.is_none() || self.capture.capturing() {
             return;
         }
         let mut cancel = false;
@@ -290,13 +290,13 @@ impl Playground {
                 });
             });
         if cancel {
-            self.pending_merge = None;
+            self.tools.pending_merge = None;
         }
     }
     /// Answers the staged deletion with the candidate under a click; a click
     /// anywhere else leaves the question open.
     pub(super) fn pick_merge_survivor(&mut self, point: Point2) {
-        let Some(pending) = self.pending_merge.clone() else {
+        let Some(pending) = self.tools.pending_merge.clone() else {
             return;
         };
         let Some(region) = self
@@ -314,7 +314,7 @@ impl Playground {
                 });
                 match outcome {
                     Ok((target, removal)) => {
-                        self.pending_merge = None;
+                        self.tools.pending_merge = None;
                         self.selection = TopologySelection::None;
                         self.camera.invalidate_samples();
                         self.report_removal(&target, &removal);
@@ -330,12 +330,12 @@ impl Playground {
             } => {
                 let (curve, node, endpoint, target) = (*curve, *node, *endpoint, *target);
                 if self.weld(curve, node, endpoint, target, Some(region)) {
-                    self.pending_merge = None;
+                    self.tools.pending_merge = None;
                 }
             }
             MergeAction::Detach { curve, endpoint } => {
                 if self.detach(*curve, *endpoint, Some(region)) {
-                    self.pending_merge = None;
+                    self.tools.pending_merge = None;
                 }
             }
         }
@@ -441,8 +441,12 @@ impl Playground {
                 }
             });
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.selected_side, CurveTraceSide::Left, "Left");
-                ui.selectable_value(&mut self.selected_side, CurveTraceSide::Right, "Right");
+                ui.selectable_value(&mut self.tools.selected_side, CurveTraceSide::Left, "Left");
+                ui.selectable_value(
+                    &mut self.tools.selected_side,
+                    CurveTraceSide::Right,
+                    "Right",
+                );
             });
             let first_behavior = self
                 .editor
@@ -458,7 +462,7 @@ impl Playground {
             if let Some(behavior) = first_behavior {
                 let mut condition = match behavior {
                     SpanBehavior::Transmitting => FaceBoundaryCondition::Reflecting,
-                    SpanBehavior::Separated { left, right, .. } => match self.selected_side {
+                    SpanBehavior::Separated { left, right, .. } => match self.tools.selected_side {
                         CurveTraceSide::Left => left,
                         CurveTraceSide::Right => right,
                     },
@@ -470,10 +474,11 @@ impl Playground {
                     &mut condition,
                     fire_at,
                     &mut self.pulse_preview,
-                ) && let Err(error) =
-                    self.editor
-                        .set_span_face_condition(&curve_spans, self.selected_side, condition)
-                {
+                ) && let Err(error) = self.editor.set_span_face_condition(
+                    &curve_spans,
+                    self.tools.selected_side,
+                    condition,
+                ) {
                     self.notify(error);
                 }
                 let (mut thin_gap, mut stiffness) = match behavior {
@@ -518,12 +523,12 @@ impl Playground {
                 {
                     ui.weak(format!(
                         "{} side · {}",
-                        if self.selected_side == CurveTraceSide::Left {
+                        if self.tools.selected_side == CurveTraceSide::Left {
                             "Left"
                         } else {
                             "Right"
                         },
-                        if match self.selected_side {
+                        if match self.tools.selected_side {
                             CurveTraceSide::Left => context.left.active,
                             CurveTraceSide::Right => context.right.active,
                         } {
@@ -620,24 +625,24 @@ impl Playground {
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::DragValue::new(&mut self.transform_translation.x)
+                        egui::DragValue::new(&mut self.tools.transform_translation.x)
                             .speed(0.01)
                             .prefix("Δx "),
                     );
                     ui.add(
-                        egui::DragValue::new(&mut self.transform_translation.y)
+                        egui::DragValue::new(&mut self.tools.transform_translation.y)
                             .speed(0.01)
                             .prefix("Δy "),
                     );
                 });
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::DragValue::new(&mut self.transform_rotation_degrees)
+                        egui::DragValue::new(&mut self.tools.transform_rotation_degrees)
                             .speed(0.5)
                             .suffix("°"),
                     );
                     ui.add(
-                        egui::DragValue::new(&mut self.transform_scale)
+                        egui::DragValue::new(&mut self.tools.transform_scale)
                             .speed(0.01)
                             .range(0.01..=100.0)
                             .prefix("Scale "),
@@ -646,9 +651,9 @@ impl Playground {
                 if ui.button("Apply transform").clicked() {
                     let transform = RigidTransform {
                         pivot,
-                        translation: self.transform_translation,
-                        rotation_radians: self.transform_rotation_degrees.to_radians(),
-                        scale: self.transform_scale,
+                        translation: self.tools.transform_translation,
+                        rotation_radians: self.tools.transform_rotation_degrees.to_radians(),
+                        scale: self.tools.transform_scale,
                     };
                     match plan_rigid_transform(
                         &self.editor.document.model.draft.geometry,
@@ -660,16 +665,17 @@ impl Playground {
                     {
                         Ok(()) => {
                             if self
+                                .tools
                                 .gizmo_pivot
                                 .as_ref()
                                 .is_some_and(|(selection, _)| selection == &spans)
                             {
-                                self.gizmo_pivot =
-                                    Some((spans.clone(), pivot + self.transform_translation));
+                                self.tools.gizmo_pivot =
+                                    Some((spans.clone(), pivot + self.tools.transform_translation));
                             }
-                            self.transform_translation = Point2::default();
-                            self.transform_rotation_degrees = 0.0;
-                            self.transform_scale = 1.0;
+                            self.tools.transform_translation = Point2::default();
+                            self.tools.transform_rotation_degrees = 0.0;
+                            self.tools.transform_scale = 1.0;
                             self.camera.invalidate_samples();
                         }
                         Err(error) => self.notify(error),
@@ -806,7 +812,11 @@ mod tests {
             .expect("the junction offers its curve's detach")
             .clone();
         driver.pass(click(&button), |ui| state.handle_inspector(ui, handle));
-        let pending = state.pending_merge.clone().expect("a survivor question");
+        let pending = state
+            .tools
+            .pending_merge
+            .clone()
+            .expect("a survivor question");
         assert!(matches!(
             pending.action,
             MergeAction::Detach { curve: asked, endpoint: 0 } if asked == curve
@@ -826,7 +836,7 @@ mod tests {
             .material;
         state.pick_merge_survivor(right);
         settle(&mut state.editor);
-        assert!(state.pending_merge.is_none(), "{}", state.message);
+        assert!(state.tools.pending_merge.is_none(), "{}", state.message);
         assert_eq!(state.editor.acceptance, TopologyAcceptance::Valid);
         let draft = &state.editor.document.model.draft;
         assert_eq!(draft.regions.len(), 1);

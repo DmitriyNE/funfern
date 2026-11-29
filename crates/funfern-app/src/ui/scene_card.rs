@@ -29,15 +29,10 @@ const CARD_WIDTH: f32 = 340.0;
 const CARD_INSET: f32 = 12.0;
 
 impl Playground {
-    /// The catalog entry the card shows, if it shows one.
-    pub(super) fn scene_card_example(&self) -> Option<usize> {
-        self.example_opened.filter(|_| !self.scene_card.dismissed)
-    }
-
     /// Opens the example `offset` places along the catalog from the open one,
     /// round from the last to the first and back.
     pub(super) fn step_example(&mut self, offset: isize) {
-        let Some(index) = self.example_opened else {
+        let Some(index) = self.gallery.opened else {
             return;
         };
         let total = catalog().len() as isize;
@@ -47,7 +42,7 @@ impl Playground {
     /// Draws the card over the viewport's top-left corner and acts on it.
     /// Returns where it was drawn.
     pub(super) fn scene_card(&mut self, ctx: &egui::Context, viewport: Rect) -> Option<Rect> {
-        let index = self.scene_card_example()?;
+        let index = self.gallery.card_example()?;
         let catalog = catalog();
         let example = &catalog[index];
         let width = CARD_WIDTH.min(viewport.width() - 2.0 * CARD_INSET);
@@ -56,7 +51,7 @@ impl Playground {
         let mut close = false;
         let mut gallery = false;
         let mut tour = false;
-        let expanded = self.scene_card.expanded;
+        let expanded = self.gallery.card.expanded;
         let card = egui::Area::new(egui::Id::new("scene_card"))
             .fixed_pos(viewport.left_top() + egui::vec2(CARD_INSET, CARD_INSET))
             .constrain_to(viewport)
@@ -108,13 +103,13 @@ impl Playground {
                 });
             });
         if toggle {
-            self.scene_card.expanded = !expanded;
+            self.gallery.card.expanded = !expanded;
         }
         if close {
-            self.scene_card.dismissed = true;
+            self.gallery.card.dismissed = true;
         }
         if gallery {
-            self.examples_open = true;
+            self.gallery.open = true;
         }
         if tour {
             self.start_guide(true);
@@ -144,22 +139,25 @@ mod tests {
         let last = catalog().len() - 1;
         state.open_example(0);
         state.step_example(-1);
-        assert_eq!(state.example_opened, Some(last));
+        assert_eq!(state.gallery.opened, Some(last));
         assert_eq!(state.editor.document.model, catalog()[last].document.model);
         state.step_example(1);
-        assert_eq!(state.example_opened, Some(0));
+        assert_eq!(state.gallery.opened, Some(0));
         state.step_example(1);
-        assert_eq!(state.example_opened, Some(1));
+        assert_eq!(state.gallery.opened, Some(1));
     }
 
     #[test]
     fn a_closed_card_stays_closed_until_another_example_opens() {
         let mut state = Playground::default();
         state.open_example(index_of("Double slit"));
-        state.scene_card.dismissed = true;
-        assert_eq!(state.scene_card_example(), None);
+        state.gallery.card.dismissed = true;
+        assert_eq!(state.gallery.card_example(), None);
         state.open_example(index_of("Talbot carpet"));
-        assert_eq!(state.scene_card_example(), Some(index_of("Talbot carpet")));
+        assert_eq!(
+            state.gallery.card_example(),
+            Some(index_of("Talbot carpet"))
+        );
     }
 
     /// The descriptions ask for edits, so an edit keeps the card; a scene
@@ -177,11 +175,11 @@ mod tests {
                 ..DomainRect::UNIT
             })
             .unwrap();
-        assert_eq!(state.scene_card_example(), Some(index));
+        assert_eq!(state.gallery.card_example(), Some(index));
         state.new_scene();
-        assert_eq!(state.scene_card_example(), None);
+        assert_eq!(state.gallery.card_example(), None);
         state.undo();
-        assert_eq!(state.scene_card_example(), None, "undo is not an example");
+        assert_eq!(state.gallery.card_example(), None, "undo is not an example");
     }
 
     /// A first launch opens a random example with its card, like any other.
@@ -189,8 +187,8 @@ mod tests {
     fn a_first_launch_opens_an_example_with_its_card() {
         let mut state = Playground::default();
         state.open_random_example();
-        assert!(state.scene_card.expanded);
-        assert!(state.scene_card_example().is_some());
+        assert!(state.gallery.card.expanded);
+        assert!(state.gallery.card_example().is_some());
     }
 
     /// One frame laid out as the app lays it out, a viewport-filling painter
@@ -249,7 +247,7 @@ mod tests {
         let card = card.expect("no card over an example");
         // The description, which is no button: only the card is there.
         assert!(!viewport_clicked_at(&mut state, &context, card.center()));
-        assert_eq!(state.example_opened, Some(0), "the click did something");
+        assert_eq!(state.gallery.opened, Some(0), "the click did something");
         let beside = card.right_bottom() + egui::vec2(40.0, 40.0);
         assert!(viewport_clicked_at(&mut state, &context, beside));
     }

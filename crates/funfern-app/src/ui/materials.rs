@@ -41,10 +41,10 @@ impl Playground {
         else {
             return;
         };
-        self.face_selection = index;
+        self.region_panel.face = index;
         match assignment.region {
             Some(region) => self.select_region(region),
-            None => self.hole_selected = true,
+            None => self.region_panel.hole_selected = true,
         }
     }
 
@@ -53,8 +53,8 @@ impl Playground {
     /// applied to the open material keep it open instead, with a notice,
     /// since following the selection would discard them.
     pub(super) fn select_region(&mut self, region: RegionId) {
-        self.region_selection = region;
-        self.hole_selected = false;
+        self.region_panel.selected = region;
+        self.region_panel.hole_selected = false;
         if let Some(index) = self
             .editor
             .document
@@ -64,7 +64,7 @@ impl Playground {
             .iter()
             .position(|assignment| assignment.region == Some(region))
         {
-            self.face_selection = index;
+            self.region_panel.face = index;
         }
         let Some(assigned) = self
             .editor
@@ -122,7 +122,7 @@ impl Playground {
             .any(|assignment| assignment.region.is_none());
         let count = assignments
             .iter()
-            .filter(|assignment| !self.hide_holes || assignment.region.is_some())
+            .filter(|assignment| !self.region_panel.hide_holes || assignment.region.is_some())
             .count();
         // A scene of many subdomains, such as a crystal's rods, folds its
         // listing away; the selection's detail below it stays in view, and a
@@ -137,7 +137,7 @@ impl Playground {
             // Offered only while there is a hole to hide; the choice is kept
             // for the next one.
             if holes {
-                ui.checkbox(&mut self.hide_holes, "Hide holes")
+                ui.checkbox(&mut self.region_panel.hide_holes, "Hide holes")
                     .on_hover_text(
                         "Leave the holes out of the list; a hole's row is where it is filled again",
                     );
@@ -157,11 +157,11 @@ impl Playground {
     /// a click on the face in the scene does.
     fn subdomain_roster(&mut self, ui: &mut egui::Ui, materials: &[Material]) {
         let assignments = self.editor.document.model.draft.face_assignments.clone();
-        if self.face_selection >= assignments.len() {
-            self.face_selection = 0;
+        if self.region_panel.face >= assignments.len() {
+            self.region_panel.face = 0;
         }
         for (index, assignment) in assignments.iter().enumerate() {
-            if self.hide_holes && assignment.region.is_none() {
+            if self.region_panel.hide_holes && assignment.region.is_none() {
                 continue;
             }
             ui.horizontal(|ui| {
@@ -179,11 +179,11 @@ impl Playground {
                 );
                 let (selected, name) = match assignment.region {
                     Some(region) => (
-                        !self.hole_selected && self.region_selection == region,
+                        !self.region_panel.hole_selected && self.region_panel.selected == region,
                         self.region_name(region),
                     ),
                     None => (
-                        self.hole_selected && self.face_selection == index,
+                        self.region_panel.hole_selected && self.region_panel.face == index,
                         "Hole".to_owned(),
                     ),
                 };
@@ -249,9 +249,9 @@ impl Playground {
             .document
             .model
             .draft
-            .region(self.region_selection)
+            .region(self.region_panel.selected)
             .copied()
-            .filter(|_| !self.hole_selected)
+            .filter(|_| !self.region_panel.hole_selected)
         {
             ui.separator();
             self.region_name_field(ui, region.id);
@@ -610,6 +610,7 @@ impl Playground {
                 preset_values(ui, &mut material, matched.as_ref(), None, &sources);
             }
             let strength = self
+                .energy
                 .nonlinear_strength
                 .iter()
                 .find(|strength| strength.material == material.id)
@@ -1024,23 +1025,25 @@ impl Playground {
             .cloned()
             .unwrap_or_default();
         let focused = ui.memory(|memory| memory.has_focus(id));
-        if !focused || !matches!(&self.region_name_edit, Some((edited, _)) if *edited == region) {
-            self.region_name_edit = Some((region, stored.clone()));
-            self.region_name_typed = false;
+        if !focused
+            || !matches!(&self.region_panel.name_edit, Some((edited, _)) if *edited == region)
+        {
+            self.region_panel.name_edit = Some((region, stored.clone()));
+            self.region_panel.name_typed = false;
         }
         let hint = default_region_name(region);
-        self.region_name_drawn = Some(region);
+        self.region_panel.name_drawn = Some(region);
         let mut commit = None;
         ui.horizontal(|ui| {
             ui.label("Name");
-            if let Some((_, name)) = self.region_name_edit.as_mut() {
+            if let Some((_, name)) = self.region_panel.name_edit.as_mut() {
                 let response = ui.add(
                     egui::TextEdit::singleline(name)
                         .id(id)
                         .hint_text(hint)
                         .char_limit(REGION_NAME_LIMIT),
                 );
-                self.region_name_typed |= response.changed();
+                self.region_panel.name_typed |= response.changed();
                 if response.lost_focus() && name.trim() != stored {
                     commit = Some(name.clone());
                 }
@@ -1059,12 +1062,13 @@ impl Playground {
     /// rather than the region it was typed for (`commit_typed_names`).
     pub(super) fn commit_typed_region_name(&mut self, showing: Option<RegionId>) {
         let Some((typed_for, name)) = self
-            .region_name_edit
+            .region_panel
+            .name_edit
             .take_if(|(typed_for, _)| Some(*typed_for) != showing)
         else {
             return;
         };
-        if !std::mem::take(&mut self.region_name_typed) {
+        if !std::mem::take(&mut self.region_panel.name_typed) {
             return;
         }
         let stored = self
@@ -1509,22 +1513,22 @@ mod tests {
             "no hole, no checkbox: {shown:?}"
         );
 
-        state.hide_holes = true;
+        state.region_panel.hide_holes = true;
         let shown = labels(&roster_pass(&mut state, &context, vec![]));
         assert!(!shown.iter().any(|label| label == "Hole"), "{shown:?}");
         assert!(shown.iter().any(|label| label == "Subdomains (2)"));
-        state.hide_holes = false;
+        state.region_panel.hide_holes = false;
 
         state.select_face(hole);
-        assert!(state.hole_selected);
+        assert!(state.region_panel.hole_selected);
         let shown = labels(&roster_pass(&mut state, &context, vec![]));
         assert!(
             !shown.iter().any(|label| label == "Name"),
             "a hole has no detail"
         );
         state.select_face(region);
-        assert!(!state.hole_selected);
-        assert_eq!(state.region_selection, GUIDE_REGION);
+        assert!(!state.region_panel.hole_selected);
+        assert_eq!(state.region_panel.selected, GUIDE_REGION);
 
         // A name typed in the field and let go of is one edit.
         let widgets = roster_pass(&mut state, &context, vec![]);
@@ -2424,7 +2428,7 @@ mod tests {
         state.editor.set_region_material(region, added).unwrap();
         state.material_session.selection = DEFAULT_MATERIAL;
         state.select_region(region);
-        assert_eq!(state.region_selection, region);
+        assert_eq!(state.region_panel.selected, region);
         assert_eq!(state.material_session.selection, added);
 
         // An unapplied edit on the open material holds it.
@@ -2706,7 +2710,7 @@ mod tests {
         let label = state.region_name(second);
         let other = widgets.iter().find(|widget| widget.label == label).unwrap();
         frame(&mut state, click(other));
-        assert_eq!(state.region_selection, second);
+        assert_eq!(state.region_panel.selected, second);
         assert_eq!(
             state.editor.document.model.region_names.get(&first),
             Some(&"Typed".to_owned())

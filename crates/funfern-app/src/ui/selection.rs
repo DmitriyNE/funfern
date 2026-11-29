@@ -35,7 +35,8 @@ impl Playground {
         selected: &BTreeSet<TopologySpanTarget>,
         spans: &BTreeSet<CurveSpanId>,
     ) -> Option<Point2> {
-        self.gizmo_pivot
+        self.tools
+            .gizmo_pivot
             .as_ref()
             .filter(|(selection, _)| selection == selected)
             .map(|(_, point)| *point)
@@ -108,19 +109,6 @@ impl Playground {
             }
         }
     }
-    /// Whether what is placed or dragged now lands on the grid: the Snap
-    /// setting, inverted while Shift is held.
-    pub(super) fn snapping(&self, shift: bool) -> bool {
-        self.snap_to_grid != shift
-    }
-    /// The Snap setting, shown in View and in the Draw palette.
-    pub(super) fn snap_checkbox(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.snap_to_grid, "Snap to grid")
-            .on_hover_text(
-                "Place and drag on the grid, rotate in 15° steps and scale in tenths, as \
-             holding Shift does. Shift inverts it.",
-            );
-    }
     pub(super) fn snap_point(point: Point2, step: f64) -> Point2 {
         Point2::new(
             (point.x / step).round() * step,
@@ -171,14 +159,14 @@ impl Playground {
         let sampled = self.camera.sampled.as_ref()?;
         let transform = self.camera.transform(r);
         let handles = self.editor.document.presentation.handles;
-        let span_radius = self.hit_tolerance(9.0) as f64;
+        let span_radius = self.tools.hit_tolerance(9.0) as f64;
         if let Some(selected) = self.selection.spans().filter(|spans| !spans.is_empty()) {
             let direct = handles
                 .then(|| {
                     sampled.hit_test(
                         transform,
                         screen,
-                        self.hit_tolerance(DIRECT_HANDLE_RADIUS) as f64,
+                        self.tools.hit_tolerance(DIRECT_HANDLE_RADIUS) as f64,
                         -1.0,
                     )
                 })
@@ -196,7 +184,7 @@ impl Playground {
             sampled.hit_test(
                 transform,
                 screen,
-                self.hit_tolerance(13.0) as f64,
+                self.tools.hit_tolerance(13.0) as f64,
                 span_radius,
             )
         } else {
@@ -216,6 +204,7 @@ impl Playground {
             })
             .collect::<BTreeSet<_>>();
         let custom_pivot = self
+            .tools
             .gizmo_pivot
             .as_ref()
             .is_some_and(|(selection, _)| selection == &selected);
@@ -225,7 +214,7 @@ impl Playground {
                 .gizmo_pivot_for(&selected, &curve_spans)
                 .unwrap_or_default(),
             custom_pivot,
-            gizmo_before: self.gizmo_pivot.clone(),
+            gizmo_before: self.tools.gizmo_pivot.clone(),
             geometry: self.editor.document.model.draft.geometry.clone(),
         }
     }
@@ -327,7 +316,7 @@ mod tests {
         let steps = (held / 0.1).round() as usize;
         for step in 1..=steps {
             viewport_frame(state, context, time + 0.1 * step as f64, none, vec![]);
-            assert!(state.drag.is_none(), "a held finger started a drag");
+            assert!(state.tools.drag.is_none(), "a held finger started a drag");
             assert!(!state.editor.editing(), "a held finger started an edit");
         }
         let end = at + slide;

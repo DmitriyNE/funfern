@@ -24,7 +24,7 @@ impl Playground {
         pointer: ScreenPoint,
         r: Rect,
     ) -> Option<AttachmentHit> {
-        let draw = self.draw.as_ref()?;
+        let draw = self.tools.draw.as_ref()?;
         if !matches!(draw.tool, DrawTool::Polyline | DrawTool::OpenSpline) {
             return None;
         }
@@ -37,7 +37,7 @@ impl Playground {
             &self.editor.document.model.draft.geometry,
             self.camera.transform(r),
             pointer,
-            self.hit_tolerance(14.0) as f64,
+            self.tools.hit_tolerance(14.0) as f64,
             None,
             None,
         )?;
@@ -141,7 +141,7 @@ impl Playground {
         if self.capture.capturing() {
             return;
         }
-        let Some(DragGesture::Endpoint { curve, node, snap }) = &self.drag else {
+        let Some(DragGesture::Endpoint { curve, node, snap }) = &self.tools.drag else {
             return;
         };
         self.draw_vertexless_nodes(painter, r, Some((*curve, *node)));
@@ -194,7 +194,7 @@ impl Playground {
             &self.editor.document.model.draft.geometry,
             self.camera.transform(r),
             ScreenPoint::new(pos.x as f64, pos.y as f64),
-            self.hit_tolerance(14.0) as f64,
+            self.tools.hit_tolerance(14.0) as f64,
             exclude,
             None,
         )
@@ -237,7 +237,7 @@ impl Playground {
         {
             Ok(TopologyWeldOutcome::Welded(weld)) => weld,
             Ok(TopologyWeldOutcome::NeedsSurvivor(choices)) => {
-                self.pending_merge = Some(PendingMerge {
+                self.tools.pending_merge = Some(PendingMerge {
                     action: MergeAction::Weld {
                         curve,
                         node,
@@ -322,7 +322,7 @@ impl Playground {
         let detached = match self.editor.detach_endpoint(curve, endpoint, keep_region) {
             Ok(TopologyDetachOutcome::Detached(detached)) => detached,
             Ok(TopologyDetachOutcome::NeedsSurvivor(choices)) => {
-                self.pending_merge = Some(PendingMerge {
+                self.tools.pending_merge = Some(PendingMerge {
                     action: MergeAction::Detach { curve, endpoint },
                     choices,
                 });
@@ -492,14 +492,18 @@ mod tests {
             - 1;
 
         state.weld(divider, node, 1, onto, None);
-        let pending = state.pending_merge.clone().expect("a survivor question");
+        let pending = state
+            .tools
+            .pending_merge
+            .clone()
+            .expect("a survivor question");
         assert!(matches!(pending.action, MergeAction::Weld { .. }));
         assert_eq!(pending.choices.len(), 2);
         assert_eq!(state.editor.document.model.draft.regions.len(), 2);
 
         state.pick_merge_survivor(Point2::new(-0.5, 0.0));
         settle(&mut state.editor);
-        assert!(state.pending_merge.is_none(), "{}", state.message);
+        assert!(state.tools.pending_merge.is_none(), "{}", state.message);
         assert_eq!(state.editor.document.model.draft.regions.len(), 1);
         assert_eq!(state.editor.acceptance, TopologyAcceptance::Valid);
     }

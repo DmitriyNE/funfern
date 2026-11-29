@@ -226,10 +226,10 @@ impl Playground {
         // cover half the scene, a drawing has the palette to itself: its kind
         // of curve with what that kind takes, and the controls. The tools
         // come back when it ends.
-        if self.draw_open && !self.capture.capturing() {
+        if self.tools.draw_open && !self.capture.capturing() {
             let ctx = root.ctx().clone();
             let mut open = true;
-            let active = self.draw.as_ref().map(|draw| draw.tool);
+            let active = self.tools.draw.as_ref().map(|draw| draw.tool);
             let small = small_screen(&ctx);
             let drawing = active.filter(|_| small);
             let closed_tools = drawing.is_none_or(|tool| !tool.draws_open());
@@ -250,7 +250,7 @@ impl Playground {
                     if open_tools {
                         self.open_curve_tools(ui, active, drawing.is_none());
                     }
-                    if let Some(draw) = &self.draw {
+                    if let Some(draw) = &self.tools.draw {
                         let (tool, points) = (draw.tool, draw.points.len());
                         ui.separator();
                         ui.label(egui::RichText::new(tool.prompt()).strong());
@@ -267,18 +267,18 @@ impl Playground {
                             let undo = egui::Button::new("Undo point").shortcut_text("Backspace");
                             let undo = ui.add_enabled(points > 0, undo);
                             if undo.clicked() {
-                                self.undo_draw_point();
+                                self.tools.undo_draw_point();
                             }
                             let cancel = ui.add(egui::Button::new("Cancel").shortcut_text("Esc"));
                             if cancel.clicked() {
-                                self.draw = None;
+                                self.tools.draw = None;
                             }
                             self.spotlights
                                 .record(Spotlight::DrawBack, undo.rect.union(cancel.rect));
                         });
                     }
                     ui.separator();
-                    self.snap_checkbox(ui);
+                    self.tools.snap_checkbox(ui);
                     // A small screen's palette offers the selection's Delete
                     // as well: a keyboard has it in its key, and a touchscreen
                     // otherwise only in the Edit panel, over the scene.
@@ -294,7 +294,7 @@ impl Playground {
                     }
                 });
             if !open {
-                self.set_draw_open(false);
+                self.tools.set_draw_open(false);
             }
         }
         fit
@@ -307,13 +307,13 @@ impl Playground {
         ui.label("Closed curve");
         ui.horizontal(|ui| {
             ui.radio_value(
-                &mut self.closed_purpose,
+                &mut self.tools.closed_purpose,
                 ClosedPurpose::Subdomain,
                 "Subdomain",
             );
-            ui.radio_value(&mut self.closed_purpose, ClosedPurpose::Hole, "Hole");
+            ui.radio_value(&mut self.tools.closed_purpose, ClosedPurpose::Hole, "Hole");
         });
-        if self.closed_purpose == ClosedPurpose::Subdomain {
+        if self.tools.closed_purpose == ClosedPurpose::Subdomain {
             let selected = self.resolved_material_selection();
             let materials = self
                 .editor
@@ -358,11 +358,15 @@ impl Playground {
         ui.label("Open curve");
         ui.horizontal(|ui| {
             ui.radio_value(
-                &mut self.open_purpose,
+                &mut self.tools.open_purpose,
                 OpenPurpose::Separator,
                 "Subdomain separator",
             );
-            ui.radio_value(&mut self.open_purpose, OpenPurpose::Baffle, "BC baffle");
+            ui.radio_value(
+                &mut self.tools.open_purpose,
+                OpenPurpose::Baffle,
+                "BC baffle",
+            );
         });
         if tools {
             self.tool_buttons(
@@ -438,7 +442,7 @@ impl Playground {
                 let response = ui.button(label).on_hover_text("Ready-to-run scenes");
                 self.spotlights.record(Spotlight::Examples, response.rect);
                 if response.clicked() {
-                    self.examples_open = !self.examples_open;
+                    self.gallery.open = !self.gallery.open;
                 }
             }
             ToolbarItem::FitView => {
@@ -478,7 +482,7 @@ impl Playground {
                     button
                 };
                 if button.clicked() {
-                    self.set_draw_open(!self.draw_open);
+                    self.tools.set_draw_open(!self.tools.draw_open);
                 }
             }
             ToolbarItem::RunPause => {
@@ -530,7 +534,7 @@ impl Playground {
             ui.close();
         }
         if ui.button("Examples…").clicked() {
-            self.examples_open = true;
+            self.gallery.open = true;
             ui.close();
         }
         ui.separator();
@@ -807,7 +811,10 @@ mod tests {
             let small = width < FLOATING_INSPECTOR_BELOW || height < SHORT_SCREEN_BELOW;
             for tool in [DrawTool::Circle, DrawTool::Polyline] {
                 let mut state = Playground {
-                    draw_open: true,
+                    tools: EditTools {
+                        draw_open: true,
+                        ..EditTools::default()
+                    },
                     ..Playground::default()
                 };
                 let context = palette_context();
@@ -859,7 +866,7 @@ mod tests {
                     );
                 }
 
-                state.draw = None;
+                state.tools.draw = None;
                 let (_, after) = settled_palette(&mut state, &context, size);
                 assert_eq!(
                     labels(&after),
@@ -880,7 +887,7 @@ mod tests {
             let size = egui::vec2(width, height);
             let small = width < FLOATING_INSPECTOR_BELOW || height < SHORT_SCREEN_BELOW;
             let mut state = with_baffles(&[]);
-            state.draw_open = true;
+            state.tools.draw_open = true;
             let context = palette_context();
             let delete = |state: &mut Playground| {
                 let (_, widgets) = settled_palette(state, &context, size);
@@ -891,7 +898,7 @@ mod tests {
             // A probe, in a scene of its own: adding one leaves the draft to
             // be compiled again before a curve can be deleted.
             let mut probed = with_baffles(&[]);
-            probed.draw_open = true;
+            probed.tools.draw_open = true;
             let probe = probed
                 .editor
                 .create_probe(
@@ -931,7 +938,7 @@ mod tests {
             state.begin_draw(DrawTool::Polyline);
             state.selection = TopologySelection::Spans(every_span(&state));
             assert!(delete(&mut state).is_none(), "offered while drawing");
-            state.draw = None;
+            state.tools.draw = None;
 
             // Laid out again with nothing drawing, which the tap lands on.
             let button = delete(&mut state).expect("offered again");

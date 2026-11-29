@@ -1509,8 +1509,8 @@ fn sent(
         What::Pulse {
             position,
             region,
-            amplitude: f64::from(state.pulse_amplitude),
-            width: f64::from(state.pulse_width),
+            amplitude: f64::from(state.pulse.amplitude),
+            width: f64::from(state.pulse.width),
         }
     } else {
         return Err(format!(

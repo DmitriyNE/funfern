@@ -1656,10 +1656,18 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   aside; the per-frame ones touch 5 to 15 groups and stay on `Playground`. So
   the fields go into groups, each with its own `Default` and its own resets, in
   six commits, and only a method that touches its group alone moves onto it.
-  Under way: the view (`ViewCamera`, `VectorOverlayView`, `FieldDisplay`),
-  the probes (`ProbeRecorders`, `ProbePanel`), adaptation (`Adaptation`),
-  capture and files (`Capture`, `Files`), pacing and diagnostics (`Pacing`,
-  `EventLog`, `DeviceStatus`, `HandoffTimeline`), 2026-11-29. Two smaller follow-ups belong with it:
+  Done on 2026-11-29 and 30 (`docs/engineering-log.md`): 46 fields, 19 of
+  them groups, each in its own module or beside its functions: the view
+  (`ViewCamera`, `VectorOverlayView`, `FieldDisplay`), the probes
+  (`ProbeRecorders`, `ProbePanel`), `Adaptation`, `Capture`, `Files`,
+  `Pacing`, `EventLog`, `DeviceStatus`, `HandoffTimeline`, `EditTools`,
+  `RegionPanel`, `Gallery`, `PulseTool`, `MaterialOverlayView`,
+  `EnergyReadout` and the tests' `TestHooks`. 34 of `Playground`'s methods
+  moved onto them, and 9 more were carved out of its resets, the handoff's
+  record and the frame systems. What is left on `Playground` is the editor,
+  runtime, coordinator and workers, the selection and the inspector, the
+  run's clock and controls, and the status line. Two smaller follow-ups
+  belong with it:
   `crates/funfern-app/src/topology_editor.rs` is 12,365 lines, 5,700 of them
   code, most in one 3,000-line `impl` over 16 fields, so its treatment is a
   split by operation rather than by field; and the carving pass marked every

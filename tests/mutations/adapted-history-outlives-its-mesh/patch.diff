@@ -9,5 +9,5 @@ diff --git a/crates/funfern-app/src/ui/amr.rs b/crates/funfern-app/src/ui/amr.rs
 -            self.adaptation.controller.pending = None;
 -        }
          #[cfg(test)]
-         let grant = self.amr_grant;
+         let grant = self.test_hooks.amr_grant;
          #[cfg(not(test))]

@@ -171,7 +171,7 @@ impl Playground {
             self.adaptation.controller.pending = None;
         }
         #[cfg(test)]
-        let grant = self.amr_grant;
+        let grant = self.test_hooks.amr_grant;
         #[cfg(not(test))]
         let grant = None;
         if !self.editor.document.presentation.adaptation.enabled {

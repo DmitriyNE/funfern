@@ -35206,3 +35206,44 @@ the device.
 - **Docs.** plan.md (the item's progress); architecture.md and a comment in
   `lib.rs` name `Pacing::frame_lends`.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-11-30 — The rest of Playground's state in seven groups, and the split done
+
+- **Why.** The last of the six commits splitting `Playground`'s state.
+- **Change.** 44 fields leave `Playground`, with no change in behaviour:
+  - `EditTools` (`ui/edit_tools.rs`): the Draw palette, its purposes and
+    snap, the separator's material, a drawing and a drag under way, the
+    gizmo's pivot, a merge waiting, the inspector's transform fields and
+    trace side, and the touch and keyboard flags. `undo_draw_point`,
+    `set_draw_open`, `snapping`, `snap_checkbox` and `hit_tolerance` move
+    onto it; `drag_cursor` calls `Playground`'s cursor helpers and stays.
+  - `RegionPanel` (`ui/region_panel.rs`): the selected region or hole, the
+    roster's filter, and the region name being typed.
+  - `Gallery` (`ui/gallery.rs`): whether it shows, its thumbnails, the
+    example opened and the scene card; `scene_card_example` moves onto it
+    as `card_example`. The formula reference's window is not the
+    gallery's and stays.
+  - `PulseTool` (`ui/pulse_tool.rs`): armed, amplitude and width. The
+    signal editor's shape window stays.
+  - `MaterialOverlayView` (`ui/material_overlay_view.rs`) and
+    `EnergyReadout` (`ui/energy.rs`).
+  - `TestHooks` (`ui/test_support.rs`, built for tests alone): the five
+    hooks host tests set, one field behind one `#[cfg(test)]` where five
+    were.
+- **The split, done.** `Playground` has 46 fields, 19 of them groups, from
+  201 before 2026-11-29, and `ui/state.rs` 175 lines from 642. 34 methods
+  moved onto the groups and 9 were carved out of `Playground`'s resets,
+  the handoff's record and the frame systems; what touches several groups
+  stays where it was, as the count before the first commit said it must.
+  The fields were not put in a new order: a struct drops its fields in
+  the order they are declared, and the workers stay first.
+- **How.** As before; ten test literals set the moved fields through their
+  groups, rewritten by a script from the compiler's reports.
+  `adapted-history-outlives-its-mesh` names the tests' adaptation grant in
+  a context line and follows it. Every mutation patch applies, and no
+  patch's added lines name anything the six commits moved.
+- **Next.** One manual nightly over the series and a native smoke run of a
+  couple of fixtures; then the visibility pass, and `topology_editor.rs`'s
+  split planned on its own.
+- **Docs.** plan.md (the item, done but for its two follow-ups).
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

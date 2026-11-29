@@ -15,7 +15,7 @@ impl Playground {
             self.editor.document.presentation.material_overlay,
             MaterialOverlay::Property(_)
         ) {
-            self.material_overlay_job = None;
+            self.material_overlay.job = None;
             return;
         }
         let Some(active) = self.runtime.active() else {
@@ -26,15 +26,17 @@ impl Playground {
             scene: active.bundle.authored.as_ref().clone(),
         };
         if self
-            .material_overlay_snapshot
+            .material_overlay
+            .snapshot
             .as_ref()
             .is_some_and(|snapshot| snapshot.key == key)
         {
-            self.material_overlay_job = None;
+            self.material_overlay.job = None;
             return;
         }
         if !self
-            .material_overlay_job
+            .material_overlay
+            .job
             .as_ref()
             .is_some_and(|job| job.key() == &key)
         {
@@ -44,26 +46,27 @@ impl Playground {
                 key.scene.clone(),
             ) {
                 Ok(job) => {
-                    self.material_overlay_job = Some(job);
-                    self.material_overlay_error = None;
+                    self.material_overlay.job = Some(job);
+                    self.material_overlay.error = None;
                 }
                 Err(error) => {
-                    self.material_overlay_job = None;
-                    self.material_overlay_error = Some(error);
+                    self.material_overlay.job = None;
+                    self.material_overlay.error = Some(error);
                     return;
                 }
             }
         }
         if let Some(snapshot) = self
-            .material_overlay_job
+            .material_overlay
+            .job
             .as_mut()
             .and_then(|job| job.advance(2_048))
         {
             if snapshot.key == key {
-                self.material_overlay_snapshot = Some(snapshot);
-                self.material_overlay_error = None;
+                self.material_overlay.snapshot = Some(snapshot);
+                self.material_overlay.error = None;
             }
-            self.material_overlay_job = None;
+            self.material_overlay.job = None;
         }
     }
     pub(super) fn material_overlay_range(
@@ -72,7 +75,8 @@ impl Playground {
     ) -> Option<OverlayRange> {
         let presentation = self.editor.document.presentation;
         if presentation.material_overlay_auto_range {
-            self.material_overlay_snapshot
+            self.material_overlay
+                .snapshot
                 .as_ref()?
                 .range(property, presentation.material_overlay_logarithmic)
         } else if presentation.material_overlay_manual_min.is_finite()
@@ -94,7 +98,7 @@ impl Playground {
             return None;
         }
         let scene = &self.editor.document.model.draft;
-        let region = scene.region(self.region_selection)?;
+        let region = scene.region(self.region_panel.selected)?;
         let material_uses = scene
             .material(region.material)
             .is_some_and(Material::uses_frame);
@@ -111,9 +115,9 @@ impl Playground {
     ) -> Option<MaterialFrameGizmoHit> {
         let (_, frame) = self.selected_material_frame()?;
         let distance = self.camera.screen(frame.origin, r).distance(point);
-        if distance <= self.hit_tolerance(11.0) {
+        if distance <= self.tools.hit_tolerance(11.0) {
             Some(MaterialFrameGizmoHit::Origin)
-        } else if (distance - MATERIAL_FRAME_RADIUS).abs() <= self.hit_tolerance(9.0) {
+        } else if (distance - MATERIAL_FRAME_RADIUS).abs() <= self.tools.hit_tolerance(9.0) {
             Some(MaterialFrameGizmoHit::Rotate)
         } else {
             None
@@ -161,10 +165,10 @@ impl Playground {
     /// that has nothing to do with the domain is running.
     pub(super) fn draw_domain_handles(&self, painter: &egui::Painter, r: Rect) {
         if self.capture.capturing()
-            || self.draw.is_some()
-            || self.pending_merge.is_some()
+            || self.tools.draw.is_some()
+            || self.tools.pending_merge.is_some()
             || matches!(
-                self.drag,
+                self.tools.drag,
                 Some(
                     DragGesture::Marquee { .. }
                         | DragGesture::Spans { .. }
@@ -175,7 +179,7 @@ impl Playground {
         {
             return;
         }
-        let dragging = matches!(self.drag, Some(DragGesture::Domain { .. }));
+        let dragging = matches!(self.tools.drag, Some(DragGesture::Domain { .. }));
         for (index, corner) in self
             .editor
             .document
@@ -193,7 +197,7 @@ impl Playground {
             }
             let held = dragging
                 && matches!(
-                    self.drag,
+                    self.tools.drag,
                     Some(DragGesture::Domain {
                         drag: DomainDrag::Corner { index: held, .. },
                     }) if held == index
@@ -223,7 +227,7 @@ impl Playground {
             .into_iter()
             .enumerate()
             .map(|(index, corner)| (index, self.camera.screen(corner, viewport).distance(point)))
-            .filter(|(_, distance)| *distance <= self.hit_tolerance(10.0))
+            .filter(|(_, distance)| *distance <= self.tools.hit_tolerance(10.0))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(index, _)| index)
     }
@@ -369,7 +373,7 @@ mod tests {
         // The drawn marker reaches 9 px with its selected ring.
         let visual = 9.0;
         assert!(
-            state.hit_tolerance(13.0) >= visual + threshold * 0.5,
+            state.tools.hit_tolerance(13.0) >= visual + threshold * 0.5,
             "grab radius must exceed the drawn control plus half the drag threshold"
         );
         for offset in [0.0, 6.0, 12.0] {
@@ -496,7 +500,7 @@ mod tests {
             "the gizmo belongs to the Materials panel"
         );
         state.inspector = Some(InspectorPanel::Materials);
-        state.region_selection = BACKGROUND_REGION;
+        state.region_panel.selected = BACKGROUND_REGION;
         let (region, frame) = state
             .selected_material_frame()
             .expect("a frame-using material must expose its gizmo");

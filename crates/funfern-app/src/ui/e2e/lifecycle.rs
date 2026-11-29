@@ -567,7 +567,7 @@ fn main_counts(
     generations: Generations,
 ) -> MainCounts {
     let jobs = [
-        ("a material overlay", state.material_overlay_job.is_some()),
+        ("a material overlay", state.material_overlay.job.is_some()),
         (
             "a handoff's flux solve",
             state.adaptation.cleanup_job.is_some(),
@@ -764,7 +764,7 @@ fn advance(
                 .position(|example| example.name == driver.scene())
                 .ok_or_else(|| format!("no gallery scene named {:?}", driver.scene()))?;
             state.open_example(index);
-            if state.example_opened != Some(index) {
+            if state.gallery.opened != Some(index) {
                 return Err(format!("{} did not open", driver.scene()));
             }
             // Adaptation refines to half the scene's own edge at most: its
