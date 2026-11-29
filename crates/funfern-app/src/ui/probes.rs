@@ -7,8 +7,8 @@ use crate::topology_editor::{TopologyBoundaryProbeTarget, TopologyProbeTarget, s
 use crate::topology_runtime::{PreparedTopology, TopologyProbeCompilation, TopologyProbeStencil};
 use crate::topology_viewport::{TopologySelection, TopologySpanTarget};
 use crate::wave_gpu::{
-    AreaProbeDisplay, AreaProbeInput, CurveProbeDisplay, CurveProbeInput, FarFieldDisplay,
-    FarFieldHandoff, FarFieldInput, ProbeDisplay, RecorderContext, RecorderHistory, WaveGpuRequest,
+    AreaProbeInput, CurveProbeInput, FarFieldHandoff, FarFieldInput, RecorderContext,
+    RecorderHistory, WaveGpuRequest,
 };
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
@@ -82,7 +82,7 @@ impl Playground {
                     "Click a subdomain to probe the whole of it",
                 ),
             ] {
-                let selected = self.probe_mode.is_some_and(|active| {
+                let selected = self.probe_panel.placement.is_some_and(|active| {
                     std::mem::discriminant(&active) == std::mem::discriminant(&mode)
                 });
                 let response = ui
@@ -112,15 +112,15 @@ impl Playground {
                 TopologyProbeTarget::Boundary(target),
             ) {
                 Ok(id) => {
-                    self.selected_probe = Some(id);
-                    self.probe_windows.insert(id);
+                    self.probe_panel.selected = Some(id);
+                    self.probe_panel.windows.insert(id);
                     self.notify("Boundary probe added");
                 }
                 Err(error) => self.notify(error),
             }
         }
         ui.add(
-            egui::Slider::new(&mut self.probe_history_seconds, 2.0..=60.0)
+            egui::Slider::new(&mut self.probe_panel.history_seconds, 2.0..=60.0)
                 .logarithmic(true)
                 .text("History (sim s)"),
         )
@@ -129,12 +129,12 @@ impl Playground {
         let probes = self.editor.document.model.probes.clone();
         for mut probe in probes {
             ui.horizontal(|ui| {
-                let open = self.probe_windows.contains(&probe.id);
+                let open = self.probe_panel.windows.contains(&probe.id);
                 if ui
-                    .selectable_label(self.selected_probe == Some(probe.id), &probe.name)
+                    .selectable_label(self.probe_panel.selected == Some(probe.id), &probe.name)
                     .clicked()
                 {
-                    self.selected_probe = Some(probe.id);
+                    self.probe_panel.selected = Some(probe.id);
                     self.selection = TopologySelection::None;
                 }
                 if ui
@@ -143,9 +143,9 @@ impl Playground {
                     .clicked()
                 {
                     if open {
-                        self.probe_windows.remove(&probe.id);
+                        self.probe_panel.windows.remove(&probe.id);
                     } else {
-                        self.probe_windows.insert(probe.id);
+                        self.probe_panel.windows.insert(probe.id);
                     }
                 }
                 if ui
@@ -160,18 +160,18 @@ impl Playground {
                     if let Err(error) = self.editor.delete_probe(probe.id) {
                         self.notify(error)
                     } else {
-                        self.probe_windows.remove(&probe.id);
-                        if self.selected_probe == Some(probe.id) {
-                            self.selected_probe = None;
+                        self.probe_panel.windows.remove(&probe.id);
+                        if self.probe_panel.selected == Some(probe.id) {
+                            self.probe_panel.selected = None;
                         }
                     }
                 }
             });
-            if let Some(status) = self.probe_status.get(&probe.id) {
+            if let Some(status) = self.probe_panel.status.get(&probe.id) {
                 ui.small(egui::RichText::new(status).color(GOLD));
             }
         }
-        if let Some(id) = self.selected_probe {
+        if let Some(id) = self.probe_panel.selected {
             self.selected_probe_editor(ui, id);
         }
         ui.separator();
@@ -185,7 +185,7 @@ impl Playground {
             .add_enabled(far.enabled, egui::Button::new("Open far-field readout"))
             .clicked()
         {
-            self.far_field_window = true;
+            self.probe_panel.far_field_window = true;
         }
         if ui
             .add(
@@ -230,7 +230,7 @@ impl Playground {
         // the selection unchanged - the inspector's tab switched or closed -
         // never let go, and its typing was lost (UI-27 of the 2026-10-20
         // review).
-        let probe = self.probe_name_drawn.take();
+        let probe = self.probe_panel.name_drawn.take();
         self.commit_typed_probe_name(probe);
         let region = self.region_name_drawn.take();
         self.commit_typed_region_name(region);
@@ -240,12 +240,13 @@ impl Playground {
     /// rather than the probe it was typed for.
     fn commit_typed_probe_name(&mut self, showing: Option<ProbeId>) {
         let Some((typed_for, name)) = self
-            .probe_name_edit
+            .probe_panel
+            .name_edit
             .take_if(|(typed_for, _)| Some(*typed_for) != showing)
         else {
             return;
         };
-        if !std::mem::take(&mut self.probe_name_typed) {
+        if !std::mem::take(&mut self.probe_panel.name_typed) {
             return;
         }
         let name = name.trim();
@@ -284,8 +285,8 @@ impl Playground {
             .find(|probe| probe.id == id)
             .cloned()
         else {
-            self.selected_probe = None;
-            self.probe_name_edit = None;
+            self.probe_panel.selected = None;
+            self.probe_panel.name_edit = None;
             return;
         };
         ui.separator();
@@ -304,21 +305,21 @@ impl Playground {
         let field = egui::Id::new(("probe-name", id.0));
         let focused = ui.memory(|memory| memory.has_focus(field));
         if !focused
-            || !matches!(self.probe_name_edit.as_ref(), Some((candidate, _)) if *candidate == id)
+            || !matches!(self.probe_panel.name_edit.as_ref(), Some((candidate, _)) if *candidate == id)
         {
-            self.probe_name_edit = Some((id, probe.name.clone()));
-            self.probe_name_typed = false;
+            self.probe_panel.name_edit = Some((id, probe.name.clone()));
+            self.probe_panel.name_typed = false;
         }
-        self.probe_name_drawn = Some(id);
+        self.probe_panel.name_drawn = Some(id);
         let mut commit_name = None;
-        if let Some((_, name)) = self.probe_name_edit.as_mut() {
+        if let Some((_, name)) = self.probe_panel.name_edit.as_mut() {
             let response = ui.add(
                 egui::TextEdit::singleline(name)
                     .id(field)
                     .hint_text("Probe name")
                     .char_limit(PROBE_NAME_LIMIT),
             );
-            self.probe_name_typed |= response.changed();
+            self.probe_panel.name_typed |= response.changed();
             if response.lost_focus() && !name.trim().is_empty() {
                 commit_name = Some(name.trim().to_owned());
             }
@@ -410,7 +411,7 @@ impl Playground {
         if changed && let Err(error) = self.editor.update_probe(probe) {
             self.notify(error);
         }
-        if let Some((length, closed)) = self.probe_metrics.get(&id).copied()
+        if let Some((length, closed)) = self.probe_panel.metrics.get(&id).copied()
             && length > 0.0
         {
             ui.small(format!(
@@ -481,19 +482,20 @@ impl Playground {
         let dt = self.solver_time_step();
         let physics = active.bundle.authored.physics;
         if self
-            .probe_history_physics
+            .probe_recorders
+            .history_physics
             .is_some_and(|previous| previous != physics)
         {
             self.restart_probe_traces();
         }
-        self.probe_history_physics = Some(physics);
+        self.probe_recorders.history_physics = Some(physics);
         // Every recorder writes a time series on the solver's own clock, and a
         // transfer carries that clock across. So a new mesh over the same
         // recorders takes over the rings they were filling, and only a clock
         // that restarted starts them again. Without that the samples the GPU
         // wrote since the last readback went with the buffers - two to four of
         // them at 120 Hz, on every adaptation.
-        let restarted = std::mem::take(&mut self.probe_clock_restarted);
+        let restarted = std::mem::take(&mut self.probe_recorders.clock_restarted);
         let history = if restarted {
             RecorderHistory::Restart
         } else {
@@ -539,28 +541,28 @@ impl Playground {
         // clock did not.
         let handoff =
             request.update_canonical_far_field(assets, commands, far.as_ref(), dt, history);
-        self.far_field_refused = handoff.as_ref().err().cloned();
+        self.probe_recorders.far_field_refused = handoff.as_ref().err().cloned();
         match handoff {
             Ok(FarFieldHandoff::Restarted) => {
-                self.far_field_trace = FarFieldTrace::default();
+                self.probe_recorders.far_field = FarFieldTrace::default();
                 // A restarted clock starts where the installed one does: the
                 // frame reads the new run's steps after this, and the old
                 // run's put the start some 60 s ahead after a 60 s run
                 // (PR-15 of the 2026-10-20 review).
-                self.far_field_recording_from = Some(if restarted {
+                self.probe_recorders.far_field_from = Some(if restarted {
                     self.sim_time_offset
                 } else {
                     self.simulated_time()
                 });
             }
-            Ok(FarFieldHandoff::Off) => self.far_field_recording_from = None,
+            Ok(FarFieldHandoff::Off) => self.probe_recorders.far_field_from = None,
             Ok(FarFieldHandoff::Kept) => {}
             // A refusal records nothing: the window says why in red, and the
             // pattern of the contour before it goes rather than standing
             // frozen at its last time (PR-6 of the 2026-10-20 review).
             Err(error) => {
-                self.far_field_trace = FarFieldTrace::default();
-                self.far_field_recording_from = None;
+                self.probe_recorders.far_field = FarFieldTrace::default();
+                self.probe_recorders.far_field_from = None;
                 self.message = error;
             }
         }
@@ -569,16 +571,21 @@ impl Playground {
         // revisions, so what the GPU actually holds is what is written down.
         // A restarted clock disowns the run before it; anything else leaves the
         // last upload addressable, for the readback still on its way here.
-        self.probe_upload_previous = (!restarted).then_some(self.probe_upload).flatten();
+        self.probe_recorders.previous_upload = (!restarted)
+            .then_some(self.probe_recorders.upload)
+            .flatten();
         let previous = self
-            .probe_upload_previous
+            .probe_recorders
+            .previous_upload
             .map(|upload| upload.curve_revision);
         let revision = request.curve_probe_revision();
-        self.curve_probe_lengths
+        self.probe_recorders
+            .curve_lengths
             .retain(|(kept, _)| Some(*kept) == previous && *kept != revision);
-        self.curve_probe_lengths
+        self.probe_recorders
+            .curve_lengths
             .push((revision, line_probe_lengths(active)));
-        self.probe_upload = Some(ProbeUpload {
+        self.probe_recorders.upload = Some(ProbeUpload {
             token: active.bundle.token,
             generation: request.generation(),
             revision: request.probe_revision(),
@@ -587,85 +594,32 @@ impl Playground {
             far_field_revision: request.far_field_revision(),
         });
     }
-    /// A handoff from the source generation `source` published, its snapshot
-    /// taken at `time`. The source stepped on while the handoff waited for
-    /// admission, and what its recorders took past the snapshot is of the
-    /// trajectory the target discards: ingested, the target's own samples of
-    /// the same times were refused as not newer, and the traces showed the
-    /// discarded physics and then a jump (PR-5 of the 2026-10-20 review).
-    /// Each trace goes back to the snapshot, and the source's readbacks still
-    /// on their way bring nothing past it; the target restarts there and
-    /// records those times again, its kept rings' frames past the snapshot
-    /// marked unrecorded on the device (`mark_handed_over_ring_frames`).
-    pub(super) fn take_traces_back_to(&mut self, source: u64, time: f64) {
-        let cut = time + HANDOFF_CUT_SLACK;
-        let back = |last_time: &mut f64, newest: Option<f64>| {
-            if *last_time > cut {
-                *last_time = newest.unwrap_or(cut).min(cut);
-            }
-        };
-        for trace in self.probe_traces.values_mut() {
-            trace.samples.retain(|sample| sample.time <= cut);
-            back(
-                &mut trace.last_time,
-                trace.samples.back().map(|sample| sample.time),
-            );
-        }
-        for trace in self.curve_probe_traces.values_mut() {
-            trace.records.retain(|record| record.time <= cut);
-            back(
-                &mut trace.last_time,
-                trace.records.back().map(|record| record.time),
-            );
-        }
-        for trace in self.area_probe_traces.values_mut() {
-            trace.records.retain(|record| record.time <= cut);
-            back(
-                &mut trace.last_time,
-                trace.records.back().map(|record| record.time),
-            );
-        }
-        let far = &mut self.far_field_trace;
-        far.records.retain(|record| record.time <= cut);
-        back(
-            &mut far.last_time,
-            far.records.back().map(|record| record.time),
-        );
-        self.handoff_cut = Some((source, cut));
-    }
-
-    /// The latest time a readback of `generation` may bring, past which its
-    /// records are a handed-over source's discarded trajectory.
-    fn readback_cut(&self, generation: u64) -> f64 {
-        self.handoff_cut
-            .filter(|(source, _)| *source == generation)
-            .map_or(f64::INFINITY, |(_, cut)| cut)
-    }
 
     /// The simulation clock is starting over at zero. Ingestion only takes a
     /// record newer than the trace's last one, so a trace carried across the
     /// restart would refuse the entire new run — which is what made a reset
     /// look like it had frozen the probes until the traces were cleared by hand.
     pub(super) fn restart_probe_traces(&mut self) {
-        self.probe_traces.clear();
-        self.curve_probe_traces.clear();
-        self.area_probe_traces.clear();
-        self.far_field_trace = FarFieldTrace::default();
+        self.probe_recorders.point_traces.clear();
+        self.probe_recorders.curve_traces.clear();
+        self.probe_recorders.area_traces.clear();
+        self.probe_recorders.far_field = FarFieldTrace::default();
         // What the readouts drew from the old run goes with it: a parked view
         // keeps its key across the restart, so its spectra were never redrawn,
         // and its transfer average, which takes no window once it has one,
         // kept the old run's gain.
         for view in self
-            .probe_views
+            .probe_panel
+            .views
             .values_mut()
-            .chain([&mut self.far_field_view])
+            .chain([&mut self.probe_panel.far_field_view])
         {
             view.spectra = Default::default();
             view.transfer = Default::default();
         }
-        self.probe_clock_restarted = true;
-        self.probe_upload_previous = None;
-        self.handoff_cut = None;
+        self.probe_recorders.clock_restarted = true;
+        self.probe_recorders.previous_upload = None;
+        self.probe_recorders.handoff_cut = None;
     }
     /// The step the GPU is actually running at.
     /// Whether the resident grid filter actually runs: asked for, and admitted
@@ -776,140 +730,11 @@ impl Playground {
             .as_ref()
             .ok()?
             .history_seconds();
-        let from = self.far_field_recording_from?;
+        let from = self.probe_recorders.far_field_from?;
         let recorded = (self.simulated_time() - from) / history;
         (history > 0.0 && recorded < 1.0).then(|| recorded.clamp(0.0, 1.0))
     }
-
-    /// A readback carries the generation and the revision it was recorded
-    /// against. Anything else is a ring the app no longer owns — the tail of the
-    /// run before a reset, or of the probe set before an edit — and its times
-    /// belong to a clock the traces have left behind.
-    pub(super) fn readback_is_current(
-        &self,
-        generation: u64,
-        revision: u64,
-        recorded: impl Fn(&ProbeUpload) -> u64,
-    ) -> bool {
-        [&self.probe_upload, &self.probe_upload_previous]
-            .into_iter()
-            .flatten()
-            .any(|upload| upload.generation == generation && recorded(upload) == revision)
-    }
-    /// Every recorder stamps its samples with the solver's own clock, which the
-    /// transfer carries into the buffers that replace it. That clock is already
-    /// the app's, and adding `sim_time_offset` to it counted the run so far a
-    /// second time — a jump the width of the previous mesh's whole lifetime at
-    /// every handoff, which is what put the holes in these traces.
-    pub(super) fn ingest_probes(&mut self, display: &ProbeDisplay) {
-        if display.readbacks == self.probe_readback
-            || !self.readback_is_current(display.generation, display.revision, |upload| {
-                upload.revision
-            })
-        {
-            return;
-        }
-        self.probe_readback = display.readbacks;
-        let cut = self.readback_cut(display.generation);
-        for record in display.records.iter().filter(|record| record.time <= cut) {
-            let trace = self
-                .probe_traces
-                .entry(ProbeId(record.probe_id))
-                .or_default();
-            let record = *record;
-            if record.time > trace.last_time {
-                trace.last_time = record.time;
-                trace.samples.push_back(record);
-                while trace.samples.len() > 4096 {
-                    trace.samples.pop_front();
-                }
-            }
-        }
-    }
-    pub(super) fn ingest_spatial_probes(
-        &mut self,
-        curves: &CurveProbeDisplay,
-        areas: &AreaProbeDisplay,
-        far: &FarFieldDisplay,
-    ) {
-        if curves.readbacks != self.curve_probe_readback
-            && self.readback_is_current(curves.generation, curves.revision, |upload| {
-                upload.curve_revision
-            })
-        {
-            self.curve_probe_readback = curves.readbacks;
-            let lengths = self
-                .curve_probe_lengths
-                .iter()
-                .find(|(revision, _)| *revision == curves.revision)
-                .map(|(_, lengths)| lengths.clone())
-                .unwrap_or_default();
-            let cut = self.readback_cut(curves.generation);
-            for record in curves.records.iter().filter(|record| record.time <= cut) {
-                let trace = self
-                    .curve_probe_traces
-                    .entry(ProbeId(record.probe_id))
-                    .or_default();
-                let mut record = record.clone();
-                record.length = lengths.get(&record.probe_id).copied().unwrap_or(f64::NAN);
-                if record.time > trace.last_time {
-                    trace.last_time = record.time;
-                    trace.records.push_back(record);
-                    while trace.records.len() > CURVE_TRACE_FRAMES {
-                        trace.records.pop_front();
-                    }
-                }
-            }
-        }
-        if areas.readbacks != self.area_probe_readback
-            && self.readback_is_current(areas.generation, areas.revision, |upload| {
-                upload.area_revision
-            })
-        {
-            self.area_probe_readback = areas.readbacks;
-            let cut = self.readback_cut(areas.generation);
-            for record in areas.records.iter().filter(|record| record.time <= cut) {
-                let trace = self
-                    .area_probe_traces
-                    .entry(ProbeId(record.probe_id))
-                    .or_default();
-                let record = *record;
-                if record.time > trace.last_time {
-                    trace.last_time = record.time;
-                    trace.records.push_back(record);
-                    while trace.records.len() > 4096 {
-                        trace.records.pop_front();
-                    }
-                }
-            }
-        }
-        if far.readbacks != self.far_field_readback
-            && self.readback_is_current(far.generation, far.revision, |upload| {
-                upload.far_field_revision
-            })
-        {
-            self.far_field_readback = far.readbacks;
-            let cut = self.readback_cut(far.generation);
-            for record in far.records.iter().filter(|record| record.time <= cut) {
-                // Stamped on the app's clock by the recorder, which has to hold
-                // one across the mesh swaps its ring survives.
-                let record = record.clone();
-                if record.time > self.far_field_trace.last_time {
-                    self.far_field_trace.last_time = record.time;
-                    self.far_field_trace.records.push_back(record);
-                    while self.far_field_trace.records.len() > 512 {
-                        self.far_field_trace.records.pop_front();
-                    }
-                }
-            }
-        }
-    }
 }
-
-/// How far past a handoff's snapshot a record may stand and still be of it:
-/// over the 3e-5 s an f32 stamp's fine part resolves, under the 2e-3 s
-/// between the fastest recorder's samples.
-const HANDOFF_CUT_SLACK: f64 = 1.0e-4;
 
 /// Each line probe's arclength in `active`: a segment's between its ends, a
 /// boundary's along the points its stencils sample.
@@ -1047,7 +872,7 @@ mod tests {
         };
         frame(&mut state, vec![], 0.0);
         // Typed and committed.
-        state.probe_name_edit = Some((id, "Renamed".into()));
+        state.probe_panel.name_edit = Some((id, "Renamed".into()));
         let mut probe = state
             .editor
             .document
@@ -1064,7 +889,10 @@ mod tests {
         settle(&mut state.editor);
         frame(&mut state, vec![], 0.1);
         assert_eq!(name(&state), "Probe 1");
-        assert_eq!(state.probe_name_edit, Some((id, "Probe 1".to_owned())));
+        assert_eq!(
+            state.probe_panel.name_edit,
+            Some((id, "Probe 1".to_owned()))
+        );
         let enter = |pressed| egui::Event::Key {
             key: egui::Key::Enter,
             physical_key: None,
@@ -1142,7 +970,7 @@ mod tests {
             context.memory_mut(|memory| memory.request_focus(egui::Id::new(("probe-name", id.0))))
         };
 
-        state.selected_probe = Some(first);
+        state.probe_panel.selected = Some(first);
         frame(&mut state, vec![]);
         focus(first);
         frame(&mut state, vec![]);
@@ -1152,14 +980,14 @@ mod tests {
             .find(|widget| widget.label == "Second")
             .unwrap();
         frame(&mut state, click(other));
-        assert_eq!(state.selected_probe, Some(second));
+        assert_eq!(state.probe_panel.selected, Some(second));
         assert_eq!(name(&state, first), "Receiver typed");
         assert_eq!(name(&state, second), "Second");
 
         focus(second);
         frame(&mut state, vec![]);
         frame(&mut state, vec![egui::Event::Text(" too".into())]);
-        state.selected_probe = None;
+        state.probe_panel.selected = None;
         frame(&mut state, vec![]);
         assert_eq!(name(&state, second), "Second too");
 
@@ -1168,7 +996,7 @@ mod tests {
         // and never let go, and the commit waited on the selection changing:
         // the typing was lost. A frame that does not draw the field commits
         // it.
-        state.selected_probe = Some(second);
+        state.probe_panel.selected = Some(second);
         frame(&mut state, vec![]);
         focus(second);
         frame(&mut state, vec![]);
@@ -1193,12 +1021,12 @@ mod tests {
         // without a word. The field stops at 64 characters, and a name that
         // fits them but not the 64 bytes the document holds - accented
         // letters take two - is refused aloud.
-        state.selected_probe = Some(second);
+        state.probe_panel.selected = Some(second);
         frame(&mut state, vec![]);
         focus(second);
         frame(&mut state, vec![]);
         frame(&mut state, vec![egui::Event::Text("é".repeat(40))]);
-        state.selected_probe = None;
+        state.probe_panel.selected = None;
         frame(&mut state, vec![]);
         assert_eq!(name(&state, second), "Second too again");
         assert!(
@@ -1207,12 +1035,12 @@ mod tests {
             state.message
         );
         // A paste past the field's limit is cut there, and fits.
-        state.selected_probe = Some(second);
+        state.probe_panel.selected = Some(second);
         frame(&mut state, vec![]);
         focus(second);
         frame(&mut state, vec![]);
         frame(&mut state, vec![egui::Event::Text("x".repeat(70))]);
-        state.selected_probe = None;
+        state.probe_panel.selected = None;
         frame(&mut state, vec![]);
         assert_eq!(
             name(&state, second),
@@ -1230,7 +1058,7 @@ mod tests {
         use bevy_egui::egui;
         let mut state = Playground::default();
         let id = state.editor.document.model.probes[0].id;
-        state.selected_probe = Some(id);
+        state.probe_panel.selected = Some(id);
         let context = egui::Context::default();
         let mut time = 0.0;
         let mut frame = |state: &mut Playground, events: Vec<egui::Event>| {
@@ -1265,7 +1093,7 @@ mod tests {
         state.undo();
         settle(&mut state.editor);
         assert_eq!(name(&state), "Receiver");
-        state.selected_probe = None;
+        state.probe_panel.selected = None;
         state.commit_typed_names();
         assert_eq!(name(&state), "Receiver");
         state.redo();
@@ -1371,7 +1199,7 @@ mod tests {
             active.far_field.as_ref().is_some_and(Result::is_ok),
             "the compile takes it"
         );
-        state.far_field_trace.last_time = 3.0;
+        state.probe_recorders.far_field.last_time = 3.0;
         world.resource_scope(|world, mut assets: Mut<Assets<ShaderBuffer>>| {
             let mut queue = bevy::ecs::world::CommandQueue::default();
             let mut commands = Commands::new(&mut queue, world);
@@ -1391,7 +1219,7 @@ mod tests {
             state.far_field_status()
         );
         assert_eq!(
-            state.far_field_trace.last_time, -1.0,
+            state.probe_recorders.far_field.last_time, -1.0,
             "the old pattern goes"
         );
     }
@@ -1419,7 +1247,7 @@ mod tests {
         // Reset installed a run at zero; the frame has not read its steps.
         state.completed_steps = 7_200;
         state.sim_time_offset = 0.0;
-        state.probe_clock_restarted = true;
+        state.probe_recorders.clock_restarted = true;
         world.resource_scope(|world, mut assets: Mut<Assets<ShaderBuffer>>| {
             let mut queue = bevy::ecs::world::CommandQueue::default();
             let mut commands = Commands::new(&mut queue, world);
@@ -1431,7 +1259,7 @@ mod tests {
                 RecorderSource::Fixed(&active.canonical_operator),
             );
         });
-        assert_eq!(state.far_field_recording_from, Some(0.0));
+        assert_eq!(state.probe_recorders.far_field_from, Some(0.0));
     }
 
     /// PR-16 of the 2026-10-20 review: the line recorder took its probes'
@@ -1507,7 +1335,7 @@ mod tests {
 
         let token = active.bundle.token;
         let ingest = |state: &mut Playground, revision: u64, readbacks: u64, time: f64| {
-            state.ingest_spatial_probes(
+            state.probe_recorders.ingest_spatial(
                 &CurveProbeDisplay {
                     generation: 1,
                     revision,
@@ -1523,17 +1351,19 @@ mod tests {
                 &FarFieldDisplay::default(),
             );
         };
-        state.probe_upload = Some(probe_upload(token, 1, 1));
-        state.curve_probe_lengths = vec![(1, std::collections::BTreeMap::from([(id, 1.0)]))];
+        state.probe_recorders.upload = Some(probe_upload(token, 1, 1));
+        state.probe_recorders.curve_lengths =
+            vec![(1, std::collections::BTreeMap::from([(id, 1.0)]))];
         ingest(&mut state, 1, 1, 0.5);
         // The segment dragged to twice its length, and published.
-        state.probe_upload_previous = state.probe_upload;
-        state.probe_upload = Some(probe_upload(token, 1, 2));
+        state.probe_recorders.previous_upload = state.probe_recorders.upload;
+        state.probe_recorders.upload = Some(probe_upload(token, 1, 2));
         state
-            .curve_probe_lengths
+            .probe_recorders
+            .curve_lengths
             .push((2, std::collections::BTreeMap::from([(id, 2.0)])));
         ingest(&mut state, 2, 2, 0.6);
-        let lengths = state.curve_probe_traces[&ProbeId(id)]
+        let lengths = state.probe_recorders.curve_traces[&ProbeId(id)]
             .records
             .iter()
             .map(|record| record.length)
@@ -1792,7 +1622,7 @@ mod tests {
             topology_revision: 1,
             mesh_generation: 1,
         };
-        state.probe_upload = Some(probe_upload(token, 1, 1));
+        state.probe_recorders.upload = Some(probe_upload(token, 1, 1));
         let mut readbacks = 0;
         let mut ingest = |state: &mut Playground, times: &[f64]| {
             readbacks += 1;
@@ -1809,7 +1639,7 @@ mod tests {
                     .collect(),
                 readbacks,
             };
-            state.ingest_spatial_probes(
+            state.probe_recorders.ingest_spatial(
                 &CurveProbeDisplay::default(),
                 &AreaProbeDisplay::default(),
                 &far,
@@ -1817,7 +1647,8 @@ mod tests {
         };
         let times = |state: &Playground| -> Vec<f64> {
             state
-                .far_field_trace
+                .probe_recorders
+                .far_field
                 .records
                 .iter()
                 .map(|record| record.time)
@@ -1849,7 +1680,7 @@ mod tests {
             mesh_generation: 1,
         };
         let samples = |state: &Playground| -> Vec<f64> {
-            state.probe_traces[&ProbeId(1)]
+            state.probe_recorders.point_traces[&ProbeId(1)]
                 .samples
                 .iter()
                 .map(|sample| sample.time)
@@ -1858,7 +1689,7 @@ mod tests {
         let mut readbacks = 0;
         let mut ingest = |state: &mut Playground, generation: u64, times: &[f64]| {
             readbacks += 1;
-            state.ingest_probes(&ProbeDisplay {
+            state.probe_recorders.ingest_points(&ProbeDisplay {
                 generation,
                 revision: generation,
                 records: times
@@ -1872,18 +1703,18 @@ mod tests {
                 readbacks,
             });
         };
-        state.probe_upload = Some(probe_upload(token, 1, 1));
+        state.probe_recorders.upload = Some(probe_upload(token, 1, 1));
         ingest(&mut state, 1, &[1.8, 1.9, 2.0]);
         // The handoff publishes, its snapshot at 1.85.
-        state.take_traces_back_to(1, 1.85);
+        state.probe_recorders.take_back_to(1, 1.85);
         assert_eq!(samples(&state), vec![1.8]);
         // The source's last readback, still on its way: past the snapshot,
         // left out.
         ingest(&mut state, 1, &[1.8, 1.9, 2.0]);
         assert_eq!(samples(&state), vec![1.8]);
         // The target's, from the snapshot on.
-        state.probe_upload_previous = state.probe_upload;
-        state.probe_upload = Some(probe_upload(token, 2, 2));
+        state.probe_recorders.previous_upload = state.probe_recorders.upload;
+        state.probe_recorders.upload = Some(probe_upload(token, 2, 2));
         ingest(&mut state, 2, &[1.8, 1.9, 2.0]);
         assert_eq!(samples(&state), vec![1.8, 1.9, 2.0]);
     }
@@ -1901,10 +1732,11 @@ mod tests {
             topology_revision: 1,
             mesh_generation: 1,
         };
-        state.probe_upload = Some(probe_upload(token, 1, 1));
+        state.probe_recorders.upload = Some(probe_upload(token, 1, 1));
         let samples = |state: &Playground| -> Vec<f64> {
             state
-                .probe_traces
+                .probe_recorders
+                .point_traces
                 .get(&ProbeId(1))
                 .map(|trace| trace.samples.iter().map(|sample| sample.time).collect())
                 .unwrap_or_default()
@@ -1912,7 +1744,7 @@ mod tests {
         let mut readbacks = 0;
         let mut ingest = |state: &mut Playground, times: &[f64]| {
             readbacks += 1;
-            state.ingest_probes(&ProbeDisplay {
+            state.probe_recorders.ingest_points(&ProbeDisplay {
                 generation: 1,
                 revision: 1,
                 records: times.iter().map(|time| sample(*time)).collect(),
@@ -1927,8 +1759,15 @@ mod tests {
         assert_eq!(samples(&state), Vec::<f64>::new());
         ingest(&mut state, &[4.5, 5.0, 5.25]);
         assert_eq!(samples(&state), vec![5.25]);
-        assert!(state.curve_probe_traces[&ProbeId(1)].records.is_empty());
-        assert_eq!(state.area_probe_traces[&ProbeId(1)].last_time, 5.0);
+        assert!(
+            state.probe_recorders.curve_traces[&ProbeId(1)]
+                .records
+                .is_empty()
+        );
+        assert_eq!(
+            state.probe_recorders.area_traces[&ProbeId(1)].last_time,
+            5.0
+        );
 
         // The clock went back without the traces restarting with it.
         state.sim_time_offset = 0.1;
@@ -1952,13 +1791,13 @@ mod tests {
             topology_revision: 1,
             mesh_generation: 1,
         };
-        state.probe_upload = Some(probe_upload(token, 1, 1));
+        state.probe_recorders.upload = Some(probe_upload(token, 1, 1));
         // A recorder stamps the solver's clock, which the transfer carries from
         // one generation into the next. `sim_time_offset` turns this
         // generation's step count into that clock; adding it to a time already
         // on it counts the run so far a second time.
         state.sim_time_offset = 4.0;
-        state.ingest_probes(&ProbeDisplay {
+        state.probe_recorders.ingest_points(&ProbeDisplay {
             generation: 1,
             revision: 1,
             records: vec![sample(4.5), sample(5.0)],
@@ -1966,7 +1805,8 @@ mod tests {
         });
         let samples = |state: &Playground| -> Vec<f64> {
             state
-                .probe_traces
+                .probe_recorders
+                .point_traces
                 .get(&ProbeId(1))
                 .map(|trace| trace.samples.iter().map(|sample| sample.time).collect())
                 .unwrap_or_default()
@@ -1978,8 +1818,8 @@ mod tests {
         // new one sits below its high-water mark and is dropped — the freeze
         // that only Clear could undo.
         state.sim_time_offset = 0.0;
-        state.probe_upload = Some(probe_upload(token, 2, 2));
-        state.ingest_probes(&ProbeDisplay {
+        state.probe_recorders.upload = Some(probe_upload(token, 2, 2));
+        state.probe_recorders.ingest_points(&ProbeDisplay {
             generation: 2,
             revision: 2,
             records: vec![sample(0.25)],
@@ -1992,7 +1832,7 @@ mod tests {
         // A readback still in flight from the run that ended carries times from
         // a clock the trace has left behind, and would land ahead of everything
         // the new run is about to record.
-        state.ingest_probes(&ProbeDisplay {
+        state.probe_recorders.ingest_points(&ProbeDisplay {
             generation: 1,
             revision: 1,
             records: vec![sample(1.5)],
@@ -2000,7 +1840,7 @@ mod tests {
         });
         assert_eq!(samples(&state), Vec::<f64>::new());
 
-        state.ingest_probes(&ProbeDisplay {
+        state.probe_recorders.ingest_points(&ProbeDisplay {
             generation: 2,
             revision: 2,
             records: vec![sample(0.25)],

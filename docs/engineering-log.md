@@ -35095,3 +35095,30 @@ the device.
   line and follows its new path; every other mutation patch still applies.
 - **Docs.** plan.md (the item, with the numbers of 2026-11-29).
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-11-29 — Playground's probe state in two groups
+
+- **Why.** The second of the six commits splitting `Playground`'s state
+  (the entry before).
+- **Change.** 30 fields leave `Playground`, with no change in behaviour:
+  - `ProbeRecorders` (`ui/probe_recorders.rs`): every probe kind's trace,
+    the readback each was last taken from, the uploads, the clock's
+    restart, the skin the traces belong to, the far-field ring's start and
+    refusal, and the handoff's cut. The trace cut at a handoff
+    (`take_back_to`), the readback checks and both ingests
+    (`ingest_points`, `ingest_spatial`) move onto it, with
+    `HANDOFF_CUT_SLACK`.
+  - `ProbePanel` (`ui/probe_panel.rs`): the placement tool, the selected
+    probe, the readout windows and their views, the history slider, the
+    name being typed, and the compiled status, metrics and anchors with the
+    token they were taken at. `probe_color` moves onto it as `color`.
+  - Each has a `retain` for a probe set that lost members, which
+    `refresh_probe_metadata` calls in place of its eight `retain` lines.
+    It, the trace clear and the restart reach both groups and the editor,
+    and stay on `Playground`.
+- **How.** As before, from the compiler's reports on all three builds; the
+  fixer also takes a field whose name a method shares (`probe_windows`).
+  One test literal sets the placement through `ProbePanel { .. }`. Every
+  mutation patch still applies.
+- **Docs.** plan.md (the item's progress).
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

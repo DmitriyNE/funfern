@@ -2681,7 +2681,8 @@ fn observed(
         return Err("auto exposure set no level".into());
     };
     let Some(view) = state
-        .probe_views
+        .probe_panel
+        .views
         .get(&OBSERVED_PROBE)
         .filter(|view| view.end_time > 0.0)
     else {
@@ -3185,7 +3186,7 @@ fn advance(
             }
             driver.observing = Observing::default();
             if observed {
-                state.probe_windows.insert(OBSERVED_PROBE);
+                state.probe_panel.windows.insert(OBSERVED_PROBE);
             }
             driver.phase = Phase::Install;
             None
@@ -4341,16 +4342,24 @@ fn advance(
             let last =
                 |times: &mut dyn Iterator<Item = f64>| times.fold(f64::NEG_INFINITY, f64::max);
             let behind = [
-                last(&mut state.probe_traces.values().map(|trace| trace.last_time)),
                 last(
                     &mut state
-                        .curve_probe_traces
+                        .probe_recorders
+                        .point_traces
                         .values()
                         .map(|trace| trace.last_time),
                 ),
                 last(
                     &mut state
-                        .area_probe_traces
+                        .probe_recorders
+                        .curve_traces
+                        .values()
+                        .map(|trace| trace.last_time),
+                ),
+                last(
+                    &mut state
+                        .probe_recorders
+                        .area_traces
                         .values()
                         .map(|trace| trace.last_time),
                 ),
@@ -4360,9 +4369,9 @@ fn advance(
             let behind = match &reference.far {
                 // The far field's last record is the twin's last projection,
                 // which the judge holds it to.
-                Some(far) => far
-                    .span()
-                    .is_some_and(|(_, last)| state.far_field_trace.last_time < last - 1.0e-3),
+                Some(far) => far.span().is_some_and(|(_, last)| {
+                    state.probe_recorders.far_field.last_time < last - 1.0e-3
+                }),
                 None => behind,
             };
             // Many frames natively; served as Pages a frame can take a second.

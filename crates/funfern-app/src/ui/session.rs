@@ -173,7 +173,7 @@ impl Playground {
         self.material_session.reload();
         // A name field takes the document's name again; what it held is of
         // the step the history left.
-        self.probe_name_edit = None;
+        self.probe_panel.name_edit = None;
         self.region_name_edit = None;
         if replaced_scene {
             self.example_opened = None;
@@ -194,7 +194,7 @@ impl Playground {
         // selecting a span there turned the gizmo about the outgoing scene's
         // pivot.
         self.gizmo_pivot = None;
-        self.selected_probe = None;
+        self.probe_panel.selected = None;
         self.draw = None;
         // A drag under way is of the outgoing scene: a load finishing during
         // a domain-edge drag had the rest of it resize the loaded domain from
@@ -205,7 +205,7 @@ impl Playground {
         // A placement under way keeps its first point in the outgoing
         // scene's coordinates: a disk's centre clicked there anchored the
         // first disk clicked in the new one.
-        self.probe_mode = None;
+        self.probe_panel.placement = None;
         self.pulse_mode = false;
         // The incoming scene numbers its materials and subdomains from the
         // same small ids, so none of the outgoing ones carries over: a copy
@@ -218,7 +218,7 @@ impl Playground {
         self.region_name_edit = None;
         // Probe ids start again in the incoming scene, so text typed for an
         // outgoing probe would land on the new one sharing its id.
-        self.probe_name_edit = None;
+        self.probe_panel.name_edit = None;
         self.face_selection = 0;
         self.coordinator.scene_replaced(fresh);
         // Framed as at launch: the new domain need not be where, or as
@@ -625,11 +625,11 @@ mod tests {
     fn a_new_scene_keeps_no_placement_armed() {
         let mut state = Playground::default();
         state.toggle_probe_mode(ProbePlacement::Disk { center: None });
-        state.probe_mode = Some(ProbePlacement::Disk {
+        state.probe_panel.placement = Some(ProbePlacement::Disk {
             center: Some(Point2::new(-0.4, 0.3)),
         });
         state.new_scene();
-        assert_eq!(state.probe_mode, None);
+        assert_eq!(state.probe_panel.placement, None);
 
         state.toggle_pulse_mode();
         state.new_scene();

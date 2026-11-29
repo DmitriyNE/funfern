@@ -2134,7 +2134,8 @@ fn read_probes(
         match stencil {
             ProbeStencil::Point(stencil) => {
                 for record in state
-                    .probe_traces
+                    .probe_recorders
+                    .point_traces
                     .get(id)
                     .map(|trace| &trace.samples)
                     .into_iter()
@@ -2155,7 +2156,8 @@ fn read_probes(
             }
             ProbeStencil::Line(stencils) => {
                 for record in state
-                    .curve_probe_traces
+                    .probe_recorders
+                    .curve_traces
                     .get(id)
                     .map(|trace| &trace.records)
                     .into_iter()
@@ -2189,7 +2191,8 @@ fn read_probes(
             }
             ProbeStencil::Area(stencil) => {
                 for record in state
-                    .area_probe_traces
+                    .probe_recorders
+                    .area_traces
                     .get(id)
                     .map(|trace| &trace.records)
                     .into_iter()

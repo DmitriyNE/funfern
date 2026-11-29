@@ -909,8 +909,8 @@ impl Playground {
             if !self.probe_visible(&probe.target) {
                 continue;
             }
-            let selected = !self.capturing() && self.selected_probe == Some(probe.id);
-            let color = self.probe_color(probe);
+            let selected = !self.capturing() && self.probe_panel.selected == Some(probe.id);
+            let color = self.probe_panel.color(probe);
             match &probe.target {
                 TopologyProbeTarget::Point(position) => {
                     let center = self.camera.screen(*position, r);
@@ -1026,7 +1026,7 @@ impl Playground {
                             }
                         }
                     }
-                    if let Some(anchor) = self.probe_anchors.get(&probe.id).copied() {
+                    if let Some(anchor) = self.probe_panel.anchors.get(&probe.id).copied() {
                         let center = self.camera.screen(anchor, r);
                         painter.circle_filled(center, if selected { 9.0 } else { 7.0 }, color);
                         painter.circle_stroke(
@@ -1372,7 +1372,7 @@ impl Playground {
             let current = self.camera.world(pointer, r);
             // Where the click will land, not where the cursor is.
             let snap = self.snapping(painter.ctx().input(|input| input.modifiers.shift));
-            match self.probe_mode {
+            match self.probe_panel.placement {
                 Some(ProbePlacement::Segment { start: Some(start) }) => {
                     let end = if snap {
                         self.camera

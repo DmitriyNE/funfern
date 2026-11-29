@@ -404,7 +404,8 @@ mod tests {
         );
         state.refresh_probe_metadata();
         let anchor = state
-            .probe_anchors
+            .probe_panel
+            .anchors
             .get(&probe)
             .copied()
             .expect("the marker is placed without a mesh");
@@ -451,7 +452,8 @@ mod tests {
             let triangles = active.mesh.triangles.len();
             state.refresh_probe_metadata();
             let anchor = state
-                .probe_anchors
+                .probe_panel
+                .anchors
                 .get(&probe)
                 .copied()
                 .expect("the marker is placed");

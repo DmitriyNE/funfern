@@ -342,7 +342,8 @@ impl Playground {
     pub(super) fn transfer_input(&self, reference: TransferReference) -> TransferInput {
         let data = match reference {
             TransferReference::Probe(id) => self
-                .probe_traces
+                .probe_recorders
+                .point_traces
                 .get(&id)
                 .map(|trace| TransferData::Probe(trace.samples.iter().copied().collect())),
             _ => self.runtime.active().and_then(|active| {
@@ -719,11 +720,12 @@ mod tests {
         assert!((take(&mut view, 2.0) - 2.0).abs() < 1.0e-9);
         view.spectra.refresh(key, 9.9, now);
         view.spectra.plots.insert("Field".into(), vec![[3.0, 2.0]]);
-        state.probe_views.insert(ProbeId(1), view);
-        state.far_field_view.spectra = state.probe_views[&ProbeId(1)].spectra.clone();
+        state.probe_panel.views.insert(ProbeId(1), view);
+        state.probe_panel.far_field_view.spectra =
+            state.probe_panel.views[&ProbeId(1)].spectra.clone();
 
         state.restart_probe_traces();
-        let view = state.probe_views.get_mut(&ProbeId(1)).unwrap();
+        let view = state.probe_panel.views.get_mut(&ProbeId(1)).unwrap();
         view.spectra.refresh(key, 9.9, now);
         assert!(
             view.spectra.plots.is_empty(),
@@ -731,8 +733,12 @@ mod tests {
         );
         let gain = take(view, 5.0);
         assert!((gain - 5.0).abs() < 1.0e-9, "the transfer reads {gain}");
-        state.far_field_view.spectra.refresh(key, 9.9, now);
-        assert!(state.far_field_view.spectra.plots.is_empty());
+        state
+            .probe_panel
+            .far_field_view
+            .spectra
+            .refresh(key, 9.9, now);
+        assert!(state.probe_panel.far_field_view.spectra.plots.is_empty());
     }
 
     /// A source reference is its signal evaluated at the response's own
@@ -938,7 +944,7 @@ mod tests {
             )
             .unwrap();
         settle(&mut state.editor);
-        state.probe_windows.insert(probe);
+        state.probe_panel.windows.insert(probe);
         let context = egui::Context::default();
         theme::apply(&context);
         context.enable_accesskit();

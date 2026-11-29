@@ -72,6 +72,8 @@ mod pacing;
 mod paint;
 mod panels;
 mod probe_hit;
+mod probe_panel;
+mod probe_recorders;
 mod probe_view;
 mod probes;
 mod readouts;
@@ -114,6 +116,8 @@ use gesture::*;
 use guide::*;
 use material_session::MaterialSession;
 use pacing::*;
+use probe_panel::ProbePanel;
+use probe_recorders::ProbeRecorders;
 use probe_view::*;
 use signals::*;
 use streamlines::*;
@@ -913,7 +917,7 @@ impl Playground {
     /// the first click after it.
     fn begin_draw(&mut self, tool: DrawTool) {
         self.pulse_mode = false;
-        self.probe_mode = None;
+        self.probe_panel.placement = None;
         self.draw = Some(DrawGesture {
             tool,
             points: vec![],
@@ -926,9 +930,10 @@ impl Playground {
     /// armed, ending a drawing and the pulse tool.
     fn toggle_probe_mode(&mut self, mode: ProbePlacement) {
         let armed = self
-            .probe_mode
+            .probe_panel
+            .placement
             .is_some_and(|active| std::mem::discriminant(&active) == std::mem::discriminant(&mode));
-        self.probe_mode = (!armed).then_some(mode);
+        self.probe_panel.placement = (!armed).then_some(mode);
         self.pulse_mode = false;
         self.end_draw();
     }
@@ -936,7 +941,7 @@ impl Playground {
     /// placement.
     fn toggle_pulse_mode(&mut self) {
         self.pulse_mode = !self.pulse_mode;
-        self.probe_mode = None;
+        self.probe_panel.placement = None;
         self.end_draw();
     }
     fn end_draw(&mut self) {
@@ -952,7 +957,7 @@ impl Playground {
             || self.editor.editing()
             || self.pending_merge.is_some()
             || self.pulse_mode
-            || self.probe_mode.is_some()
+            || self.probe_panel.placement.is_some()
     }
     fn cancel_interaction(&mut self) {
         match &self.drag {
@@ -974,7 +979,7 @@ impl Playground {
         self.draw = None;
         self.pending_merge = None;
         self.pulse_mode = false;
-        self.probe_mode = None;
+        self.probe_panel.placement = None;
         self.camera.invalidate_samples();
     }
     fn show(
@@ -2707,8 +2712,10 @@ pub fn frame(
     );
     state.refresh_flux_cleanup(&request, &canonical_display);
     state.refresh_amr(&request, &canonical_display, &display);
-    state.ingest_probes(&probe_display);
-    state.ingest_spatial_probes(&curve_display, &area_display, &far_display);
+    state.probe_recorders.ingest_points(&probe_display);
+    state
+        .probe_recorders
+        .ingest_spatial(&curve_display, &area_display, &far_display);
     state.refresh_probe_metadata();
     state.refresh_material_overlay();
     let mut root = egui::Ui::new(

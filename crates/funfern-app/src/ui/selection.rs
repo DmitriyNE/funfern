@@ -46,7 +46,7 @@ impl Playground {
     /// conventions a probe already follows when it is dragged - a position goes
     /// onto the grid, a radius is itself a multiple of it.
     pub(super) fn probe_placement_click(&mut self, raw: Point2, snap: bool) {
-        let Some(mode) = self.probe_mode else {
+        let Some(mode) = self.probe_panel.placement else {
             return;
         };
         let step = self.camera.snap_step();
@@ -58,12 +58,12 @@ impl Playground {
         let target = match mode {
             ProbePlacement::Point => Some(TopologyProbeTarget::Point(point)),
             ProbePlacement::Segment { start: None } => {
-                self.probe_mode = Some(ProbePlacement::Segment { start: Some(point) });
+                self.probe_panel.placement = Some(ProbePlacement::Segment { start: Some(point) });
                 self.notify("Choose the line end");
                 None
             }
             ProbePlacement::Segment { start: Some(start) } => {
-                self.probe_mode = Some(ProbePlacement::Segment { start: None });
+                self.probe_panel.placement = Some(ProbePlacement::Segment { start: None });
                 Some(TopologyProbeTarget::Segment {
                     start,
                     end: point,
@@ -71,7 +71,7 @@ impl Playground {
                 })
             }
             ProbePlacement::Disk { center: None } => {
-                self.probe_mode = Some(ProbePlacement::Disk {
+                self.probe_panel.placement = Some(ProbePlacement::Disk {
                     center: Some(point),
                 });
                 self.notify("Choose the disk radius");
@@ -80,7 +80,7 @@ impl Playground {
             ProbePlacement::Disk {
                 center: Some(center),
             } => {
-                self.probe_mode = Some(ProbePlacement::Disk { center: None });
+                self.probe_panel.placement = Some(ProbePlacement::Disk { center: None });
                 Some(TopologyProbeTarget::AreaDisk {
                     center,
                     radius: Self::placed_disk_radius(center, raw, snap, step),
@@ -101,7 +101,7 @@ impl Playground {
                 target,
             ) {
                 Ok(id) => {
-                    self.probe_windows.insert(id);
+                    self.probe_panel.windows.insert(id);
                     self.notify("Probe added");
                 }
                 Err(error) => self.notify(error),

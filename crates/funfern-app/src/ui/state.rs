@@ -1,19 +1,18 @@
 //! The editor resource itself: every piece of state one Playground carries,
 //! and the scene it starts on.
 
-use crate::document::ProbeId;
 use crate::files::FileEvent;
 use crate::material_overlay::{MaterialOverlayJob, MaterialOverlaySnapshot};
 use crate::recording::VideoRecorder;
 use crate::topology_editor::{TopologyDocument, TopologyEditor};
 use crate::topology_persistence::TopologyLoadCandidate;
-use crate::topology_runtime::{TopologyRuntime, TopologyToken};
+use crate::topology_runtime::TopologyRuntime;
 use crate::topology_viewport::{TopologySelection, TopologySpanTarget};
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy_egui::egui;
 use funfern_core::*;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, atomic::AtomicUsize};
 use std::sync::{
@@ -23,7 +22,6 @@ use std::sync::{
 
 use super::events::EventEntry;
 use super::gesture::{DragGesture, DrawGesture, PendingMerge};
-use super::probe_view::{AreaTrace, CurveTrace, FarFieldTrace, ProbeTrace, ProbeViewState};
 use super::scene_card::SceneCard;
 use super::workers::{BackgroundAmrWorker, BackgroundPreparationWorker};
 use super::*;
@@ -198,38 +196,13 @@ pub struct Playground {
     /// Each Switch material's accepted ramp from the latest snapshot:
     /// `(material, target blend, blend now)`.
     pub(super) switch_states: Vec<(MaterialId, f64, f64)>,
-    pub(super) probe_mode: Option<ProbePlacement>,
-    pub(super) selected_probe: Option<ProbeId>,
-    pub(super) probe_windows: BTreeSet<ProbeId>,
-    pub(super) far_field_window: bool,
-    pub(super) probe_traces: BTreeMap<ProbeId, ProbeTrace>,
-    pub(super) probe_views: BTreeMap<ProbeId, ProbeViewState>,
-    pub(super) probe_status: BTreeMap<ProbeId, String>,
-    pub(super) probe_metrics: BTreeMap<ProbeId, (f64, bool)>,
-    /// Each line probe's arclength by the line recorder's revision, the
-    /// current and the one before: what each frame is integrated over.
-    pub(super) curve_probe_lengths: Vec<(u64, BTreeMap<u64, f64>)>,
-    pub(super) probe_anchors: BTreeMap<ProbeId, Point2>,
-    pub(super) probe_metadata_token: Option<(Option<TopologyToken>, u64)>,
-    pub(super) probe_name_edit: Option<(ProbeId, String)>,
-    /// Whether `probe_name_edit` was typed into since it was last taken from
-    /// the document, as `region_name_typed`.
-    pub(super) probe_name_typed: bool,
-    /// The probe whose name field this frame drew, so a frame that did not
-    /// draw it - the tab switched or closed - commits the typing (UI-27 of
-    /// the 2026-10-20 review).
-    pub(super) probe_name_drawn: Option<ProbeId>,
-    /// The region whose name field this frame drew, likewise.
+    /// What the probes recorded, and the device's recorders it came from.
+    pub(super) probe_recorders: ProbeRecorders,
+    /// The probes as the editor shows them: placement, selection, readouts.
+    pub(super) probe_panel: ProbePanel,
+    /// The region whose name field this frame drew, so a frame that did not
+    /// draw it commits the typing, as the probe panel's `name_drawn` does.
     pub(super) region_name_drawn: Option<RegionId>,
-    pub(super) probe_history_seconds: f64,
-    pub(super) far_field_view: ProbeViewState,
-    pub(super) probe_readback: u64,
-    pub(super) curve_probe_readback: u64,
-    pub(super) area_probe_readback: u64,
-    pub(super) far_field_readback: u64,
-    pub(super) curve_probe_traces: BTreeMap<ProbeId, CurveTrace>,
-    pub(super) area_probe_traces: BTreeMap<ProbeId, AreaTrace>,
-    pub(super) far_field_trace: FarFieldTrace,
     pub(super) logo_texture: Option<egui::TextureHandle>,
     pub(super) message: String,
     /// What the status line would lose, held in a window until closed.
@@ -261,24 +234,6 @@ pub struct Playground {
     /// The document an autosave is due for and has not written, shared with
     /// what writes it where no frame is left to.
     pub(crate) unsaved: super::session::Unsaved,
-    pub(super) probe_upload: Option<ProbeUpload>,
-    /// The upload before it, kept because the readback it issued is still in
-    /// flight when the next one is made, and the samples in it are the last of
-    /// the old mesh rather than anything the new one will record again.
-    pub(super) probe_upload_previous: Option<ProbeUpload>,
-    pub(super) probe_clock_restarted: bool,
-    /// Skin whose physical labels and observable meanings own the current
-    /// traces. A skin change starts a new history segment rather than joining
-    /// differently named fields into one plot.
-    pub(super) probe_history_physics: Option<PhysicsModel>,
-    /// Simulated time the far-field ring started recording from, or `None` when
-    /// no recorder is running.
-    pub(super) far_field_recording_from: Option<f64>,
-    /// Why the far-field recorder refused the active contour, if it did.
-    pub(super) far_field_refused: Option<String>,
-    /// The source generation of the last handoff and its snapshot's time:
-    /// that generation's readbacks bring nothing past it.
-    pub(super) handoff_cut: Option<(u64, f64)>,
     pub(super) frame_ms: f32,
     pub(super) wave_energy: Option<f64>,
     /// Each field-dependent material's peak response at the last full
@@ -456,30 +411,9 @@ impl Default for Playground {
             pulse_amplitude: 1.0,
             pulse_width: 0.06,
             switch_states: Vec::new(),
-            probe_mode: None,
-            selected_probe: None,
-            probe_windows: BTreeSet::new(),
-            far_field_window: false,
-            probe_traces: BTreeMap::new(),
-            probe_views: BTreeMap::new(),
-            probe_status: BTreeMap::new(),
-            probe_metrics: BTreeMap::new(),
-            curve_probe_lengths: Vec::new(),
-            probe_anchors: BTreeMap::new(),
-            probe_metadata_token: None,
-            probe_name_edit: None,
-            probe_name_typed: false,
-            probe_name_drawn: None,
+            probe_recorders: ProbeRecorders::default(),
+            probe_panel: ProbePanel::default(),
             region_name_drawn: None,
-            probe_history_seconds: 10.0,
-            far_field_view: ProbeViewState::new(crate::document::ProbeReadout::default()),
-            probe_readback: 0,
-            curve_probe_readback: 0,
-            area_probe_readback: 0,
-            far_field_readback: 0,
-            curve_probe_traces: BTreeMap::new(),
-            area_probe_traces: BTreeMap::new(),
-            far_field_trace: FarFieldTrace::default(),
             logo_texture: None,
             message: String::new(),
             notices: vec![],
@@ -506,13 +440,6 @@ impl Default for Playground {
             #[cfg(test)]
             autosave_writer: |_| Ok(()),
             unsaved: Default::default(),
-            probe_upload: None,
-            probe_upload_previous: None,
-            probe_clock_restarted: true,
-            probe_history_physics: None,
-            far_field_recording_from: None,
-            far_field_refused: None,
-            handoff_cut: None,
             frame_ms: 16.0,
             wave_energy: None,
             nonlinear_strength: Vec::new(),

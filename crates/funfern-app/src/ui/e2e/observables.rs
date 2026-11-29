@@ -443,7 +443,8 @@ pub(super) fn judge(state: &Playground, twin: &Twin, endpoint: u64) -> Result<St
         let x = [UPSTREAM_POINT.x, DOWNSTREAM_POINT.x][index];
         let derivative = |t: f64| OBSERVED_DRIVE.derivative(t - (x - origin));
         let trace = state
-            .probe_traces
+            .probe_recorders
+            .point_traces
             .get(id)
             .ok_or(format!("no trace for probe {id:?}"))?;
         let steps = trace
@@ -489,7 +490,8 @@ pub(super) fn judge(state: &Playground, twin: &Twin, endpoint: u64) -> Result<St
     let mut loop_flux = Vec::new();
     for (index, id) in LINES.iter().enumerate() {
         let trace = state
-            .curve_probe_traces
+            .probe_recorders
+            .curve_traces
             .get(id)
             .ok_or(format!("no trace for probe {id:?}"))?;
         let steps = trace
@@ -530,7 +532,8 @@ pub(super) fn judge(state: &Playground, twin: &Twin, endpoint: u64) -> Result<St
             let length = Playground::curve_frame_length(
                 record,
                 state
-                    .probe_metrics
+                    .probe_panel
+                    .metrics
                     .get(id)
                     .map_or(0.0, |(length, _)| *length),
             );
@@ -562,7 +565,8 @@ pub(super) fn judge(state: &Playground, twin: &Twin, endpoint: u64) -> Result<St
     let mut inside = Vec::new();
     for (index, id) in AREAS.iter().enumerate() {
         let trace = state
-            .area_probe_traces
+            .probe_recorders
+            .area_traces
             .get(id)
             .ok_or(format!("no trace for probe {id:?}"))?;
         let steps = trace
@@ -637,8 +641,8 @@ pub(super) fn judge(state: &Playground, twin: &Twin, endpoint: u64) -> Result<St
     summary.push(format!("stamps {worst_stamp:.1e} s"));
 
     // The readouts' estimators on what the device recorded.
-    let upstream = &state.probe_traces[&UPSTREAM].samples;
-    let downstream = &state.probe_traces[&DOWNSTREAM].samples;
+    let upstream = &state.probe_recorders.point_traces[&UPSTREAM].samples;
+    let downstream = &state.probe_recorders.point_traces[&DOWNSTREAM].samples;
     let records = upstream.iter().copied().collect::<Vec<PointProbeRecord>>();
     let spectrum = super::super::probe_view::trace_spectrum(
         &records,

@@ -878,7 +878,7 @@ impl Playground {
     }
     pub(super) fn probe_windows(&mut self, ctx: &egui::Context) {
         let physics = self.editor.document.model.accepted.physics;
-        let history = self.probe_history_seconds;
+        let history = self.probe_panel.history_seconds;
         // How far the scene's signals reach, which an automatic spectrum shows
         // four times over, for the harmonics a medium makes of them.
         let band_hz = self.runtime.active().map_or(0.0, |active| {
@@ -888,7 +888,7 @@ impl Playground {
                 TimeSignal::frequency_ceiling_hz,
             )
         });
-        let ids = self.probe_windows.iter().copied().collect::<Vec<_>>();
+        let ids = self.probe_panel.windows.iter().copied().collect::<Vec<_>>();
         for id in ids {
             let Some(probe) = self
                 .editor
@@ -899,21 +899,24 @@ impl Playground {
                 .find(|probe| probe.id == id)
                 .cloned()
             else {
-                self.probe_windows.remove(&id);
+                self.probe_panel.windows.remove(&id);
                 continue;
             };
             let point_samples = self
-                .probe_traces
+                .probe_recorders
+                .point_traces
                 .get(&id)
                 .map(|trace| trace.samples.iter().copied().collect::<Vec<_>>())
                 .unwrap_or_default();
             let curve_frames = self
-                .curve_probe_traces
+                .probe_recorders
+                .curve_traces
                 .get(&id)
                 .map(|trace| trace.records.iter().cloned().collect::<Vec<_>>())
                 .unwrap_or_default();
             let area_samples = self
-                .area_probe_traces
+                .probe_recorders
+                .area_traces
                 .get(&id)
                 .map(|trace| trace.records.iter().copied().collect::<Vec<_>>())
                 .unwrap_or_default();
@@ -926,7 +929,8 @@ impl Playground {
                 TopologyProbeTarget::AreaDisk { .. } | TopologyProbeTarget::AreaRegion(_)
             );
             let length = self
-                .probe_metrics
+                .probe_panel
+                .metrics
                 .get(&id)
                 .map_or(0.0, |(length, _)| *length);
             let length_of = |frame: &CurveProbeRecord| Self::curve_frame_length(frame, length);
@@ -954,7 +958,7 @@ impl Playground {
                     ..Default::default()
                 })
                 .collect::<Vec<_>>();
-            let status = self.probe_status.get(&id).cloned();
+            let status = self.probe_panel.status.get(&id).cloned();
             // The document holds what the readout shows; the view only where
             // its window sits.
             let stored = self.editor.document.readouts.probe(id);
@@ -969,7 +973,8 @@ impl Playground {
                 .filter(|_| is_point)
                 .map(|reference| self.transfer_input(reference));
             let mut view = self
-                .probe_views
+                .probe_panel
+                .views
                 .remove(&id)
                 .unwrap_or_else(|| ProbeViewState::new(stored));
             view.readout = stored;
@@ -1520,12 +1525,12 @@ impl Playground {
                 view.transfer = Default::default();
             }
             if !open {
-                self.probe_windows.remove(&id);
+                self.probe_panel.windows.remove(&id);
             }
             if let Some(edited) = edited_readout(stored, shown, view.readout) {
                 self.editor.document.readouts.set_probe(id, edited);
             }
-            self.probe_views.insert(id, view);
+            self.probe_panel.views.insert(id, view);
         }
         self.far_field_readout_window(ctx);
     }
@@ -1534,7 +1539,7 @@ impl Playground {
     /// 512 frames again at the next one (PR-12 of the 2026-10-20 review), as
     /// `clear_probe_trace` resumes a probe's from now.
     pub(super) fn clear_far_field_trace(&mut self) {
-        self.far_field_trace = FarFieldTrace {
+        self.probe_recorders.far_field = FarFieldTrace {
             records: Default::default(),
             last_time: self.simulated_time(),
         };
@@ -1548,16 +1553,17 @@ impl Playground {
             .active()
             .and_then(|active| active.far_field.as_ref())
             .and_then(|result| result.as_ref().err().cloned())
-            .or_else(|| self.far_field_refused.clone())
+            .or_else(|| self.probe_recorders.far_field_refused.clone())
     }
 
     pub(super) fn far_field_readout_window(&mut self, ctx: &egui::Context) {
-        if !self.far_field_window {
+        if !self.probe_panel.far_field_window {
             return;
         }
-        let history = self.probe_history_seconds;
+        let history = self.probe_panel.history_seconds;
         let frames = self
-            .far_field_trace
+            .probe_recorders
+            .far_field
             .records
             .iter()
             .cloned()
@@ -1585,14 +1591,19 @@ impl Playground {
             .collect::<Vec<_>>();
         let newest_time = frames.last().map(|frame| frame.time);
         let stored = self.editor.document.readouts.far_field;
-        self.far_field_view.readout = stored;
-        if self.far_field_view.live
+        self.probe_panel.far_field_view.readout = stored;
+        if self.probe_panel.far_field_view.live
             && let Some(time) = newest_time
         {
-            self.far_field_view.end_time = time;
+            self.probe_panel.far_field_view.end_time = time;
         }
-        self.far_field_view.readout.span = self.far_field_view.readout.span.clamp(0.02, history);
-        let shown = self.far_field_view.readout;
+        self.probe_panel.far_field_view.readout.span = self
+            .probe_panel
+            .far_field_view
+            .readout
+            .span
+            .clamp(0.02, history);
+        let shown = self.probe_panel.far_field_view.readout;
         let status = self.far_field_status();
         let recording = self.far_field_recording();
         let mut open = true;
@@ -1605,18 +1616,21 @@ impl Playground {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new("Live").selected(self.far_field_view.live))
+                        .add(
+                            egui::Button::new("Live")
+                                .selected(self.probe_panel.far_field_view.live),
+                        )
                         .clicked()
                     {
-                        self.far_field_view.live = true;
+                        self.probe_panel.far_field_view.live = true;
                         if let Some(time) = newest_time {
-                            self.far_field_view.end_time = time;
+                            self.probe_panel.far_field_view.end_time = time;
                         }
                     }
                     let active = [
-                        self.far_field_view.readout.far_waterfall,
-                        self.far_field_view.readout.far_polar,
-                        self.far_field_view.readout.far_power,
+                        self.probe_panel.far_field_view.readout.far_waterfall,
+                        self.probe_panel.far_field_view.readout.far_polar,
+                        self.probe_panel.far_field_view.readout.far_power,
                     ]
                     .into_iter()
                     .filter(|enabled| *enabled)
@@ -1628,25 +1642,25 @@ impl Playground {
                         )
                         .ui(ui, |ui| {
                             ui.checkbox(
-                                &mut self.far_field_view.readout.far_waterfall,
+                                &mut self.probe_panel.far_field_view.readout.far_waterfall,
                                 "Waterfall",
                             );
                             ui.checkbox(
-                                &mut self.far_field_view.readout.far_polar,
+                                &mut self.probe_panel.far_field_view.readout.far_polar,
                                 "Polar patterns",
                             );
                             ui.checkbox(
-                                &mut self.far_field_view.readout.far_power,
+                                &mut self.probe_panel.far_field_view.readout.far_power,
                                 "Radiated power",
                             )
                             .on_hover_text(
                                 "Directional intensity integrated over observation angle",
                             );
                         });
-                    if self.far_field_view.readout.far_waterfall {
+                    if self.probe_panel.far_field_view.readout.far_waterfall {
                         ui.add(
                             egui::Slider::new(
-                                &mut self.far_field_view.readout.waterfall_gain,
+                                &mut self.probe_panel.far_field_view.readout.waterfall_gain,
                                 0.2..=5.0,
                             )
                             .logarithmic(true)
@@ -1670,40 +1684,43 @@ impl Playground {
                         format!("Recording the delay window · {:.0}%", recorded * 100.0),
                     );
                 }
-                if self.far_field_view.readout.far_waterfall {
+                if self.probe_panel.far_field_view.readout.far_waterfall {
                     Self::far_field_waterfall(
                         ui,
                         &frames,
                         &times,
-                        &mut self.far_field_view,
+                        &mut self.probe_panel.far_field_view,
                         history,
                     );
                 }
-                if self.far_field_view.readout.far_polar {
+                if self.probe_panel.far_field_view.readout.far_polar {
                     let instantaneous = frames
                         .iter()
                         .min_by(|a, b| {
-                            (a.time - self.far_field_view.end_time)
+                            (a.time - self.probe_panel.far_field_view.end_time)
                                 .abs()
-                                .total_cmp(&(b.time - self.far_field_view.end_time).abs())
+                                .total_cmp(
+                                    &(b.time - self.probe_panel.far_field_view.end_time).abs(),
+                                )
                         })
                         .map(|frame| frame.intensity.clone())
                         .unwrap_or_default();
-                    let averaged = Self::far_field_average(&frames, &times, &self.far_field_view);
+                    let averaged =
+                        Self::far_field_average(&frames, &times, &self.probe_panel.far_field_view);
                     ui.small("Relative radiation pattern · 40 dB");
                     ui.columns(2, |columns| {
                         Self::far_field_polar(&mut columns[0], "Instantaneous", &instantaneous);
                         Self::far_field_polar(&mut columns[1], "Time-averaged", &averaged);
                     });
                 }
-                if self.far_field_view.readout.far_power {
+                if self.probe_panel.far_field_view.readout.far_power {
                     Self::probe_plot(
                         ui,
                         "Radiated power",
                         &power,
                         |sample| sample.displacement,
                         GOLD,
-                        &mut self.far_field_view,
+                        &mut self.probe_panel.far_field_view,
                         history,
                     );
                 }
@@ -1714,10 +1731,11 @@ impl Playground {
         if clear {
             self.clear_far_field_trace();
         }
-        if let Some(edited) = edited_readout(stored, shown, self.far_field_view.readout) {
+        if let Some(edited) = edited_readout(stored, shown, self.probe_panel.far_field_view.readout)
+        {
             self.editor.document.readouts.far_field = edited;
         }
-        self.far_field_window = open;
+        self.probe_panel.far_field_window = open;
     }
 }
 

@@ -12,7 +12,7 @@ use super::*;
 
 impl Playground {
     pub(super) fn transform_gizmo(&self, r: Rect) -> Option<(Point2, Pos2, f32, f32, f32)> {
-        if self.draw.is_some() || self.pulse_mode || self.probe_mode.is_some() {
+        if self.draw.is_some() || self.pulse_mode || self.probe_panel.placement.is_some() {
             return None;
         }
         let selected = self.selection.spans()?;
@@ -174,7 +174,7 @@ impl Playground {
                 .filter(|region| pending.choices.contains(region))
                 .map(|_| egui::CursorIcon::PointingHand);
         }
-        (self.draw.is_some() || self.pulse_mode || self.probe_mode.is_some())
+        (self.draw.is_some() || self.pulse_mode || self.probe_panel.placement.is_some())
             .then_some(egui::CursorIcon::Crosshair)
     }
 

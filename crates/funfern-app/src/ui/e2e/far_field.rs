@@ -74,7 +74,7 @@ pub(super) fn far_field_document(start: f64) -> TopologyDocument {
 /// twin's (1.4e-7 s).
 pub(super) fn judge(state: &Playground, twin: &FarFieldTwin) -> Result<String, String> {
     let (tolerance, stamp_bound) = (4.0e-5, 2.0e-6);
-    let records = &state.far_field_trace.records;
+    let records = &state.probe_recorders.far_field.records;
     if records.len() < 60 {
         return Err(format!("the far field holds {} records", records.len()));
     }

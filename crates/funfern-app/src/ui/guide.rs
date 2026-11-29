@@ -362,7 +362,7 @@ pub(super) static STEPS: [GuideStep; 10] = [
         checklist: &[],
         done: |state| {
             state.editor.document.model.probes.len() > state.guide.baseline.probes
-                && !state.probe_windows.is_empty()
+                && !state.probe_panel.windows.is_empty()
         },
     },
     GuideStep {
@@ -1337,7 +1337,7 @@ mod tests {
                     TopologyProbeTarget::Point(Point2::new(0.6, 0.6)),
                 )
                 .unwrap();
-            state.probe_windows.insert(id);
+            state.probe_panel.windows.insert(id);
         });
         expect_step(&mut state, 9, &|state| {
             state.examples_open = true;

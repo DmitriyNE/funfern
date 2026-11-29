@@ -9,7 +9,7 @@ use crate::topology_runtime::{TopologyProbeCompilation, TopologyProbeStencil};
 use crate::topology_viewport::TopologySpanTarget;
 use crate::wave_gpu::PointProbeRecord;
 use bevy::prelude::*;
-use bevy_egui::egui::{self, Color32, Pos2, Rect};
+use bevy_egui::egui::{self, Pos2, Rect};
 use funfern_core::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,19 +52,6 @@ impl Playground {
             viewport,
         );
         Some(Rect::from_min_max(min, max))
-    }
-    /// Colour rule shared by markers and labels: a probe that is not recording
-    /// reads grey, one that failed to compile reads red. Off first: a disabled
-    /// probe carries a "Recording is off" status too, and read as red behind
-    /// it (UI-30 of the 2026-10-20 review).
-    pub(super) fn probe_color(&self, probe: &TopologyProbeDefinition) -> Color32 {
-        if !probe.enabled {
-            Color32::from_rgb(112, 130, 143)
-        } else if self.probe_status.contains_key(&probe.id) {
-            RED
-        } else {
-            Color32::from_rgb(probe.color[0], probe.color[1], probe.color[2])
-        }
     }
     /// The drawn path of a boundary probe, in the target's own span order.
     pub(super) fn boundary_probe_polyline(
@@ -125,7 +112,7 @@ impl Playground {
                 Self::polyline_midpoint(&self.boundary_probe_polyline(target))
             }
             TopologyProbeTarget::AreaDisk { center, .. } => Some(*center),
-            TopologyProbeTarget::AreaRegion(_) => self.probe_anchors.get(&probe.id).copied(),
+            TopologyProbeTarget::AreaRegion(_) => self.probe_panel.anchors.get(&probe.id).copied(),
         }
     }
     /// Topmost probe under the pointer. Later probes win, matching the draw order.
@@ -175,7 +162,7 @@ impl Playground {
                     }
                 }
                 TopologyProbeTarget::AreaRegion(_) => {
-                    let anchor = self.probe_anchors.get(&probe.id).copied()?;
+                    let anchor = self.probe_panel.anchors.get(&probe.id).copied()?;
                     (self.camera.screen(anchor, viewport).distance(point)
                         <= self.hit_tolerance(15.0))
                     .then_some(ProbeHit::AreaRegion(probe.id))
@@ -276,14 +263,8 @@ impl Playground {
             .iter()
             .map(|probe| probe.id)
             .collect::<BTreeSet<_>>();
-        self.probe_status.retain(|id, _| ids.contains(id));
-        self.probe_metrics.retain(|id, _| ids.contains(id));
-        self.probe_traces.retain(|id, _| ids.contains(id));
-        self.curve_probe_traces.retain(|id, _| ids.contains(id));
-        self.area_probe_traces.retain(|id, _| ids.contains(id));
-        self.probe_views.retain(|id, _| ids.contains(id));
-        self.probe_windows.retain(|id| ids.contains(id));
-        self.probe_anchors.retain(|id, _| ids.contains(id));
+        self.probe_recorders.retain(&ids);
+        self.probe_panel.retain(&ids);
         // Compilation status and path metrics mirror a committed candidate, so
         // they change only when one is published or the probe set moves. Region
         // anchors come from the compiled geometry instead, which is why the
@@ -292,16 +273,16 @@ impl Playground {
             self.runtime.active().map(|active| active.bundle.token),
             self.editor.revision,
         );
-        if self.probe_metadata_token == Some(token) {
+        if self.probe_panel.metadata_token == Some(token) {
             return;
         }
-        self.probe_metadata_token = Some(token);
+        self.probe_panel.metadata_token = Some(token);
         let scene = self
             .editor
             .compiled_draft
             .as_ref()
             .unwrap_or(&self.editor.compiled_accepted);
-        self.probe_anchors = self
+        self.probe_panel.anchors = self
             .editor
             .document
             .model
@@ -320,7 +301,7 @@ impl Playground {
         for compiled in active.probes.iter() {
             match &compiled.result {
                 TopologyProbeCompilation::Ready(stencil) => {
-                    self.probe_status.remove(&compiled.id);
+                    self.probe_panel.status.remove(&compiled.id);
                     if let TopologyProbeStencil::Boundary(samples) = stencil.as_ref() {
                         let closed = self.boundary_probe_is_closed(compiled.id);
                         // A loop's samples start and end on its seam, so the
@@ -329,21 +310,25 @@ impl Playground {
                         for pair in samples.windows(2) {
                             length += (pair[1].point - pair[0].point).norm();
                         }
-                        self.probe_metrics.insert(compiled.id, (length, closed));
+                        self.probe_panel
+                            .metrics
+                            .insert(compiled.id, (length, closed));
                     }
                 }
                 TopologyProbeCompilation::Failed(reason) => {
-                    self.probe_status.insert(compiled.id, reason.clone());
+                    self.probe_panel.status.insert(compiled.id, reason.clone());
                 }
                 TopologyProbeCompilation::Disabled => {
-                    self.probe_status
+                    self.probe_panel
+                        .status
                         .insert(compiled.id, "Recording is off".into());
                 }
             }
         }
         for probe in &self.editor.document.model.probes {
             if let TopologyProbeTarget::Segment { start, end, .. } = probe.target {
-                self.probe_metrics
+                self.probe_panel
+                    .metrics
                     .insert(probe.id, ((end - start).norm(), false));
             }
         }
@@ -386,16 +371,16 @@ impl Playground {
     /// clock that went back.
     pub(super) fn clear_probe_trace(&mut self, id: ProbeId) {
         let now = self.simulated_time();
-        let point = self.probe_traces.entry(id).or_default();
+        let point = self.probe_recorders.point_traces.entry(id).or_default();
         point.samples.clear();
         point.last_time = now;
-        let curve = self.curve_probe_traces.entry(id).or_default();
+        let curve = self.probe_recorders.curve_traces.entry(id).or_default();
         curve.records.clear();
         curve.last_time = now;
-        let area = self.area_probe_traces.entry(id).or_default();
+        let area = self.probe_recorders.area_traces.entry(id).or_default();
         area.records.clear();
         area.last_time = now;
-        if let Some(view) = self.probe_views.get_mut(&id) {
+        if let Some(view) = self.probe_panel.views.get_mut(&id) {
             view.spectra = Default::default();
             view.transfer = Default::default();
         }
@@ -438,13 +423,20 @@ mod tests {
             target: TopologyProbeTarget::AreaRegion(BACKGROUND_REGION),
         };
         state
-            .probe_status
+            .probe_panel
+            .status
             .insert(probe.id, "Recording is off".into());
-        assert_eq!(state.probe_color(&probe), Color32::from_rgb(112, 130, 143));
+        assert_eq!(
+            state.probe_panel.color(&probe),
+            Color32::from_rgb(112, 130, 143)
+        );
         let mut failed = probe.clone();
         failed.enabled = true;
-        state.probe_status.insert(failed.id, "no such span".into());
-        assert_eq!(state.probe_color(&failed), RED);
+        state
+            .probe_panel
+            .status
+            .insert(failed.id, "no such span".into());
+        assert_eq!(state.probe_panel.color(&failed), RED);
     }
     use crate::topology_editor::{
         ClosedCurvePurpose, TopologyAcceptance, TopologyBoundaryProbeTarget, TopologyProbeTarget,
@@ -469,7 +461,7 @@ mod tests {
         let inside = Point2::new(-0.5, 0.3);
         let drawn = state.draft_region_at(inside).unwrap();
         assert_ne!(Some(drawn), state.region_at(inside), "not meshed yet");
-        state.probe_mode = Some(ProbePlacement::Region);
+        state.probe_panel.placement = Some(ProbePlacement::Region);
         state.probe_placement_click(inside, false);
         assert_eq!(
             state
@@ -818,7 +810,10 @@ mod tests {
             );
         };
         let mut state = Playground {
-            probe_mode: Some(ProbePlacement::Point),
+            probe_panel: ProbePanel {
+                placement: Some(ProbePlacement::Point),
+                ..ProbePanel::default()
+            },
             camera: ViewCamera {
                 scale: 400.0,
                 ..ViewCamera::default()
@@ -833,7 +828,7 @@ mod tests {
         };
         at(placed, 0.10, -0.25);
 
-        state.probe_mode = Some(ProbePlacement::Segment { start: None });
+        state.probe_panel.placement = Some(ProbePlacement::Segment { start: None });
         state.probe_placement_click(Point2::new(-0.312, 0.081), true);
         state.probe_placement_click(Point2::new(0.446, -0.377), true);
         let TopologyProbeTarget::Segment { start, end, .. } = state
@@ -853,7 +848,7 @@ mod tests {
 
         // The rim click lands at a distance of 0.3111…, which is no multiple of
         // the grid; snapping the point rather than the radius would keep it.
-        state.probe_mode = Some(ProbePlacement::Disk { center: None });
+        state.probe_panel.placement = Some(ProbePlacement::Disk { center: None });
         state.probe_placement_click(Point2::new(0.019, -0.022), true);
         state.probe_placement_click(Point2::new(0.244, 0.193), true);
         let TopologyProbeTarget::AreaDisk { center, radius } =
@@ -866,7 +861,7 @@ mod tests {
         assert!(radius >= step);
 
         // Without the modifier nothing moves.
-        state.probe_mode = Some(ProbePlacement::Point);
+        state.probe_panel.placement = Some(ProbePlacement::Point);
         state.probe_placement_click(Point2::new(0.117, -0.233), false);
         let TopologyProbeTarget::Point(loose) =
             state.editor.document.model.probes.last().unwrap().target

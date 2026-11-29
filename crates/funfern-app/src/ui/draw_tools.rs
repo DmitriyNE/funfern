@@ -270,7 +270,7 @@ impl Playground {
             .iter()
             .find(|curve| curve.id == id)
         {
-            self.selected_probe = None;
+            self.probe_panel.selected = None;
             self.selection = TopologySelection::Spans(
                 curve
                     .spans
@@ -287,7 +287,7 @@ impl Playground {
         if self.interaction_in_progress() {
             return None;
         }
-        if self.selected_probe.is_some() {
+        if self.probe_panel.selected.is_some() {
             return Some(DeletionOffer {
                 label: "Delete probe",
                 hover: "Delete the selected probe",
@@ -331,11 +331,11 @@ impl Playground {
         if self.interaction_in_progress() {
             return;
         }
-        if let Some(probe) = self.selected_probe {
+        if let Some(probe) = self.probe_panel.selected {
             match self.editor.delete_probe(probe) {
                 Ok(()) => {
-                    self.selected_probe = None;
-                    self.probe_windows.remove(&probe);
+                    self.probe_panel.selected = None;
+                    self.probe_panel.windows.remove(&probe);
                 }
                 Err(error) => self.message = error,
             }
@@ -811,7 +811,7 @@ mod tests {
             ..Playground::default()
         };
         let probe = state.editor.document.model.probes[0].id;
-        state.selected_probe = Some(probe);
+        state.probe_panel.selected = Some(probe);
         let curves = state.editor.document.model.draft.geometry.curves.len();
         state.begin_draw(DrawTool::Rectangle);
         for point in [Point2::new(0.537, 0.562), Point2::new(0.873, 0.818)] {
@@ -823,7 +823,7 @@ mod tests {
             "the rectangle was refused: {}",
             state.message
         );
-        assert_eq!(state.selected_probe, None);
+        assert_eq!(state.probe_panel.selected, None);
         assert_eq!(
             state.deletion_offer().map(|offer| offer.label),
             Some("Delete curve")
@@ -838,7 +838,7 @@ mod tests {
         assert_eq!(state.editor.document.model.probes.len(), 1);
 
         // From the Features list.
-        state.selected_probe = Some(probe);
+        state.probe_panel.selected = Some(probe);
         let context = egui::Context::default();
         context.enable_accesskit();
         let mut time = 0.0;
@@ -865,7 +865,7 @@ mod tests {
             .find(|widget| widget.label.starts_with("Closed curve"))
             .expect("the scene's loop is listed");
         pass(&mut state, super::super::test_support::click(curve));
-        assert_eq!(state.selected_probe, None);
+        assert_eq!(state.probe_panel.selected, None);
         assert!(matches!(state.selection, TopologySelection::Spans(_)));
     }
 
@@ -1353,7 +1353,7 @@ mod tests {
             for _ in 0..2 {
                 time = viewport_click(&mut state, &context, time, egui::Modifiers::NONE, at);
             }
-            assert_eq!(state.far_field_window, shown, "shown {shown}");
+            assert_eq!(state.probe_panel.far_field_window, shown, "shown {shown}");
             assert_eq!(
                 controls(&state),
                 before + usize::from(!shown),
@@ -1376,7 +1376,7 @@ mod tests {
             if pulse {
                 state.pulse_mode = true;
             } else {
-                state.probe_mode = Some(super::super::ProbePlacement::Point);
+                state.probe_panel.placement = Some(super::super::ProbePlacement::Point);
             }
             let from = state.camera.screen(Point2::new(0.0, 0.25), viewport());
             let none = egui::Modifiers::NONE;
@@ -1402,7 +1402,7 @@ mod tests {
             assert_eq!(state.editor.history_len(), history, "pulse {pulse}");
             assert!(state.drag.is_none() && !state.editor.editing());
             assert_eq!(state.pulse_mode, pulse);
-            assert_eq!(state.probe_mode.is_some(), !pulse);
+            assert_eq!(state.probe_panel.placement.is_some(), !pulse);
         }
     }
 
@@ -1442,7 +1442,7 @@ mod tests {
         let mut state = with_baffles(&[]);
         super::super::test_support::activate(&mut state);
         let context = viewport_context(&mut state);
-        state.probe_mode = Some(super::super::ProbePlacement::Segment { start: None });
+        state.probe_panel.placement = Some(super::super::ProbePlacement::Segment { start: None });
         let start = state.camera.screen(Point2::new(-0.3, 0.1), viewport());
         let time = viewport_click(&mut state, &context, 1.0, egui::Modifiers::NONE, start);
         let mut time = time + 1.0;
@@ -1490,10 +1490,10 @@ mod tests {
         state.toggle_probe_mode(super::super::ProbePlacement::Point);
         state.toggle_pulse_mode();
         state.begin_draw(DrawTool::Rectangle);
-        assert!(!state.pulse_mode && state.probe_mode.is_none());
+        assert!(!state.pulse_mode && state.probe_panel.placement.is_none());
         state.toggle_probe_mode(super::super::ProbePlacement::Point);
         state.begin_draw(DrawTool::Rectangle);
-        assert!(state.probe_mode.is_none());
+        assert!(state.probe_panel.placement.is_none());
         let far = state.camera.screen(Point2::new(-0.3, -0.2), viewport());
         let time = viewport_click(
             &mut state,

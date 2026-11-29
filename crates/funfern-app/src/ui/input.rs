@@ -146,14 +146,14 @@ impl Playground {
         if response.double_clicked()
             && self.draw.is_none()
             && !self.pulse_mode
-            && self.probe_mode.is_none()
+            && self.probe_panel.placement.is_none()
             && let Some(pos) = pointer
         {
             // The same lookup a single click uses, so a double click honours the
             // View visibility toggles and opens the probe on top rather than the
             // one underneath.
             if let Some(hit) = self.hit_probe(pos, r) {
-                self.probe_windows.insert(hit.id());
+                self.probe_panel.windows.insert(hit.id());
                 return;
             }
             // Only as drawn: a contour hidden in View took a double click
@@ -168,7 +168,7 @@ impl Playground {
                 .into_iter()
                 .fold(f32::INFINITY, f32::min);
                 if contour.expand(9.0).contains(pos) && distance <= 9.0 {
-                    self.far_field_window = true;
+                    self.probe_panel.far_field_window = true;
                     return;
                 }
             }
@@ -219,7 +219,7 @@ impl Playground {
             }
             return;
         }
-        if self.probe_mode.is_some() {
+        if self.probe_panel.placement.is_some() {
             if response.clicked()
                 && let Some(pos) = pointer
             {
@@ -238,12 +238,12 @@ impl Playground {
             && let Some(grab) = press
         {
             if let Some(hit) = self.hit_probe(grab, r) {
-                self.selected_probe = Some(hit.id());
+                self.probe_panel.selected = Some(hit.id());
                 self.selection = TopologySelection::None;
             } else if let Some(hit) =
                 self.topology_hit(ScreenPoint::new(grab.x as f64, grab.y as f64), r)
             {
-                self.selected_probe = None;
+                self.probe_panel.selected = None;
                 self.selection.apply_hit(
                     &self.editor.document.model.draft.geometry,
                     hit,
@@ -318,7 +318,7 @@ impl Playground {
                     return;
                 }
                 if let Some(hit) = self.hit_probe(grab, r) {
-                    self.selected_probe = Some(hit.id());
+                    self.probe_panel.selected = Some(hit.id());
                     self.selection = TopologySelection::None;
                     if hit.draggable()
                         && let Some(original) = self
@@ -342,7 +342,7 @@ impl Playground {
                 // A corner of the outer rectangle outranks the two sides that
                 // meet there, so both a corner and a side drag stay reachable.
                 if let Some(index) = self.hit_domain_corner(grab, r) {
-                    self.selected_probe = None;
+                    self.probe_panel.selected = None;
                     self.selection = TopologySelection::Spans(
                         [
                             TopologySpanTarget::Outer(OuterSide::ALL[index]),
@@ -365,7 +365,7 @@ impl Playground {
                 }
                 let hit = self.topology_hit(screen, r);
                 if let Some(hit) = hit {
-                    self.selected_probe = None;
+                    self.probe_panel.selected = None;
                     let shift = ui.input(|i| i.modifiers.shift);
                     if !Self::drag_starts_inside_span_selection(&self.selection, hit) {
                         self.selection.apply_hit(
@@ -414,7 +414,7 @@ impl Playground {
                 } else {
                     // A marquee selects spans, as a click on empty canvas
                     // clears, so a selected probe goes either way.
-                    self.selected_probe = None;
+                    self.probe_panel.selected = None;
                     let base = self.selection.spans().cloned().unwrap_or_default();
                     self.drag = Some(DragGesture::Marquee {
                         start: pos,
@@ -739,13 +739,13 @@ impl Playground {
         if response.clicked() && self.drag.is_none() {
             if let Some(pos) = pointer {
                 if let Some(hit) = self.hit_probe(pos, r) {
-                    self.selected_probe = Some(hit.id());
+                    self.probe_panel.selected = Some(hit.id());
                     self.selection = TopologySelection::None;
                     return;
                 }
                 let hit = self.topology_hit(ScreenPoint::new(pos.x as f64, pos.y as f64), r);
                 if let Some(hit) = hit {
-                    self.selected_probe = None;
+                    self.probe_panel.selected = None;
                     self.selection.apply_hit(
                         &self.editor.document.model.draft.geometry,
                         hit,
@@ -754,7 +754,7 @@ impl Playground {
                     );
                 } else {
                     self.selection = TopologySelection::None;
-                    self.selected_probe = None;
+                    self.probe_panel.selected = None;
                     let point = self.camera.world(pos, r);
                     if let Some(index) = self.draft_face_assignment_at(point) {
                         self.select_face(index);

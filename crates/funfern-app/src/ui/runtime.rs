@@ -128,7 +128,7 @@ impl Playground {
         self.sim_time_step = 0.0;
         self.accumulator = 0.0;
         self.step_backlog = 0;
-        self.probe_upload = None;
+        self.probe_recorders.upload = None;
         self.restart_probe_traces();
         self.clear_exposures();
         // The arrow lattices are the outgoing scene's: kept, they were drawn
@@ -916,8 +916,12 @@ impl Playground {
                         } else if let Some(snapshot) = request.handed_over_at() {
                             // The recorders are set up for the target later
                             // this frame, so the upload still names the source.
-                            let source = self.probe_upload.map_or(0, |upload| upload.generation);
-                            self.take_traces_back_to(source, self.simulated_time_at(snapshot));
+                            let source = self
+                                .probe_recorders
+                                .upload
+                                .map_or(0, |upload| upload.generation);
+                            self.probe_recorders
+                                .take_back_to(source, self.simulated_time_at(snapshot));
                         }
                         self.restart_exposures_after_handoff(upload.fresh);
                         self.amr.published(&active);
@@ -1049,7 +1053,11 @@ impl Playground {
         self.report_recorder_failure(request.stats().recorder_pipeline_failed());
         if self.coordinator.uploading.is_none()
             && let Some(active) = self.runtime.active().cloned()
-            && probes_need_upload(self.probe_upload, active.bundle.token, request.generation())
+            && probes_need_upload(
+                self.probe_recorders.upload,
+                active.bundle.token,
+                request.generation(),
+            )
             && let Some(source) = RecorderSource::of(&active, request)
         {
             self.configure_probes(recorders, assets, commands, &active, source);
