@@ -78,8 +78,8 @@ impl Playground {
     pub(super) fn diagnostics_warning(&self) -> bool {
         self.runtime.last_error().is_some()
             || self.adaptation.error.is_some()
-            || self.unseen_error
-            || self.background_failed
+            || self.event_log.unseen_error
+            || self.event_log.background_failed
     }
     /// Appends what each transient channel says, the moment it changes. Every
     /// one of them is overwritten by whatever happens next - a status line by
@@ -89,88 +89,49 @@ impl Playground {
     /// the two dozen places that set them is what makes the log complete.
     pub(super) fn record_events(&mut self, now: f64) {
         let status = (!self.message.is_empty()).then(|| self.message.clone());
-        if status != self.logged_status {
-            self.logged_status = status.clone();
+        if status != self.event_log.logged_status {
+            self.event_log.logged_status = status.clone();
             if let Some(text) = status {
-                self.push_event(now, EventSource::Status, text);
+                self.event_log.push(now, EventSource::Status, text);
             }
         }
         let preparation = self.runtime.last_error().map(|error| error.to_string());
-        if preparation != self.logged_preparation {
-            self.logged_preparation = preparation.clone();
+        if preparation != self.event_log.logged_preparation {
+            self.event_log.logged_preparation = preparation.clone();
             if let Some(text) = preparation {
-                self.push_event(now, EventSource::Preparation, text);
+                self.event_log.push(now, EventSource::Preparation, text);
             }
         }
         let adaptation = self.adaptation.error.clone();
-        if adaptation != self.logged_adaptation {
-            self.logged_adaptation = adaptation.clone();
+        if adaptation != self.event_log.logged_adaptation {
+            self.event_log.logged_adaptation = adaptation.clone();
             if let Some(text) = adaptation {
-                self.push_event(now, EventSource::Adaptation, text);
+                self.event_log.push(now, EventSource::Adaptation, text);
             }
         }
-        for text in std::mem::take(&mut self.pending_repairs) {
-            self.push_event(now, EventSource::Repair, text);
+        for text in std::mem::take(&mut self.event_log.pending_repairs) {
+            self.event_log.push(now, EventSource::Repair, text);
         }
         // The frame's painted field fell back to the linear `Q/M`, a
         // different field from the one the solver steps; nothing said so
         // (UI-19 of the 2026-10-20 review). Repeats merge into one entry.
         if std::mem::take(&mut self.field_display.fell_back) {
-            self.push_event(
+            self.event_log.push(
                 now,
                 EventSource::Display,
                 "The painted field fell back to the linear Q/M: its field-law map failed".into(),
             );
         }
-        self.note_background_failure(now, browser_background_failure());
+        self.event_log
+            .note_background_failure(now, browser_background_failure());
     }
 
-    /// A browser background worker that aborted is gone for good: the pool
-    /// does not replace it, and only a defect or the page's memory stops
-    /// one. It is logged once and keeps the diagnostics warning lit, where
-    /// the status line alone showed it as idle (RT-15 of the 2026-10-20
-    /// review).
-    pub(super) fn note_background_failure(&mut self, now: f64, failure: Option<&'static str>) {
-        if let Some(text) = failure
-            && !self.background_failed
-        {
-            self.background_failed = true;
-            self.push_event(now, EventSource::Worker, text.into());
-        }
-    }
-    pub(super) fn push_event(&mut self, now: f64, source: EventSource, text: String) {
-        if let Some(last) = self.events.back_mut()
-            && last.source == source
-            && last.text == text
-        {
-            last.repeats += 1;
-            last.time = now;
-            // A repeat is the error again: merged into its entry, it left
-            // the marker dark (UI-24 of the 2026-10-20 review).
-            if source.error() {
-                self.unseen_error = true;
-            }
-            return;
-        }
-        if self.events.len() == EVENT_LOG_ENTRIES {
-            self.events.pop_front();
-        }
-        self.events.push_back(EventEntry {
-            time: now,
-            source,
-            text,
-            repeats: 1,
-        });
-        if source.error() {
-            self.unseen_error = true;
-        }
-    }
     pub(super) fn summary_line(&self) -> String {
         let active = self.runtime.active();
         format!(
             "{:.0} fps · {:.0} steps/s · {} dofs · {} elements · dt {}",
-            1000.0 / self.frame_ms.max(0.01),
-            self.steps_per_second,
+            1000.0 / self.pacing.frame_ms.max(0.01),
+            self.pacing.steps_per_second,
             active.map_or(0, |v| v.operator.degrees_of_freedom()),
             active.map_or(0, |v| v.mesh.triangles.len()),
             if active.is_some() {
@@ -185,11 +146,11 @@ impl Playground {
     /// review).
     pub(super) fn keep_diagnostics(&mut self, now: f64) {
         self.record_events(now);
-        if self.frame_ms.is_finite() && self.frame_ms > 0.0 {
-            if self.frame_history.len() == FRAME_HISTORY {
-                self.frame_history.pop_front();
+        if self.pacing.frame_ms.is_finite() && self.pacing.frame_ms > 0.0 {
+            if self.pacing.frame_history.len() == FRAME_HISTORY {
+                self.pacing.frame_history.pop_front();
             }
-            self.frame_history.push_back(self.frame_ms);
+            self.pacing.frame_history.push_back(self.pacing.frame_ms);
         }
     }
 
@@ -199,11 +160,11 @@ impl Playground {
     /// adaptation error lights the status marker and keeps it lit until this
     /// is opened, rather than opening it; an ordinary rebuild does neither.
     pub(super) fn diagnostics_window(&mut self, ctx: &egui::Context) {
-        if !self.diagnostics_open {
+        if !self.event_log.window_open {
             return;
         }
         // Open is seen: the log below holds whatever lit the marker.
-        self.unseen_error = false;
+        self.event_log.unseen_error = false;
         let mut open = true;
         egui::Window::new("Performance diagnostics")
             .open(&mut open)
@@ -225,7 +186,7 @@ impl Playground {
                     self.solver_section(ui);
                 });
             });
-        self.diagnostics_open = open;
+        self.event_log.window_open = open;
     }
     /// The `?` beside a place where formulas are typed.
     pub(super) fn formula_help_toggle(&mut self, ui: &mut egui::Ui) {
@@ -467,13 +428,13 @@ impl Playground {
             .show(ui, |ui| {
                 ui.label(format!(
                     "{:.2} ms · {:.0} px/unit",
-                    self.frame_ms, self.camera.scale
+                    self.pacing.frame_ms, self.camera.scale
                 ));
-                let samples = self.frame_history.len();
-                let peak = self.frame_history.iter().copied().fold(0.0_f32, f32::max);
+                let samples = self.pacing.frame_history.len();
+                let peak = self.pacing.frame_history.iter().copied().fold(0.0_f32, f32::max);
                 let average =
-                    self.frame_history.iter().sum::<f32>() / self.frame_history.len().max(1) as f32;
-                let mut ordered = self.frame_history.iter().copied().collect::<Vec<_>>();
+                    self.pacing.frame_history.iter().sum::<f32>() / self.pacing.frame_history.len().max(1) as f32;
+                let mut ordered = self.pacing.frame_history.iter().copied().collect::<Vec<_>>();
                 ordered.sort_by(f32::total_cmp);
                 let p95 = ordered
                     .get(((samples as f32 * 0.95).ceil() as usize).saturating_sub(1))
@@ -488,7 +449,7 @@ impl Playground {
                 painter.rect_filled(rect, 3.0, Color32::from_rgb(10, 16, 22));
                 if samples > 1 && peak > 0.0 {
                     let points = self
-                        .frame_history
+                        .pacing.frame_history
                         .iter()
                         .enumerate()
                         .map(|(index, value)| {
@@ -671,12 +632,12 @@ impl Playground {
                 } else if self.coordinator.gpu_upload_preparation.is_some() {
                     ui.label(format!(
                         "GPU buffers ready · draining {} requested steps",
-                        self.step_backlog
+                        self.device_status.step_backlog
                     ));
                 } else if self.runtime.ready().is_some() {
                     ui.label(format!(
                         "Candidate ready · draining {} requested steps",
-                        self.step_backlog
+                        self.device_status.step_backlog
                     ));
                 } else if self.preparation_in_progress() {
                     ui.label("Preparing a candidate on the CPU");
@@ -684,7 +645,7 @@ impl Playground {
                     ui.label("Idle");
                 }
                 ui.small("The committed field keeps running until a candidate is acknowledged.");
-                match &self.last_handoff {
+                match &self.handoff.last {
                     Some(record) => {
                         ui.small(format!(
                             "Last handoff: prepare {:.1} ms · pack {:.1} ms · drain {:.1} ms · upload {:.1} ms",
@@ -756,13 +717,14 @@ impl Playground {
             .show(ui, |ui| {
                 ui.label(format!(
                     "GPU {} · {} dispatches",
-                    self.gpu_status, self.gpu_dispatches
+                    self.device_status.status, self.device_status.dispatches
                 ));
                 match self.runtime.active() {
                     Some(active) => {
                         let dt = self.solver_time_step();
                         let solver_bytes = self
-                            .canonical_gpu_bytes
+                            .device_status
+                            .steady_bytes
                             .unwrap_or_else(|| active.operator.estimated_gpu_bytes());
                         ui.small(format!(
                             "{} dofs · {:.2} MiB canonical solver storage",
@@ -771,8 +733,8 @@ impl Playground {
                         ));
                         ui.small(format!(
                             "dt {dt:.3e} · {:.0} steps/s · {:.2} simulated s per wall s",
-                            self.steps_per_second,
-                            self.steps_per_second * dt,
+                            self.pacing.steps_per_second,
+                            self.pacing.steps_per_second * dt,
                         ));
                         ui.small(format!(
                             "Simulated time {:.4} s · {} completed steps",
@@ -800,7 +762,7 @@ impl Playground {
                     self.runtime.ready().is_some() || self.coordinator.uploading.is_some();
                 ui.small(format!(
                     "Backlog {} steps · {} per frame ceiling · scheduling {}",
-                    self.step_backlog,
+                    self.device_status.step_backlog,
                     MAX_STEPS_PER_FRAME,
                     if withheld {
                         "withheld for a pending handoff"
@@ -828,7 +790,7 @@ impl Playground {
                         .on_hover_text("Forget every entry below")
                         .clicked()
                     {
-                        self.events.clear();
+                        self.event_log.entries.clear();
                     }
                     if ui
                         .small_button("Copy")
@@ -836,16 +798,20 @@ impl Playground {
                         .clicked()
                     {
                         let text = self
-                            .events
+                            .event_log
+                            .entries
                             .iter()
                             .map(event_line)
                             .collect::<Vec<_>>()
                             .join("\n");
                         ui.ctx().copy_text(text);
                     }
-                    ui.weak(format!("{} of {EVENT_LOG_ENTRIES}", self.events.len()));
+                    ui.weak(format!(
+                        "{} of {EVENT_LOG_ENTRIES}",
+                        self.event_log.entries.len()
+                    ));
                 });
-                if self.events.is_empty() {
+                if self.event_log.entries.is_empty() {
                     ui.weak("Nothing recorded yet");
                     return;
                 }
@@ -853,7 +819,7 @@ impl Playground {
                     .max_height(160.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for entry in self.events.iter().rev() {
+                        for entry in self.event_log.entries.iter().rev() {
                             let line = event_line(entry);
                             match entry.source {
                                 EventSource::Preparation
@@ -916,8 +882,8 @@ impl Playground {
         let active = self.runtime.active();
         let rates = format!(
             "{:.0} fps · {:.0} steps/s",
-            1000.0 / self.frame_ms.max(0.01),
-            self.steps_per_second
+            1000.0 / self.pacing.frame_ms.max(0.01),
+            self.pacing.steps_per_second
         );
         [
             self.summary_line(),
@@ -925,7 +891,7 @@ impl Playground {
                 "{rates} · {} dofs",
                 active.map_or(0, |v| v.operator.degrees_of_freedom())
             ),
-            format!("{:.0} fps", 1000.0 / self.frame_ms.max(0.01)),
+            format!("{:.0} fps", 1000.0 / self.pacing.frame_ms.max(0.01)),
         ]
     }
 
@@ -1032,7 +998,7 @@ impl Playground {
                         })
                         .inner;
                     if toggled {
-                        self.diagnostics_open = !self.diagnostics_open;
+                        self.event_log.window_open = !self.event_log.window_open;
                     }
                 });
             });
@@ -1423,13 +1389,14 @@ mod tests {
         });
         assert!(
             state
-                .events
+                .event_log
+                .entries
                 .iter()
                 .any(|event| event.source == EventSource::Adaptation),
             "{:?}",
-            state.events
+            state.event_log.entries
         );
-        assert!(state.unseen_error);
+        assert!(state.event_log.unseen_error);
     }
 
     /// RT-15 of the 2026-10-20 review: a browser worker that aborted showed
@@ -1439,15 +1406,15 @@ mod tests {
     #[test]
     fn an_aborted_background_worker_is_logged_once_and_keeps_the_marker_lit() {
         let mut state = Playground::default();
-        state.note_background_failure(1.0, None);
-        assert!(state.events.is_empty() && !state.diagnostics_warning());
+        state.event_log.note_background_failure(1.0, None);
+        assert!(state.event_log.entries.is_empty() && !state.diagnostics_warning());
         let failure = "A background worker ran out of memory";
-        state.note_background_failure(2.0, Some(failure));
-        state.note_background_failure(3.0, Some(failure));
-        assert_eq!(state.events.len(), 1);
-        assert_eq!(state.events[0].source, EventSource::Worker);
-        assert_eq!(state.events[0].repeats, 1, "logged once");
-        state.unseen_error = false;
+        state.event_log.note_background_failure(2.0, Some(failure));
+        state.event_log.note_background_failure(3.0, Some(failure));
+        assert_eq!(state.event_log.entries.len(), 1);
+        assert_eq!(state.event_log.entries[0].source, EventSource::Worker);
+        assert_eq!(state.event_log.entries[0].repeats, 1, "logged once");
+        state.event_log.unseen_error = false;
         assert!(state.diagnostics_warning(), "the marker stays lit");
     }
 
@@ -1462,36 +1429,43 @@ mod tests {
     #[test]
     fn a_merged_repeat_relights_the_marker() {
         let mut state = Playground::default();
-        state.push_event(
+        state.event_log.push(
             1.0,
             EventSource::Adaptation,
             "Invalid adaptation source".into(),
         );
-        assert!(state.unseen_error);
-        state.unseen_error = false;
-        state.push_event(
+        assert!(state.event_log.unseen_error);
+        state.event_log.unseen_error = false;
+        state.event_log.push(
             2.0,
             EventSource::Adaptation,
             "Invalid adaptation source".into(),
         );
-        assert_eq!(state.events.len(), 1, "the repeat merges");
-        assert_eq!(state.events[0].repeats, 2);
-        assert!(state.unseen_error, "the merged repeat left the marker dark");
+        assert_eq!(state.event_log.entries.len(), 1, "the repeat merges");
+        assert_eq!(state.event_log.entries[0].repeats, 2);
+        assert!(
+            state.event_log.unseen_error,
+            "the merged repeat left the marker dark"
+        );
     }
 
     #[test]
     fn the_log_keeps_one_entry_per_change_of_a_transient_channel() {
         let mut state = Playground::default();
         state.record_events(1.0);
-        assert!(state.events.is_empty());
+        assert!(state.event_log.entries.is_empty());
         assert!(!state.diagnostics_warning());
 
         state.message = "Pulse queued in region 1".into();
         state.record_events(2.0);
         state.record_events(3.0);
-        assert_eq!(state.events.len(), 1, "a held value is logged once");
-        assert_eq!(state.events[0].source, EventSource::Status);
-        assert_eq!(state.events[0].repeats, 1);
+        assert_eq!(
+            state.event_log.entries.len(),
+            1,
+            "a held value is logged once"
+        );
+        assert_eq!(state.event_log.entries[0].source, EventSource::Status);
+        assert_eq!(state.event_log.entries[0].repeats, 1);
         assert!(
             !state.diagnostics_warning(),
             "a status line is not an error"
@@ -1499,9 +1473,9 @@ mod tests {
 
         state.adaptation.error = Some("Invalid adaptation source".into());
         state.record_events(4.0);
-        assert_eq!(state.events.len(), 2);
-        assert_eq!(state.events[1].source, EventSource::Adaptation);
-        assert!(state.unseen_error);
+        assert_eq!(state.event_log.entries.len(), 2);
+        assert_eq!(state.event_log.entries[1].source, EventSource::Adaptation);
+        assert!(state.event_log.unseen_error);
 
         // The adaptation clears itself and fails again with nothing logged in
         // between, which is the shape that would otherwise flood the ring.
@@ -1511,37 +1485,43 @@ mod tests {
                 .then(|| "Invalid adaptation source".to_owned());
             state.record_events(time);
         }
-        assert_eq!(state.events.len(), 2, "{:?}", state.events);
-        assert_eq!(state.events[1].repeats, 3);
+        assert_eq!(
+            state.event_log.entries.len(),
+            2,
+            "{:?}",
+            state.event_log.entries
+        );
+        assert_eq!(state.event_log.entries[1].repeats, 3);
 
         // A different message is its own entry, and the marker survives the
         // error clearing.
         state.adaptation.error = None;
         state.message = "Simulation topology committed".into();
         state.record_events(9.0);
-        assert_eq!(state.events.len(), 3);
-        assert_eq!(state.events[2].source, EventSource::Status);
+        assert_eq!(state.event_log.entries.len(), 3);
+        assert_eq!(state.event_log.entries[2].source, EventSource::Status);
         assert!(
             state.diagnostics_warning(),
             "the marker stays lit for an error the window has not been opened on"
         );
 
-        state.unseen_error = false;
+        state.event_log.unseen_error = false;
         assert!(!state.diagnostics_warning());
         assert_eq!(
-            event_line(&state.events[1]),
+            event_line(&state.event_log.entries[1]),
             "0:08.0 · adaptation · Invalid adaptation source ×3"
         );
 
         // A repair fallback is queued by the transaction that reported it and
         // stamped on the next frame, so two transactions that fall back the
         // same way are counted rather than reading as one.
-        state.pending_repairs = vec!["mesh repair failed".into(), "mesh repair failed".into()];
+        state.event_log.pending_repairs =
+            vec!["mesh repair failed".into(), "mesh repair failed".into()];
         state.record_events(10.0);
-        assert!(state.pending_repairs.is_empty());
-        assert_eq!(state.events.len(), 4);
-        assert_eq!(state.events[3].source, EventSource::Repair);
-        assert_eq!(state.events[3].repeats, 2);
+        assert!(state.event_log.pending_repairs.is_empty());
+        assert_eq!(state.event_log.entries.len(), 4);
+        assert_eq!(state.event_log.entries[3].source, EventSource::Repair);
+        assert_eq!(state.event_log.entries[3].repeats, 2);
         assert!(
             !state.diagnostics_warning(),
             "a rebuild that carried the edit through is not an error"
@@ -1701,7 +1681,7 @@ mod tests {
             let mut state = Playground::default();
             state.editor.acceptance = TopologyAcceptance::Pending;
             state.message = "Scene contains a readout for no probe of its own".into();
-            state.unseen_error = true;
+            state.event_log.unseen_error = true;
             if recording {
                 state.capture.recording = RecordingState::Recording;
                 state.capture.dropped_frames = 3;

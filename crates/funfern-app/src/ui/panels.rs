@@ -274,12 +274,12 @@ impl Playground {
     /// withholds.
     pub(super) fn simulation_speed_line(&self) -> (String, bool) {
         let asked = self.editor.document.presentation.simulation_speed;
-        let reached = self.speed_reached;
+        let reached = self.pacing.speed_reached;
         if !self.wave_running {
             ("Paused".into(), false)
         } else if !reached.is_finite() || reached <= 0.0 {
             ("Running at —".into(), false)
-        } else if self.speed_short {
+        } else if self.pacing.speed_short {
             (format!("Reaching {reached:.2}×"), true)
         } else {
             (format!("Running at {:.2}×", reached.min(asked)), false)
@@ -770,7 +770,7 @@ impl Playground {
                          terminal-silence or DC-removal control. \
                          Turn it off to see the untouched scheme.",
                 );
-                if self.grid_filter_refused {
+                if self.device_status.grid_filter_refused {
                     ui.label(
                         egui::RichText::new(
                             "Off for this scene: the running generation does not admit the \
@@ -1105,10 +1105,10 @@ mod tests {
             let paused = row(&mut state, "Mesh resolution");
             state.wave_running = true;
             let starting = row(&mut state, "Mesh resolution");
-            state.speed_reached = 0.086;
+            state.pacing.speed_reached = 0.086;
             let keeping_up = row(&mut state, "Mesh resolution");
-            state.speed_short = true;
-            state.speed_reached = 0.071;
+            state.pacing.speed_short = true;
+            state.pacing.speed_reached = 0.071;
             let short = row(&mut state, "Mesh resolution");
             assert_eq!(
                 state.simulation_speed_line(),

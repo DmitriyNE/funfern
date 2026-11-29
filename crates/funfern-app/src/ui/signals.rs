@@ -104,10 +104,12 @@ impl Playground {
             };
         }
         let speed = self.editor.document.presentation.simulation_speed;
-        let live =
-            now + self.step_backlog as f64 * self.solver_time_step() + FIRE_LEAD_SECONDS * speed;
+        let live = now
+            + self.device_status.step_backlog as f64 * self.solver_time_step()
+            + FIRE_LEAD_SECONDS * speed;
         let handoff = self
-            .last_handoff
+            .handoff
+            .last
             .as_ref()
             .map_or(0.0, HandoffRecord::seconds);
         FireTimes {
@@ -1024,25 +1026,31 @@ mod tests {
             sim_time_offset: 3.0,
             sim_time_step: 1.0e-3,
             completed_steps: 500,
-            step_backlog: 40,
+            device_status: DeviceStatus {
+                step_backlog: 40,
+                ..DeviceStatus::default()
+            },
             wave_running: false,
-            last_handoff: Some(HandoffRecord {
-                prepare_ms: 250.0,
-                pack_ms: 60.0,
-                drain_ms: 30.0,
-                upload_ms: 60.0,
-                timing: TopologyPreparationTiming::default(),
-                action: TopologyMeshUpdateAction::Reuse,
-                operator_reused: false,
-                adapted: false,
-                transferred: true,
-                exact_nodes: 0,
-                fresh: false,
-                degrees_of_freedom: 0,
-                triangles: 0,
-                carve: None,
-                repair_fallback: None,
-            }),
+            handoff: HandoffTimeline {
+                last: Some(HandoffRecord {
+                    prepare_ms: 250.0,
+                    pack_ms: 60.0,
+                    drain_ms: 30.0,
+                    upload_ms: 60.0,
+                    timing: TopologyPreparationTiming::default(),
+                    action: TopologyMeshUpdateAction::Reuse,
+                    operator_reused: false,
+                    adapted: false,
+                    transferred: true,
+                    exact_nodes: 0,
+                    fresh: false,
+                    degrees_of_freedom: 0,
+                    triangles: 0,
+                    carve: None,
+                    repair_fallback: None,
+                }),
+                ..HandoffTimeline::default()
+            },
             ..Playground::default()
         };
         state.coordinator.uploaded_time_step = 2.0e-3;

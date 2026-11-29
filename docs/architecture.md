@@ -1819,7 +1819,7 @@ slices, rejects stale mesh/GPU/settings generations, and waits between estimates
 Each of these floors, the stationary flux's 2 ms and the preparation's 4 ms
 among them, grows with the frames' own waits: a job on the main thread is lent
 half the time the thread waited between one frame's work and the next one's,
-the shorter of the last two such waits, up to 500 ms (`Playground::frame_lends`).
+the shorter of the last two such waits, up to 500 ms (`Pacing::frame_lends`).
 Where the GPU sets the pace that time was free, and a software adapter's frames,
 seconds apart with the thread busy about 10 ms, then lend the jobs up to 250
 times their floors; a single long wait, a hidden page or a stall, lends what the

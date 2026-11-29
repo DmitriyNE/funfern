@@ -1,6 +1,8 @@
 //! The diagnostics log: what the transient status channels said before they
 //! were overwritten.
 
+use std::collections::VecDeque;
+
 /// How many entries the ring keeps.
 pub(super) const EVENT_LOG_ENTRIES: usize = 200;
 
@@ -70,6 +72,92 @@ pub(super) fn event_line(entry: &EventEntry) -> String {
     )
 }
 
+/// The log and what feeds it: the entries, the last value taken from each
+/// channel, repairs waiting to be stamped, and the flags that light the
+/// diagnostics marker or say a failure once.
+pub(super) struct EventLog {
+    /// What the transient channels said before they were overwritten, newest
+    /// last. Entries are appended when a channel's value changes, which is why
+    /// the last value logged from each is kept beside them.
+    pub(super) entries: VecDeque<EventEntry>,
+    pub(super) logged_status: Option<String>,
+    pub(super) logged_preparation: Option<String>,
+    pub(super) logged_adaptation: Option<String>,
+    /// Repair fallbacks a committed transaction reported, waiting for the next
+    /// frame to stamp them. A fallback is an event rather than a state, so two
+    /// transactions that fall back the same way are two of them.
+    pub(super) pending_repairs: Vec<String>,
+    /// An error was logged since the diagnostics were last open. Keeps the
+    /// status marker lit for an error that clears itself a frame later.
+    pub(super) unseen_error: bool,
+    /// Whether the diagnostics window, where the log is read, is open.
+    pub(super) window_open: bool,
+    /// A browser background worker aborted, and the log has it.
+    pub(super) background_failed: bool,
+    /// A recorder's failed pipeline has been reported, once.
+    pub(super) recorder_failure_reported: bool,
+}
+
+impl Default for EventLog {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::with_capacity(EVENT_LOG_ENTRIES),
+            logged_status: None,
+            logged_preparation: None,
+            logged_adaptation: None,
+            pending_repairs: vec![],
+            unseen_error: false,
+            window_open: false,
+            background_failed: false,
+            recorder_failure_reported: false,
+        }
+    }
+}
+
+impl EventLog {
+    pub(super) fn push(&mut self, now: f64, source: EventSource, text: String) {
+        if let Some(last) = self.entries.back_mut()
+            && last.source == source
+            && last.text == text
+        {
+            last.repeats += 1;
+            last.time = now;
+            // A repeat is the error again: merged into its entry, it left
+            // the marker dark (UI-24 of the 2026-10-20 review).
+            if source.error() {
+                self.unseen_error = true;
+            }
+            return;
+        }
+        if self.entries.len() == EVENT_LOG_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(EventEntry {
+            time: now,
+            source,
+            text,
+            repeats: 1,
+        });
+        if source.error() {
+            self.unseen_error = true;
+        }
+    }
+
+    /// A browser background worker that aborted is gone for good: the pool
+    /// does not replace it, and only a defect or the page's memory stops
+    /// one. It is logged once and keeps the diagnostics warning lit, where
+    /// the status line alone showed it as idle (RT-15 of the 2026-10-20
+    /// review).
+    pub(super) fn note_background_failure(&mut self, now: f64, failure: Option<&'static str>) {
+        if let Some(text) = failure
+            && !self.background_failed
+        {
+            self.background_failed = true;
+            self.push(now, EventSource::Worker, text.into());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::*;
@@ -111,10 +199,10 @@ mod tests {
             state.message = format!("message {index}");
             state.record_events(index as f64);
         }
-        assert_eq!(state.events.len(), EVENT_LOG_ENTRIES);
-        assert_eq!(state.events[0].text, format!("message {}", 20));
+        assert_eq!(state.event_log.entries.len(), EVENT_LOG_ENTRIES);
+        assert_eq!(state.event_log.entries[0].text, format!("message {}", 20));
         assert_eq!(
-            state.events[EVENT_LOG_ENTRIES - 1].text,
+            state.event_log.entries[EVENT_LOG_ENTRIES - 1].text,
             format!("message {}", EVENT_LOG_ENTRIES + 19)
         );
     }

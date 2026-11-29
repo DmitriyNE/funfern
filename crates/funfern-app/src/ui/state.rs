@@ -9,9 +9,8 @@ use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy_egui::egui;
 use funfern_core::*;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
-use super::events::EventEntry;
 use super::gesture::{DragGesture, DrawGesture, PendingMerge};
 use super::scene_card::SceneCard;
 use super::workers::{BackgroundAmrWorker, BackgroundPreparationWorker};
@@ -139,46 +138,20 @@ pub struct Playground {
     pub(super) mesh_edge_dragging: bool,
     pub(super) wave_running: bool,
     pub(super) wave_step: bool,
-    pub(super) accumulator: f64,
-    /// Largest solver batch a frame may ask for, so the display is never held
-    /// behind one. Starts at the floor rather than the ceiling so the first
-    /// frames are readings of the display rather than of the solver.
-    /// See [`super::pacing::frame_step_budget`].
-    pub(super) step_budget: StepBudget,
-    /// What a solver step costs the GPU, from the frame timer, when known.
-    pub(super) step_seconds: Option<f64>,
-    /// What the previous frame asked the solver for, which is what the batch
-    /// ceiling is steered by. See [`super::pacing::FrameBatch`].
-    pub(super) last_batch: FrameBatch,
-    /// The solver's steady share of the display interval, when the GPU's
-    /// clock on its passes is available.
-    pub(super) solver_share: Option<f64>,
-    /// Frame interval the display is actually reaching, measured rather than
-    /// assumed. See [`DisplayCadence`].
-    pub(super) display_cadence: DisplayCadence,
+    /// How the frames and the solver's steps are paced, and what was measured of them.
+    pub(super) pacing: Pacing,
+    /// The diagnostics log and the flags that light its marker.
+    pub(super) event_log: EventLog,
+    /// What the device said of itself at the last frame.
+    pub(super) device_status: DeviceStatus,
+    /// The handoff under way's timeline, and the last one's record.
+    pub(super) handoff: HandoffTimeline,
     /// The device clock the app last read, as an offset from the accepted-step
     /// count and the step that clock ran at. `simulated_time` carries it on by
     /// the steps accepted since.
     pub(super) sim_time_offset: f64,
     pub(super) sim_time_step: f64,
     pub(super) completed_steps: u64,
-    pub(super) steps_per_second: f64,
-    /// The best simulated-seconds-per-wall-second seen lately, which is what the
-    /// shortfall note reads. The raw measurement dips whenever a handoff
-    /// withholds stepping inside its window.
-    pub(super) speed_reached: f64,
-    /// Whether the speed row reads short, which takes a clear recovery to
-    /// undo; see [`super::pacing::speed_short`].
-    pub(super) speed_short: bool,
-    /// The accepted-step total at the previous observation. Ordinary handovers
-    /// preserve it; a fresh install may reset it, so every new generation first
-    /// establishes a baseline before its increments are counted.
-    pub(super) rate_steps: u64,
-    /// The generation `rate_steps` was read from.
-    pub(super) rate_generation: u64,
-    /// Steps banked since the window opened, across however many generations.
-    pub(super) rate_window_steps: u64,
-    pub(super) rate_started: Instant,
     pub(super) pulse_mode: bool,
     /// The pulse shape window, which a signal editor's "Shape" opens.
     pub(super) pulse_preview: PulsePreview,
@@ -203,7 +176,6 @@ pub struct Playground {
     /// The file dialogs, a load, the autosave and the address's link.
     pub(super) files: Files,
     pub(super) startup_done: bool,
-    pub(super) frame_ms: f32,
     pub(super) wave_energy: Option<f64>,
     /// Each field-dependent material's peak response at the last full
     /// readback, beside the energy it was read with.
@@ -214,53 +186,11 @@ pub struct Playground {
     pub(super) energy_readback: u64,
     pub(super) energy_updated: Instant,
     pub(super) full_snapshot_requested: Instant,
-    /// A browser background worker aborted, and the log has it.
-    pub(super) background_failed: bool,
-    /// Wall-clock seconds since the previous frame, which is what the exposures
-    /// release against so they behave the same at any frame rate.
-    pub(super) frame_delta: f32,
-    /// When the last frame's work on this thread ended, and how long the
-    /// thread then waited before this frame's began, and before the last
-    /// one's: what the cooperative jobs may borrow
-    /// ([`Playground::frame_lends`]).
-    pub(super) frame_work_ended: Option<Instant>,
-    pub(super) frame_idle: std::time::Duration,
-    pub(super) previous_frame_idle: std::time::Duration,
     pub(super) material_overlay_job: Option<MaterialOverlayJob>,
     pub(super) material_overlay_snapshot: Option<MaterialOverlaySnapshot>,
     pub(super) material_overlay_error: Option<String>,
     /// The error estimate, the new mesh and the flux cleanup, in flight or done.
     pub(super) adaptation: Adaptation,
-    pub(super) gpu_status: &'static str,
-    /// The grid filter is asked for but the running generation does not admit
-    /// it; see [`crate::canonical_gpu::CanonicalGpuRequest::grid_scale_filter_refused`].
-    pub(super) grid_filter_refused: bool,
-    pub(super) gpu_dispatches: u64,
-    pub(super) canonical_gpu_bytes: Option<usize>,
-    pub(super) step_backlog: u64,
-    pub(super) diagnostics_open: bool,
-    /// What the transient channels said before they were overwritten, newest
-    /// last. Entries are appended when a channel's value changes, which is why
-    /// the last value logged from each is kept beside them.
-    pub(super) events: VecDeque<EventEntry>,
-    pub(super) logged_status: Option<String>,
-    pub(super) logged_preparation: Option<String>,
-    pub(super) logged_adaptation: Option<String>,
-    /// Repair fallbacks a committed transaction reported, waiting for the next
-    /// frame to stamp them. A fallback is an event rather than a state, so two
-    /// transactions that fall back the same way are two of them.
-    pub(super) pending_repairs: Vec<String>,
-    /// An error was logged since the diagnostics were last open. Keeps the
-    /// status marker lit for an error that clears itself a frame later.
-    pub(super) unseen_error: bool,
-    /// A recorder's failed pipeline has been reported, once.
-    pub(super) recorder_failure_reported: bool,
-    pub(super) frame_history: VecDeque<f32>,
-    pub(super) handoff_requested: Option<Instant>,
-    pub(super) handoff_ready: Option<Instant>,
-    pub(super) handoff_packed: Option<Instant>,
-    pub(super) handoff_upload: Option<Instant>,
-    pub(super) last_handoff: Option<HandoffRecord>,
     pub(super) ready: bool,
 }
 
@@ -329,22 +259,13 @@ impl Default for Playground {
             mesh_edge_dragging: false,
             wave_running: true,
             wave_step: false,
-            accumulator: 0.0,
-            step_budget: StepBudget::default(),
-            step_seconds: None,
-            last_batch: FrameBatch::default(),
-            solver_share: None,
-            display_cadence: DisplayCadence::new(),
+            pacing: Pacing::default(),
+            event_log: EventLog::default(),
+            device_status: DeviceStatus::default(),
+            handoff: HandoffTimeline::default(),
             sim_time_offset: 0.0,
             sim_time_step: 0.0,
             completed_steps: 0,
-            steps_per_second: 0.0,
-            speed_reached: 0.0,
-            speed_short: false,
-            rate_steps: 0,
-            rate_generation: 0,
-            rate_window_steps: 0,
-            rate_started: Instant::now(),
             pulse_mode: false,
             pulse_preview: PulsePreview::default(),
             pulse_amplitude: 1.0,
@@ -359,40 +280,15 @@ impl Default for Playground {
             capture: Capture::default(),
             files: Files::new(document),
             startup_done: false,
-            frame_ms: 16.0,
             wave_energy: None,
             nonlinear_strength: Vec::new(),
             energy_readback: 0,
             energy_updated: Instant::now(),
             full_snapshot_requested: Instant::now(),
-            background_failed: false,
-            frame_delta: 0.0,
-            frame_work_ended: None,
-            frame_idle: std::time::Duration::ZERO,
-            previous_frame_idle: std::time::Duration::ZERO,
             material_overlay_job: None,
             material_overlay_snapshot: None,
             material_overlay_error: None,
             adaptation: Adaptation::default(),
-            gpu_status: "loading",
-            grid_filter_refused: false,
-            gpu_dispatches: 0,
-            canonical_gpu_bytes: None,
-            step_backlog: 0,
-            diagnostics_open: false,
-            events: VecDeque::with_capacity(EVENT_LOG_ENTRIES),
-            logged_status: None,
-            logged_preparation: None,
-            logged_adaptation: None,
-            pending_repairs: vec![],
-            unseen_error: false,
-            recorder_failure_reported: false,
-            frame_history: VecDeque::with_capacity(FRAME_HISTORY),
-            handoff_requested: None,
-            handoff_ready: None,
-            handoff_packed: None,
-            handoff_upload: None,
-            last_handoff: None,
             ready: false,
         }
     }

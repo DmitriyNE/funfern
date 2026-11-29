@@ -1116,7 +1116,13 @@ fn refusal(
 /// its line, and the warning is lit.
 fn told(state: &Playground, act: Act) -> Result<(), String> {
     let said = act.said();
-    if state.events.iter().any(|entry| entry.text.contains(said)) && state.diagnostics_warning() {
+    if state
+        .event_log
+        .entries
+        .iter()
+        .any(|entry| entry.text.contains(said))
+        && state.diagnostics_warning()
+    {
         return Ok(());
     }
     Err(format!(

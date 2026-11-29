@@ -671,8 +671,9 @@ pub(super) fn rest_report(
     }
     report.push_str(&format!(
         "; the thread idle {} ms before this frame, which lends {} ms",
-        state.frame_idle.as_millis(),
+        state.pacing.frame_idle.as_millis(),
         state
+            .pacing
             .frame_lends(Playground::COOPERATIVE_FRAME_BUDGET)
             .as_millis()
     ));

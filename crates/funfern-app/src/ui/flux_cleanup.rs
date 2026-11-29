@@ -211,7 +211,7 @@ impl Playground {
     }
 
     fn finish_flux_cleanup(&mut self) {
-        let lent = self.frame_lends(Self::COOPERATIVE_FRAME_BUDGET);
+        let lent = self.pacing.frame_lends(Self::COOPERATIVE_FRAME_BUDGET);
         if let Some(job) = &mut self.adaptation.cleanup_job {
             let started = Instant::now();
             let mut result = None;
@@ -312,7 +312,7 @@ impl Playground {
         self.adaptation.error = Some(format!(
             "the stationary flux the last handoff left could not be taken away: {reason}"
         ));
-        self.unseen_error = true;
+        self.event_log.unseen_error = true;
     }
 }
 
@@ -512,7 +512,7 @@ mod tests {
             "{:?}",
             state.adaptation.error
         );
-        assert!(state.unseen_error);
+        assert!(state.event_log.unseen_error);
     }
 
     /// A readback with no stationary flux beyond its rounding leaves nothing

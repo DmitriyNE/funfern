@@ -32,33 +32,15 @@ use std::sync::{
 
 use super::*;
 
-/// The share of the thread's wait between frames that a cooperative job may
-/// take of the next. Taking it lengthens the wait's work and shortens the
-/// next wait, so where the GPU sets the pace the job settles at a third of
-/// the time the thread had free.
-const IDLE_SHARE: f64 = 0.5;
-
-/// The most a frame lends a cooperative job. A wait the GPU did not set, a
-/// hidden page or a stall, lends no more than the frame before it waited
-/// ([`Playground::frame_lends`]), so this bounds a steady pace alone. It was
-/// 50 ms until 2026-11-27, which on CI's SwiftShader without the worker
-/// pool, its frames 16 to 33 s apart, held a handoff's stationary flux, about
-/// 4 s of solving, to 20 minutes and more: `preparation` ran out of its act's
-/// time in Supersede. At 500 ms that solve takes some eight frames.
-const LENT_AT_MOST: std::time::Duration = std::time::Duration::from_millis(500);
-
 /// Marks the frame's start: how long the thread waited since the last
 /// frame's work ended, and kept, how long it waited before that.
 pub(crate) fn frame_began(mut state: ResMut<Playground>) {
-    state.previous_frame_idle = state.frame_idle;
-    state.frame_idle = state
-        .frame_work_ended
-        .map_or(std::time::Duration::ZERO, |ended| ended.elapsed());
+    state.pacing.begin_frame();
 }
 
 /// Marks the end of the frame's work on this thread.
 pub(crate) fn frame_work_ended(mut state: ResMut<Playground>) {
-    state.frame_work_ended = Some(Instant::now());
+    state.pacing.end_frame_work();
 }
 
 impl Playground {
@@ -74,21 +56,6 @@ impl Playground {
     pub(super) const COOPERATIVE_FRAME_BUDGET: std::time::Duration =
         std::time::Duration::from_millis(2);
 
-    /// What this frame lends a cooperative job whose own budget is `floor`:
-    /// that, or [`IDLE_SHARE`] of the time the thread waited before the
-    /// frame began or before the last one, whichever is shorter, up to
-    /// [`LENT_AT_MOST`]. Where the frames wait on the GPU, the thread's work
-    /// takes none of their time. On SwiftShader, without the worker pool, a
-    /// frame kept the main thread busy about 10 ms and came seconds after the
-    /// last, and a handoff's stationary flux on 70,000 nodes, about 2,000
-    /// frames of its 2 ms, took hours (2026-11-15). The shorter of two waits
-    /// is a pace the frames keep: one long wait after a short one, a hidden
-    /// page or a stall, lends what the short one did. At 60 frames a second
-    /// the waits lend about what the floors do.
-    pub(super) fn frame_lends(&self, floor: std::time::Duration) -> std::time::Duration {
-        let steady = self.frame_idle.min(self.previous_frame_idle);
-        floor.max(steady.mul_f64(IDLE_SHARE).min(LENT_AT_MOST))
-    }
     /// Candidate state can live either in the cooperative runtime runner or in
     /// a background worker. Keep that placement detail out of UI/status policy.
     pub(super) fn preparation_phase(&self) -> Option<TopologyPreparationPhase> {
@@ -126,8 +93,8 @@ impl Playground {
         self.coordinator.dropped();
         self.sim_time_offset = 0.0;
         self.sim_time_step = 0.0;
-        self.accumulator = 0.0;
-        self.step_backlog = 0;
+        self.pacing.accumulator = 0.0;
+        self.device_status.step_backlog = 0;
         self.probe_recorders.upload = None;
         self.restart_probe_traces();
         self.clear_exposures();
@@ -164,7 +131,7 @@ impl Playground {
                 }));
         }
         self.message = "The preparation worker stopped and was restarted".into();
-        self.unseen_error = true;
+        self.event_log.unseen_error = true;
         self.background_preparation = BackgroundPreparationWorker::spawn();
     }
 
@@ -182,7 +149,7 @@ impl Playground {
                 match self.runtime.advance(4096) {
                     Some(Ok(_)) => {
                         self.protocol_log.push(ProtocolNote::Prepared(true));
-                        self.handoff_ready = Some(Instant::now());
+                        self.handoff.ready = Some(Instant::now());
                     }
                     Some(Err(_)) => self.protocol_log.push(ProtocolNote::Prepared(false)),
                     None => {}
@@ -213,7 +180,7 @@ impl Playground {
                     None => ProtocolNote::Discarded,
                 });
                 if let Some(Ok(_)) = settled {
-                    self.handoff_ready = Some(Instant::now());
+                    self.handoff.ready = Some(Instant::now());
                 }
             }
         }
@@ -233,9 +200,9 @@ impl Playground {
             return;
         }
 
-        let lent = self.frame_lends(Self::PREPARATION_FRAME_BUDGET);
+        let lent = self.pacing.frame_lends(Self::PREPARATION_FRAME_BUDGET);
         if let Some(Ok(_)) = self.runtime.advance_for(lent) {
-            self.handoff_ready = Some(Instant::now());
+            self.handoff.ready = Some(Instant::now());
         }
     }
 
@@ -331,7 +298,7 @@ impl Playground {
                     PreparedInputs::of(&self.editor.document),
                     self.editor.document.presentation.mesh_edge,
                 );
-                self.begin_handoff_timeline();
+                self.handoff.begin();
             }
             // The runtime holds the failure for this revision, which lights
             // the diagnostics warning and accounts for the revision.
@@ -395,54 +362,21 @@ impl Playground {
     /// so it lights the diagnostics warning, once (PR-11 of the 2026-10-20
     /// review: waited for, it held the solver at step 0 with nothing said).
     pub(super) fn report_recorder_failure(&mut self, failed: bool) {
-        if failed && !self.recorder_failure_reported {
-            self.recorder_failure_reported = true;
+        if failed && !self.event_log.recorder_failure_reported {
+            self.event_log.recorder_failure_reported = true;
             self.message =
                 "A probe or far-field recorder's shader failed to build: it records nothing".into();
-            self.unseen_error = true;
+            self.event_log.unseen_error = true;
         }
     }
 
-    pub(super) fn begin_handoff_timeline(&mut self) {
-        self.handoff_requested = Some(Instant::now());
-        self.handoff_ready = None;
-        self.handoff_packed = None;
-        self.handoff_upload = None;
-    }
     pub(super) fn record_handoff(&mut self, active: &Arc<PreparedTopology>) {
-        let now = Instant::now();
-        let millis = |from: Option<Instant>, to: Instant| {
-            from.map_or(0.0, |from| (to - from).as_secs_f64() * 1000.0)
-        };
-        let ready = self.handoff_ready.unwrap_or(now);
-        let packed = self.handoff_packed.unwrap_or(ready);
-        let upload = self.handoff_upload.unwrap_or(packed);
-        self.last_handoff = Some(HandoffRecord {
-            prepare_ms: millis(self.handoff_requested, ready),
-            pack_ms: millis(Some(ready), packed),
-            drain_ms: millis(Some(packed), upload),
-            upload_ms: millis(Some(upload), now),
-            timing: active.timing,
-            action: active.mesh_action,
-            operator_reused: active.operator_reused,
-            adapted: active.adapted,
-            transferred: active.exact_transfer_nodes.is_some(),
-            exact_nodes: active.exact_transfer_nodes.unwrap_or(0),
-            fresh: active.fresh,
-            degrees_of_freedom: active.operator.degrees_of_freedom(),
-            triangles: active.mesh.triangles.len(),
-            carve: active.carve,
-            repair_fallback: active.repair_fallback.clone(),
-        });
+        self.handoff.record(active);
         // A fallback is only in the record until the next transaction replaces
         // it, and the record says nothing about how often one has happened.
         if let Some(fallback) = &active.repair_fallback {
-            self.pending_repairs.push(fallback.clone());
+            self.event_log.pending_repairs.push(fallback.clone());
         }
-        self.handoff_requested = None;
-        self.handoff_ready = None;
-        self.handoff_packed = None;
-        self.handoff_upload = None;
     }
 
     pub(super) fn commit_in_place(&mut self, token: TopologyToken, message: &'static str) {
@@ -462,10 +396,7 @@ impl Playground {
                 // shortened the lead `fire_times` gives the next fire that
                 // takes a generation (UI-11 of the 2026-10-20 review). The
                 // timeline this commit began is over.
-                self.handoff_requested = None;
-                self.handoff_ready = None;
-                self.handoff_packed = None;
-                self.handoff_upload = None;
+                self.handoff.clear();
             }
             Err(error) => self.message = error,
         }
@@ -490,7 +421,7 @@ impl Playground {
             self.message = format!(
                 "Canonical source update was rejected without changing the accepted state (failure code {rejection})"
             );
-            self.unseen_error = true;
+            self.event_log.unseen_error = true;
         } else {
             self.commit_in_place(pending.token, "Simulation sources committed");
         }
@@ -555,10 +486,10 @@ impl Playground {
         // What the frame actually cost decides what the next one may spend on
         // the solver. Both readings are of this frame, before anything is asked
         // for, so a batch is always sized by an outcome rather than a guess.
-        self.display_cadence.observe(delta);
+        self.pacing.display_cadence.observe(delta);
         // Taken, so that a frame which asked for nothing - paused, or with a
         // handoff withholding steps - is not read as the solver's doing.
-        let batch = core::mem::take(&mut self.last_batch);
+        let batch = core::mem::take(&mut self.pacing.last_batch);
         // The solver's steady share of the frame, from the GPU's own clock on
         // its passes, decides whether a late frame is its doing.
         let now = Instant::now();
@@ -579,14 +510,14 @@ impl Playground {
             .filter(|reading| reading.generation == request.generation())
             .map(|reading| (reading.pass_seconds(), reading.steps))
             .collect();
-        self.solver_share = solver_share(&passes, self.display_cadence.seconds());
-        self.step_seconds = step_seconds(&costs);
-        self.step_budget.update(
+        self.pacing.solver_share = solver_share(&passes, self.pacing.display_cadence.seconds());
+        self.pacing.step_seconds = step_seconds(&costs);
+        self.pacing.step_budget.update(
             delta,
-            self.display_cadence.seconds(),
+            self.pacing.display_cadence.seconds(),
             batch,
-            self.solver_share,
-            self.step_seconds,
+            self.pacing.solver_share,
+            self.pacing.step_seconds,
         );
         if self.coordinator.uploading.is_none()
             && self.coordinator.source_commit.is_none()
@@ -687,8 +618,8 @@ impl Playground {
                             Ok(()) => {
                                 self.coordinator.canonical_event_serial = serial;
                                 self.coordinator.experiment_mark = Some(serial);
-                                self.handoff_packed = self.handoff_ready;
-                                self.handoff_upload = Some(Instant::now());
+                                self.handoff.packed = self.handoff.ready;
+                                self.handoff.upload = Some(Instant::now());
                                 self.coordinator.source_commit =
                                     Some(PendingSourceCommit { token, serial });
                             }
@@ -732,7 +663,7 @@ impl Playground {
             match received {
                 Ok(result) => {
                     job.result = Some(result);
-                    self.handoff_packed = Some(Instant::now());
+                    self.handoff.packed = Some(Instant::now());
                     self.protocol_log.push(ProtocolNote::Packed);
                     #[cfg(all(target_arch = "wasm32", feature = "browser-threads"))]
                     crate::set_browser_gpu_pack_status("finished");
@@ -740,7 +671,7 @@ impl Playground {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     job.result = Some(Err("Canonical GPU packing worker stopped".into()));
-                    self.handoff_packed = Some(Instant::now());
+                    self.handoff.packed = Some(Instant::now());
                     self.protocol_log.push(ProtocolNote::Packed);
                 }
             }
@@ -833,7 +764,7 @@ impl Playground {
                         self.sim_time_offset = installed_origin;
                         self.sim_time_step = dt;
                     }
-                    self.handoff_upload = Some(Instant::now());
+                    self.handoff.upload = Some(Instant::now());
                     self.coordinator.uploading = Some(Uploading {
                         token,
                         // Which generation to wait for follows the path just
@@ -899,7 +830,7 @@ impl Playground {
                 let token = upload.token;
                 self.runtime.reject_ready(token, failure.clone());
                 self.message = failure;
-                self.unseen_error = true;
+                self.event_log.unseen_error = true;
                 self.coordinator.uploading = None;
             } else if settlement == Settlement::Publish {
                 // The device has published the candidate.
@@ -908,7 +839,7 @@ impl Playground {
                     Ok(active) => {
                         if upload.fresh {
                             self.coordinator.started_afresh();
-                            self.accumulator = 0.0;
+                            self.pacing.accumulator = 0.0;
                             self.restart_probe_traces();
                             self.wave_energy = None;
                             self.nonlinear_strength.clear();
@@ -1030,7 +961,7 @@ impl Playground {
                     Err(error) => {
                         self.coordinator.reset_requested = false;
                         self.message = format!("Reset failed: {error}");
-                        self.unseen_error = true;
+                        self.event_log.unseen_error = true;
                     }
                 }
             }
@@ -1158,25 +1089,25 @@ impl Playground {
                 frame_seconds: delta,
                 speed: self.editor.document.presentation.simulation_speed,
                 time_step: dt,
-                ceiling: self.step_budget.ceiling,
+                ceiling: self.pacing.step_budget.ceiling,
                 running: self.wave_running,
                 withheld,
                 picture: display.picture().map_or(0, |copy| copy.serial),
                 picture_step: display.picture().map_or(0, |copy| copy.step),
                 picture_generation: display.generation,
-                solver_share: self.solver_share.unwrap_or(f64::NAN),
-                step_seconds: self.step_seconds.unwrap_or(f64::NAN),
-                target: self.step_budget.target,
+                solver_share: self.pacing.solver_share.unwrap_or(f64::NAN),
+                step_seconds: self.pacing.step_seconds.unwrap_or(f64::NAN),
+                target: self.pacing.step_budget.target,
                 ..PacingNote::default()
             };
             if !withheld {
                 if self.wave_running {
                     let batch = steps_for_frame(
-                        &mut self.accumulator,
+                        &mut self.pacing.accumulator,
                         delta,
                         self.editor.document.presentation.simulation_speed,
                         dt,
-                        self.step_budget.ceiling,
+                        self.pacing.step_budget.ceiling,
                     );
                     // Spike (2026-10-05, `docs/spikes/funfern-solver-submission.md`):
                     // a fixed batch, so the pass spills past the interval
@@ -1211,7 +1142,7 @@ impl Playground {
                     }
                     note.asked = batch.steps;
                     note.admitted = admitted;
-                    self.last_batch = FrameBatch {
+                    self.pacing.last_batch = FrameBatch {
                         steps: admitted,
                         ceiling_bound: batch.ceiling_bound,
                     };
@@ -1221,7 +1152,8 @@ impl Playground {
                     // however few steps it added (RT-10 of the 2026-10-20
                     // review). A fixture's endpoint stops the steps outright,
                     // and those frames are quiet.
-                    self.display_cadence
+                    self.pacing
+                        .display_cadence
                         .record_batch(if admitted < backpressured {
                             admitted
                         } else {
@@ -1229,15 +1161,18 @@ impl Playground {
                         });
                 } else if self.wave_step {
                     request.request_steps(1);
-                    self.display_cadence.record_batch(1);
+                    self.pacing.display_cadence.record_batch(1);
                     self.wave_step = false;
                 }
-                self.speed_reached =
-                    hold_rate(self.speed_reached, self.steps_per_second * dt, delta);
-                self.speed_short = speed_short(
-                    self.speed_reached,
+                self.pacing.speed_reached = hold_rate(
+                    self.pacing.speed_reached,
+                    self.pacing.steps_per_second * dt,
+                    delta,
+                );
+                self.pacing.speed_short = speed_short(
+                    self.pacing.speed_reached,
                     self.editor.document.presentation.simulation_speed,
-                    self.speed_short,
+                    self.pacing.speed_short,
                 );
             }
             request.set_pacing_note(note);
@@ -1245,25 +1180,25 @@ impl Playground {
             request.set_pacing_note(PacingNote::default());
         }
         self.completed_steps = request.stats().completed_steps();
-        self.gpu_status = request.stats().status();
-        self.grid_filter_refused = request.grid_scale_filter_refused();
-        self.gpu_dispatches = request.stats().dispatches();
+        self.device_status.status = request.stats().status();
+        self.device_status.grid_filter_refused = request.grid_scale_filter_refused();
+        self.device_status.dispatches = request.stats().dispatches();
         self.land_experiment_mark(display);
         let processed_event = request.stats().processed_event();
         if processed_event != self.coordinator.canonical_event_observed {
             self.coordinator.canonical_event_observed = processed_event;
             let rejection = request.stats().event_rejection();
             if rejection != 0 {
-                self.unseen_error = true;
+                self.event_log.unseen_error = true;
                 self.notify(format!(
                     "Canonical event {processed_event} was rejected without changing the accepted state (failure code {rejection})"
                 ));
             }
         }
-        self.canonical_gpu_bytes = request
+        self.device_status.steady_bytes = request
             .manifest()
             .map(|manifest| manifest.bytes.steady_bytes());
-        self.step_backlog = request
+        self.device_status.step_backlog = request
             .requested_steps()
             .saturating_sub(self.completed_steps);
         // Full physical snapshots are for AMR and energy diagnostics. The
@@ -1372,10 +1307,10 @@ impl Playground {
                 self.read_device_clock(clock);
             }
         }
-        self.accumulate_step_rate(
+        self.pacing.accumulate_step_rate(
             request.generation(),
             self.completed_steps,
-            self.rate_started.elapsed().as_secs_f64(),
+            self.pacing.rate_started.elapsed().as_secs_f64(),
         );
     }
     /// Banks the progress the solver made since the previous frame and closes
@@ -1547,7 +1482,7 @@ impl Playground {
                          Edit the scene, or press Run to retry from that step."
                     ),
                 );
-                self.unseen_error = true;
+                self.event_log.unseen_error = true;
             }
             Supervision::Resume => {
                 if request.clear_failure(assets, commands).is_ok() {
@@ -1556,21 +1491,6 @@ impl Playground {
                 }
             }
             Supervision::Hold => {}
-        }
-    }
-
-    pub(super) fn accumulate_step_rate(&mut self, generation: u64, completed: u64, elapsed: f64) {
-        if self.rate_generation != generation {
-            self.rate_generation = generation;
-            self.rate_steps = completed;
-        } else {
-            self.rate_window_steps += completed.saturating_sub(self.rate_steps);
-            self.rate_steps = completed;
-        }
-        if elapsed >= STEP_RATE_WINDOW {
-            self.steps_per_second = self.rate_window_steps as f64 / elapsed;
-            self.rate_window_steps = 0;
-            self.rate_started = Instant::now();
         }
     }
 }
@@ -1637,7 +1557,7 @@ mod tests {
         let ms = std::time::Duration::from_millis;
         let mut state = Playground::default();
         let floor = Playground::COOPERATIVE_FRAME_BUDGET;
-        assert_eq!(state.frame_lends(floor), floor, "before any frame");
+        assert_eq!(state.pacing.frame_lends(floor), floor, "before any frame");
         // A steady pace: 60 Hz, a slower adapter, and CI's SwiftShader
         // without the pool, its frames 16 to 33 s apart (2026-11-26).
         for (waited, lent) in [
@@ -1649,10 +1569,10 @@ mod tests {
             (1_000, 500),
             (18_000, 500),
         ] {
-            state.previous_frame_idle = ms(waited);
-            state.frame_idle = ms(waited);
+            state.pacing.previous_frame_idle = ms(waited);
+            state.pacing.frame_idle = ms(waited);
             assert_eq!(
-                state.frame_lends(floor),
+                state.pacing.frame_lends(floor),
                 ms(lent),
                 "after two {waited} ms waits"
             );
@@ -1660,19 +1580,21 @@ mod tests {
         // One long wait, a hidden page or a stall, either side of a frame at
         // 60 Hz, lends what the short wait does.
         for (previous, waited) in [(10, 60_000), (60_000, 10)] {
-            state.previous_frame_idle = ms(previous);
-            state.frame_idle = ms(waited);
+            state.pacing.previous_frame_idle = ms(previous);
+            state.pacing.frame_idle = ms(waited);
             assert_eq!(
-                state.frame_lends(floor),
+                state.pacing.frame_lends(floor),
                 ms(5),
                 "after {previous} and {waited} ms waits"
             );
         }
         for (waited, lent) in [(6, 4), (10, 5)] {
-            state.previous_frame_idle = ms(waited);
-            state.frame_idle = ms(waited);
+            state.pacing.previous_frame_idle = ms(waited);
+            state.pacing.frame_idle = ms(waited);
             assert_eq!(
-                state.frame_lends(Playground::PREPARATION_FRAME_BUDGET),
+                state
+                    .pacing
+                    .frame_lends(Playground::PREPARATION_FRAME_BUDGET),
                 ms(lent),
                 "preparation after two {waited} ms waits"
             );
@@ -1683,15 +1605,18 @@ mod tests {
             .add_systems(First, frame_began)
             .add_systems(Last, frame_work_ended);
         app.update();
-        assert_eq!(app.world().resource::<Playground>().frame_idle, ms(0));
+        assert_eq!(
+            app.world().resource::<Playground>().pacing.frame_idle,
+            ms(0)
+        );
         std::thread::sleep(ms(30));
         app.update();
-        let waited = app.world().resource::<Playground>().frame_idle;
+        let waited = app.world().resource::<Playground>().pacing.frame_idle;
         assert!(waited >= ms(30), "waited {waited:?}");
         app.update();
         let state = app.world().resource::<Playground>();
         assert_eq!(
-            state.previous_frame_idle, waited,
+            state.pacing.previous_frame_idle, waited,
             "the last frame's wait kept"
         );
     }
@@ -1727,7 +1652,10 @@ mod tests {
             );
         });
         assert!(!state.coordinator.reset_requested, "Reset is let go");
-        assert!(state.unseen_error, "the diagnostics warning is lit");
+        assert!(
+            state.event_log.unseen_error,
+            "the diagnostics warning is lit"
+        );
         assert!(state.message.contains("Reset failed"), "{}", state.message);
     }
 
@@ -1782,14 +1710,17 @@ mod tests {
     fn a_failed_recorder_pipeline_is_reported_once() {
         let mut state = Playground::default();
         state.report_recorder_failure(false);
-        assert!(!state.unseen_error && state.message.is_empty());
+        assert!(!state.event_log.unseen_error && state.message.is_empty());
         state.report_recorder_failure(true);
-        assert!(state.unseen_error, "the warning is lit");
+        assert!(state.event_log.unseen_error, "the warning is lit");
         assert!(state.message.contains("recorder"), "{}", state.message);
         state.message.clear();
-        state.unseen_error = false;
+        state.event_log.unseen_error = false;
         state.report_recorder_failure(true);
-        assert!(!state.unseen_error && state.message.is_empty(), "said once");
+        assert!(
+            !state.event_log.unseen_error && state.message.is_empty(),
+            "said once"
+        );
     }
 
     /// Handover generations preserve the accepted-step total. Their first
@@ -1799,39 +1730,44 @@ mod tests {
     fn the_step_rate_survives_a_handover() {
         let mut state = Playground::default();
         // Four frames of a settled generation, then the window closes.
-        state.accumulate_step_rate(7, 0, 0.0);
+        state.pacing.accumulate_step_rate(7, 0, 0.0);
         for (frame, completed) in [(1, 300_u64), (2, 600), (3, 900), (4, 1200)] {
-            state.accumulate_step_rate(7, completed, if frame == 4 { 0.5 } else { 0.1 });
+            state
+                .pacing
+                .accumulate_step_rate(7, completed, if frame == 4 { 0.5 } else { 0.1 });
         }
-        assert_eq!(state.steps_per_second, 2400.0);
-        assert_eq!(state.rate_window_steps, 0, "a closed window starts empty");
+        assert_eq!(state.pacing.steps_per_second, 2400.0);
+        assert_eq!(
+            state.pacing.rate_window_steps, 0,
+            "a closed window starts empty"
+        );
 
         // A handover mid-window preserves its total, and the steps already
         // banked stay without the preserved total being counted a second time.
-        state.accumulate_step_rate(7, 1500, 0.1);
-        assert_eq!(state.rate_window_steps, 300);
-        state.accumulate_step_rate(8, 1500, 0.1);
+        state.pacing.accumulate_step_rate(7, 1500, 0.1);
+        assert_eq!(state.pacing.rate_window_steps, 300);
+        state.pacing.accumulate_step_rate(8, 1500, 0.1);
         assert_eq!(
-            state.rate_window_steps, 300,
+            state.pacing.rate_window_steps, 300,
             "the preserved total is a baseline and the old progress is kept"
         );
-        state.accumulate_step_rate(8, 1700, 0.5);
-        assert_eq!(state.steps_per_second, 1000.0);
+        state.pacing.accumulate_step_rate(8, 1700, 0.5);
+        assert_eq!(state.pacing.steps_per_second, 1000.0);
 
         // A window holding only the frames either side of another handover.
-        state.accumulate_step_rate(8, 5000, 0.1);
-        state.accumulate_step_rate(9, 5000, 0.5);
-        assert_eq!(state.steps_per_second, 3300.0 / 0.5);
+        state.pacing.accumulate_step_rate(8, 5000, 0.1);
+        state.pacing.accumulate_step_rate(9, 5000, 0.5);
+        assert_eq!(state.pacing.steps_per_second, 3300.0 / 0.5);
         assert!(
-            state.steps_per_second > 0.0,
+            state.pacing.steps_per_second > 0.0,
             "a handover is not a stall in the solver"
         );
 
         // A fresh install may reset the counter; its first observation is also
         // only a baseline, and subsequent progress is measured normally.
-        state.accumulate_step_rate(10, 0, 0.1);
-        state.accumulate_step_rate(10, 250, 0.5);
-        assert_eq!(state.steps_per_second, 500.0);
+        state.pacing.accumulate_step_rate(10, 0, 0.1);
+        state.pacing.accumulate_step_rate(10, 250, 0.5);
+        assert_eq!(state.pacing.steps_per_second, 500.0);
     }
 
     /// Reset starts the medium again at its authored laws, so the Switch
@@ -2372,7 +2308,7 @@ mod tests {
         settle(&mut state.editor);
         activate(&mut state);
         // The record of a handoff that took its time, as in the fire-time test.
-        state.last_handoff = Some(HandoffRecord {
+        state.handoff.last = Some(HandoffRecord {
             prepare_ms: 250.0,
             pack_ms: 60.0,
             drain_ms: 30.0,
@@ -2421,7 +2357,7 @@ mod tests {
         }
         state.commit_in_place(token, "Simulation measurements committed");
         assert_eq!(state.message, "Simulation measurements committed");
-        let after = state.last_handoff.clone().unwrap();
+        let after = state.handoff.last.clone().unwrap();
         assert_eq!(
             (
                 after.prepare_ms,
@@ -2849,8 +2785,13 @@ mod tests {
         assert!(field.iter().all(|value| (*value - 50.0).abs() < 1.0e-3));
         state.field_display.fell_back = fell_back;
         state.record_events(1.0);
-        assert_eq!(state.events.len(), 1, "{:?}", state.events);
-        assert_eq!(state.events[0].source, EventSource::Display);
+        assert_eq!(
+            state.event_log.entries.len(),
+            1,
+            "{:?}",
+            state.event_log.entries
+        );
+        assert_eq!(state.event_log.entries[0].source, EventSource::Display);
         assert!(state.diagnostics_warning());
     }
 

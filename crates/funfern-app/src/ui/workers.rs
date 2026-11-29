@@ -1019,7 +1019,7 @@ mod tests {
             state.runtime.ready().is_some(),
             "native preparation timed out"
         );
-        assert!(state.handoff_ready.is_some());
+        assert!(state.handoff.ready.is_some());
     }
 
     /// RT-8 of the 2026-10-20 review: a worker that stopped, as a panic in a

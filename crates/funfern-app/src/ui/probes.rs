@@ -524,7 +524,7 @@ impl Playground {
                 "A probe recorder could not be set up: {}",
                 failures.join("; ")
             );
-            self.unseen_error = true;
+            self.event_log.unseen_error = true;
         }
         let far = active
             .far_field
@@ -626,7 +626,8 @@ impl Playground {
     /// by the generation. Anything timed against its commits - the lane flip
     /// it leaves at each cadence step - follows this rather than the setting.
     pub(super) fn grid_filter_running(&self) -> bool {
-        self.editor.document.presentation.grid_scale_filter && !self.grid_filter_refused
+        self.editor.document.presentation.grid_scale_filter
+            && !self.device_status.grid_filter_refused
     }
 
     pub(super) fn solver_time_step(&self) -> f64 {

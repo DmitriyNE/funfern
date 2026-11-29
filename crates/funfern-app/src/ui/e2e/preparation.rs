@@ -522,7 +522,7 @@ fn advance(
             {
                 driver.find("no new worker took the stopped one's place".into());
             }
-            state.unseen_error = false;
+            state.event_log.unseen_error = false;
             state.coordinator.remesh_requested = true;
             Stage::Rest
         }

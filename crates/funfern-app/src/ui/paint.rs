@@ -181,7 +181,10 @@ impl Playground {
                 FIELD_EXPOSURE_QUANTILE,
                 &mut self.field_display.scratch,
             );
-            let reference = self.field_display.exposure.update(level, self.frame_delta);
+            let reference = self
+                .field_display
+                .exposure
+                .update(level, self.pacing.frame_delta);
             let visibility = if presentation.field_auto_exposure {
                 self.field_display.exposure.visibility(level)
             } else {
@@ -430,7 +433,7 @@ impl Playground {
         let Some(reference) = self
             .vector_overlay
             .exposure
-            .update(instantaneous, self.frame_delta)
+            .update(instantaneous, self.pacing.frame_delta)
         else {
             return;
         };

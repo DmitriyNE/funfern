@@ -283,7 +283,7 @@ impl Playground {
                 self.vector_overlay.previous_layout = None;
                 self.vector_overlay.failed_layout = Some(key);
                 self.message = format!("The vector overlay could not be built: {error}");
-                self.unseen_error = true;
+                self.event_log.unseen_error = true;
             }
         }
     }

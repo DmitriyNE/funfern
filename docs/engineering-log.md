@@ -35172,3 +35172,37 @@ the device.
   does not compile. Every mutation patch applies.
 - **Docs.** plan.md (the item's progress).
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-11-29 — Playground's pacing and diagnostics state in four groups
+
+- **Why.** The fifth of the six commits splitting `Playground`'s state.
+- **Change.** 38 fields leave `Playground`, with no change in behaviour:
+  - `Pacing` (`ui/pacing.rs`, beside the functions it is steered by): the
+    accumulator, the step budget, the step's cost, the last batch, the
+    solver's share, the display's cadence, the speed reached and its
+    shortfall, the step rate's window, the frame's delta, the smoothed
+    frame time and its history, and the thread's waits between frames.
+    `frame_lends` moves onto it with `IDLE_SHARE` and `LENT_AT_MOST`, and
+    `accumulate_step_rate`; the `frame_began` and `frame_work_ended`
+    systems call its `begin_frame` and `end_frame_work`.
+  - `EventLog` (`ui/events.rs`): the entries, the last value logged from
+    each channel, the repairs waiting to be stamped, the unseen-error
+    flag, the diagnostics window's open flag, and the once-only reports of
+    a failed browser worker and a failed recorder pipeline. `push_event`
+    (as `push`) and `note_background_failure` move onto it.
+  - `DeviceStatus` (`ui/device_status.rs`): what the device said of itself
+    at the last frame, its status, dispatches, steady bytes, step backlog
+    and the grid filter's refusal.
+  - `HandoffTimeline` (`ui/handoff_timeline.rs`): the four stamps and the
+    last handoff's record. `begin` replaces `begin_handoff_timeline`,
+    `clear` the two places that reset the stamps by hand, and `record`
+    builds the record `record_handoff` built; the repair it pushes into the
+    log stays with `Playground`.
+- **Mutations.** `event-refusal-unreported`, `refused-candidate-kept` and
+  `stopped-worker-left-stopped` name the unseen-error flag or the steady
+  bytes in their lines and follow them. Every patch applies, and no
+  patch's added lines name a field or method any of the five commits
+  moved.
+- **Docs.** plan.md (the item's progress); architecture.md and a comment in
+  `lib.rs` name `Pacing::frame_lends`.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

@@ -71,7 +71,7 @@ impl Playground {
             None => {}
         }
         self.adaptation.error = Some("the adaptation worker stopped and was restarted".into());
-        self.unseen_error = true;
+        self.event_log.unseen_error = true;
         self.background_amr = BackgroundAmrWorker::spawn();
     }
 
@@ -233,7 +233,7 @@ impl Playground {
             return;
         }
 
-        let lent = self.frame_lends(Self::COOPERATIVE_FRAME_BUDGET);
+        let lent = self.pacing.frame_lends(Self::COOPERATIVE_FRAME_BUDGET);
         if let Some(job) = &mut self.adaptation.mesh_job {
             self.adaptation.status = job.phase().into();
             if let Some(result) = frame_slices(grant, lent, || job.advance(64)) {
@@ -263,7 +263,7 @@ impl Playground {
                             self.protocol_log.push(ProtocolNote::Adapted(token));
                             self.adaptation.status = "preparing adaptive handoff".into();
                             self.adaptation.error = None;
-                            self.begin_handoff_timeline();
+                            self.handoff.begin();
                         }
                         Err(error) => {
                             self.adaptation.controller.pending = None;

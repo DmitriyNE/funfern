@@ -1,7 +1,11 @@
 //! Pacing the solver against the display: how many steps a frame asks for,
 //! the step it uses, and when a shortfall is worth reporting.
 
+use super::{FRAME_HISTORY, STEP_RATE_WINDOW};
 use crate::canonical_gpu::device_time_step;
+use bevy::platform::time::Instant;
+use std::collections::VecDeque;
+use std::time::Duration;
 
 /// Steps a frame may ask for, and steps the solver may owe at once. The
 /// requested and completed counters therefore cannot drift apart without
@@ -589,6 +593,151 @@ pub(super) fn speed_short(measured: f64, target: f64, was_short: bool) -> bool {
         SPEED_SHORTFALL_MARGIN
     };
     measured < target * margin
+}
+
+/// The share of the thread's wait between frames that a cooperative job may
+/// take of the next. Taking it lengthens the wait's work and shortens the
+/// next wait, so where the GPU sets the pace the job settles at a third of
+/// the time the thread had free.
+const IDLE_SHARE: f64 = 0.5;
+
+/// The most a frame lends a cooperative job. A wait the GPU did not set, a
+/// hidden page or a stall, lends no more than the frame before it waited
+/// ([`Pacing::frame_lends`]), so this bounds a steady pace alone. It was
+/// 50 ms until 2026-11-27, which on CI's SwiftShader without the worker
+/// pool, its frames 16 to 33 s apart, held a handoff's stationary flux, about
+/// 4 s of solving, to 20 minutes and more: `preparation` ran out of its act's
+/// time in Supersede. At 500 ms that solve takes some eight frames.
+const LENT_AT_MOST: Duration = Duration::from_millis(500);
+
+/// How the frames and the solver's steps are paced, and what was measured of
+/// them: the batch a frame asks for, the display's cadence, the speed and
+/// step rate reached, the frame times, and the thread's waits between frames.
+pub(super) struct Pacing {
+    /// Simulated time owed to the solver and not yet asked of it; see
+    /// [`steps_for_frame`].
+    pub(super) accumulator: f64,
+    /// Largest solver batch a frame may ask for, so the display is never held
+    /// behind one. Starts at the floor rather than the ceiling so the first
+    /// frames are readings of the display rather than of the solver.
+    /// See [`frame_step_budget`].
+    pub(super) step_budget: StepBudget,
+    /// What a solver step costs the GPU, from the frame timer, when known.
+    pub(super) step_seconds: Option<f64>,
+    /// What the previous frame asked the solver for, which is what the batch
+    /// ceiling is steered by. See [`FrameBatch`].
+    pub(super) last_batch: FrameBatch,
+    /// The solver's steady share of the display interval, when the GPU's
+    /// clock on its passes is available.
+    pub(super) solver_share: Option<f64>,
+    /// Frame interval the display is actually reaching, measured rather than
+    /// assumed. See [`DisplayCadence`].
+    pub(super) display_cadence: DisplayCadence,
+    /// Accepted steps a second over the last window.
+    pub(super) steps_per_second: f64,
+    /// The best simulated-seconds-per-wall-second seen lately, which is what the
+    /// shortfall note reads. The raw measurement dips whenever a handoff
+    /// withholds stepping inside its window.
+    pub(super) speed_reached: f64,
+    /// Whether the speed row reads short, which takes a clear recovery to
+    /// undo; see [`speed_short`].
+    pub(super) speed_short: bool,
+    /// The accepted-step total at the previous observation. Ordinary handovers
+    /// preserve it; a fresh install may reset it, so every new generation first
+    /// establishes a baseline before its increments are counted.
+    pub(super) rate_steps: u64,
+    /// The generation `rate_steps` was read from.
+    pub(super) rate_generation: u64,
+    /// Steps banked since the window opened, across however many generations.
+    pub(super) rate_window_steps: u64,
+    pub(super) rate_started: Instant,
+    /// Wall-clock seconds since the previous frame, which is what the exposures
+    /// release against so they behave the same at any frame rate.
+    pub(super) frame_delta: f32,
+    /// The frame time in milliseconds, smoothed, and its recent history for
+    /// the diagnostics.
+    pub(super) frame_ms: f32,
+    pub(super) frame_history: VecDeque<f32>,
+    /// When the last frame's work on this thread ended, and how long the
+    /// thread then waited before this frame's began, and before the last
+    /// one's: what the cooperative jobs may borrow
+    /// ([`Pacing::frame_lends`]).
+    pub(super) frame_work_ended: Option<Instant>,
+    pub(super) frame_idle: Duration,
+    pub(super) previous_frame_idle: Duration,
+}
+
+impl Default for Pacing {
+    fn default() -> Self {
+        Self {
+            accumulator: 0.0,
+            step_budget: StepBudget::default(),
+            step_seconds: None,
+            last_batch: FrameBatch::default(),
+            solver_share: None,
+            display_cadence: DisplayCadence::new(),
+            steps_per_second: 0.0,
+            speed_reached: 0.0,
+            speed_short: false,
+            rate_steps: 0,
+            rate_generation: 0,
+            rate_window_steps: 0,
+            rate_started: Instant::now(),
+            frame_delta: 0.0,
+            frame_ms: 16.0,
+            frame_history: VecDeque::with_capacity(FRAME_HISTORY),
+            frame_work_ended: None,
+            frame_idle: Duration::ZERO,
+            previous_frame_idle: Duration::ZERO,
+        }
+    }
+}
+
+impl Pacing {
+    /// Marks the frame's start: how long the thread waited since the last
+    /// frame's work ended, and kept, how long it waited before that.
+    pub(super) fn begin_frame(&mut self) {
+        self.previous_frame_idle = self.frame_idle;
+        self.frame_idle = self
+            .frame_work_ended
+            .map_or(Duration::ZERO, |ended| ended.elapsed());
+    }
+
+    /// Marks the end of the frame's work on this thread.
+    pub(super) fn end_frame_work(&mut self) {
+        self.frame_work_ended = Some(Instant::now());
+    }
+
+    /// What this frame lends a cooperative job whose own budget is `floor`:
+    /// that, or [`IDLE_SHARE`] of the time the thread waited before the
+    /// frame began or before the last one, whichever is shorter, up to
+    /// [`LENT_AT_MOST`]. Where the frames wait on the GPU, the thread's work
+    /// takes none of their time. On SwiftShader, without the worker pool, a
+    /// frame kept the main thread busy about 10 ms and came seconds after the
+    /// last, and a handoff's stationary flux on 70,000 nodes, about 2,000
+    /// frames of its 2 ms, took hours (2026-11-15). The shorter of two waits
+    /// is a pace the frames keep: one long wait after a short one, a hidden
+    /// page or a stall, lends what the short one did. At 60 frames a second
+    /// the waits lend about what the floors do.
+    pub(super) fn frame_lends(&self, floor: std::time::Duration) -> std::time::Duration {
+        let steady = self.frame_idle.min(self.previous_frame_idle);
+        floor.max(steady.mul_f64(IDLE_SHARE).min(LENT_AT_MOST))
+    }
+
+    pub(super) fn accumulate_step_rate(&mut self, generation: u64, completed: u64, elapsed: f64) {
+        if self.rate_generation != generation {
+            self.rate_generation = generation;
+            self.rate_steps = completed;
+        } else {
+            self.rate_window_steps += completed.saturating_sub(self.rate_steps);
+            self.rate_steps = completed;
+        }
+        if elapsed >= STEP_RATE_WINDOW {
+            self.steps_per_second = self.rate_window_steps as f64 / elapsed;
+            self.rate_window_steps = 0;
+            self.rate_started = Instant::now();
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1573,7 +1573,7 @@ fn a_frame_backpressure_clamps_is_not_quiet() {
         MAX_STEPS_PER_FRAME,
         "the queue is full"
     );
-    assert_eq!(session.state.display_cadence.pending_batch(), 40);
+    assert_eq!(session.state.pacing.display_cadence.pending_batch(), 40);
 }
 
 /// RT-11 of the 2026-10-20 review: a retimed candidate refused leaves the
