@@ -415,7 +415,7 @@ impl Lockstep {
             fault: state.coordinator.solver_fault.is_some(),
             // Once sent, its event is the device's, and the protocol has
             // done with it.
-            cleanup: state.flux_cleanup.as_ref().and_then(|cleanup| {
+            cleanup: state.adaptation.cleanup.as_ref().and_then(|cleanup| {
                 match cleanup.stage {
                     FluxCleanupStage::Due | FluxCleanupStage::Solving => Some(false),
                     FluxCleanupStage::Found(_) => Some(true),

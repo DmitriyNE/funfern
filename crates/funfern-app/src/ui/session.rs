@@ -854,7 +854,7 @@ mod tests {
         state.coordinator.uploaded_time_step = 0.01;
         state.sim_time_offset = 3.0;
         state.sim_time_step = 0.01;
-        state.amr_status = "monitoring solution".into();
+        state.adaptation.status = "monitoring solution".into();
         let example = &crate::topology_examples::catalog()[0];
         state
             .set_document(example.document.clone(), true, true)
@@ -871,7 +871,7 @@ mod tests {
             ),
             (0.0, 0.0, 0.0)
         );
-        assert_eq!(state.amr_status, "waiting for solution");
+        assert_eq!(state.adaptation.status, "waiting for solution");
         settle(&mut state.editor);
         let next = activate(&mut state);
         assert!(matches!(

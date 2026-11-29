@@ -1,11 +1,11 @@
 --- a/crates/funfern-app/src/ui/runtime.rs
 +++ b/crates/funfern-app/src/ui/runtime.rs
-@@ -873,7 +873,7 @@
+@@ -928,7 +928,7 @@
                          // A fresh field started from rest holds no stationary
                          // flux; a handoff's carry may.
                          self.drop_flux_cleanup();
 -                        if !upload.fresh {
 +                        if !upload.fresh && !active.adapted {
-                             self.flux_cleanup =
+                             self.adaptation.cleanup =
                                  FluxCleanup::after_handoff(&active, request.generation());
-                             if self.flux_cleanup.is_some() {
+                             if self.adaptation.cleanup.is_some() {

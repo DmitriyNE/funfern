@@ -568,9 +568,12 @@ fn main_counts(
 ) -> MainCounts {
     let jobs = [
         ("a material overlay", state.material_overlay_job.is_some()),
-        ("a handoff's flux solve", state.flux_cleanup_job.is_some()),
-        ("an estimate", state.amr_indicator_job.is_some()),
-        ("an adaptation", state.amr_adaptation_job.is_some()),
+        (
+            "a handoff's flux solve",
+            state.adaptation.cleanup_job.is_some(),
+        ),
+        ("an estimate", state.adaptation.indicator_job.is_some()),
+        ("an adaptation", state.adaptation.mesh_job.is_some()),
     ];
     MainCounts {
         shader_buffers: assets.len(),
@@ -651,13 +654,13 @@ pub(super) fn rest_report(
         request.revision(),
         display.controls,
     );
-    if let Some(cleanup) = &state.flux_cleanup {
+    if let Some(cleanup) = &state.adaptation.cleanup {
         report.push_str(&format!(
             "; flux cleanup {} for generation {}",
             cleanup.stage.name(),
             cleanup.generation
         ));
-        if let Some(job) = &state.flux_cleanup_job {
+        if let Some(job) = &state.adaptation.cleanup_job {
             report.push_str(&format!(
                 " ({}, iteration {} of {} at most)",
                 job.phase(),

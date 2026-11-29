@@ -44,6 +44,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc::Receiver};
 
+mod adaptation;
 mod amr;
 mod camera;
 mod chrome;
@@ -106,6 +107,7 @@ pub use state::Playground;
 // The shared vocabulary every submodule reaches through `use super::*`. A
 // submodule's own business stays private to it; only what more than one of them
 // needs is re-exported here.
+use adaptation::Adaptation;
 use camera::ViewCamera;
 use coordinator::Coordinator;
 use events::*;

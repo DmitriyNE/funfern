@@ -1869,7 +1869,7 @@ fn drive(
         None if Instant::now() >= driver.deadline => Err(format!(
             "did not finish in time, at {}{}",
             driver.phase.name(),
-            state.flux_cleanup.as_ref().map_or(String::new(), |cleanup| format!(
+            state.adaptation.cleanup.as_ref().map_or(String::new(), |cleanup| format!(
                 "; the stationary flux of generation {} {}, the device at {}, full readbacks {} of {}",
                 cleanup.generation,
                 cleanup.stage.name(),
@@ -3872,7 +3872,7 @@ fn advance(
             // A cleanup that landed stays recorded until a readback of a
             // later step, which a held run never takes. At the endpoint an
             // event fixture's events land, all of them, first.
-            let unsettled = state.flux_cleanup.as_ref().is_some_and(|cleanup| {
+            let unsettled = state.adaptation.cleanup.as_ref().is_some_and(|cleanup| {
                 cleanup.generation == generation
                     && !matches!(
                         cleanup.stage,
@@ -5254,7 +5254,7 @@ fn waiting(state: &Playground, request: &CanonicalGpuRequest) -> Option<&'static
         ("a pack", state.coordinator.gpu_upload_preparation.is_some()),
         (
             "a handoff's stationary flux",
-            state.flux_cleanup.as_ref().is_some_and(|cleanup| {
+            state.adaptation.cleanup.as_ref().is_some_and(|cleanup| {
                 !matches!(
                     cleanup.stage,
                     super::flux_cleanup::FluxCleanupStage::Sent(_)

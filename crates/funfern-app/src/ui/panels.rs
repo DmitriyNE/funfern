@@ -206,10 +206,11 @@ impl Playground {
             if !p.adaptation.enabled {
                 ui.colored_label(GOLD, "Adaptation is off in Simulation");
             } else {
-                match &self.amr_indicator_result {
-                    None => {
-                        ui.colored_label(GOLD, format!("No estimate yet · {}", self.amr_status))
-                    }
+                match &self.adaptation.indicator_result {
+                    None => ui.colored_label(
+                        GOLD,
+                        format!("No estimate yet · {}", self.adaptation.status),
+                    ),
                     Some(result) => {
                         let triangles = self
                             .runtime
@@ -484,7 +485,9 @@ impl Playground {
             // One row each whatever they say, cut short with the whole on
             // hover: they change several times a second, and a line that
             // wrapped for some of it moved the controls below.
-            ui.add(egui::Label::new(egui::RichText::new(&self.amr_status).small()).truncate());
+            ui.add(
+                egui::Label::new(egui::RichText::new(&self.adaptation.status).small()).truncate(),
+            );
             ui.add(
                 egui::Label::new(egui::RichText::new(self.amr_estimate_line()).small()).truncate(),
             );
@@ -559,18 +562,18 @@ impl Playground {
         self.advanced_settings(ui);
         if self.amr_settings() != before_amr {
             self.cancel_background_amr();
-            self.amr_indicator_job = None;
-            self.amr_indicator_completed = None;
-            self.amr_indicator_source = None;
-            self.amr_adaptation_job = None;
-            self.amr_adaptation_completed = None;
-            self.amr_adaptation_source = None;
-            self.amr.pending = None;
-            self.amr_last_analyzed_step = None;
-            self.amr_last_started = None;
-            self.amr.coarsen_streak = 0;
-            self.amr.forget_refusals_in_a_row();
-            self.amr_error = None;
+            self.adaptation.indicator_job = None;
+            self.adaptation.indicator_completed = None;
+            self.adaptation.indicator_source = None;
+            self.adaptation.mesh_job = None;
+            self.adaptation.mesh_completed = None;
+            self.adaptation.mesh_source = None;
+            self.adaptation.controller.pending = None;
+            self.adaptation.last_analyzed_step = None;
+            self.adaptation.last_started = None;
+            self.adaptation.controller.coarsen_streak = 0;
+            self.adaptation.controller.forget_refusals_in_a_row();
+            self.adaptation.error = None;
         }
     }
 
@@ -583,12 +586,12 @@ impl Playground {
     /// report, so a handoff, which drops the estimate, changes nothing here
     /// until the next one.
     pub(super) fn amr_size_line(&self) -> (String, String, bool) {
-        if let Some(error) = &self.amr_error {
+        if let Some(error) = &self.adaptation.error {
             return (error.clone(), error.clone(), true);
         }
         let settings = self.editor.document.presentation.adaptation;
         let (floor, ceiling) = (settings.minimum_edge, settings.maximum_edge);
-        let report = self.amr_shown_report.as_ref();
+        let report = self.adaptation.shown_report.as_ref();
         if let Some(report) = report
             && report.smallest_wavelength_target < floor
         {
@@ -622,7 +625,7 @@ impl Playground {
     /// and shifts the panel out from under the pointer. It holds its place, and
     /// reads the last estimate's report until the next replaces it.
     pub(super) fn amr_estimate_line(&self) -> String {
-        match &self.amr_shown_report {
+        match &self.adaptation.shown_report {
             Some(report) if report.dormant => format!(
                 "Estimated error dormant · target {:.0}%",
                 self.editor
@@ -1119,7 +1122,7 @@ mod tests {
 
             let quiet = row(&mut state, "Point source");
             row(&mut state, "Elements wanted —");
-            state.amr_status = "adaptation discarded: the mesh changed underneath it, \
+            state.adaptation.status = "adaptation discarded: the mesh changed underneath it, \
                                 and the estimate it was measured against with it"
                 .into();
             let report = SolutionIndicatorReport {
@@ -1130,7 +1133,7 @@ mod tests {
                 maximum_target: 0.144,
                 ..Default::default()
             };
-            state.amr_shown_report = Some(report.clone());
+            state.adaptation.shown_report = Some(report.clone());
             assert_eq!(
                 state.amr_size_line().0,
                 "Elements wanted 0.031–0.144 · allowed 0.020–0.160"
@@ -1151,25 +1154,25 @@ mod tests {
                 smallest_wavelength_target: 0.01,
                 ..report.clone()
             };
-            state.amr_shown_report = Some(floored.clone());
-            assert!(state.amr_indicator_result.is_none());
+            state.adaptation.shown_report = Some(floored.clone());
+            assert!(state.adaptation.indicator_result.is_none());
             row(&mut state, "Forcing wants");
             assert_eq!(row(&mut state, "Point source"), quiet, "at width {width}");
-            state.amr_error = Some(
+            state.adaptation.error = Some(
                 "adaptation failed: the adapted mesh does not match the active topology, \
                  and the estimate it was measured against went with it"
                     .into(),
             );
             row(&mut state, "adaptation failed");
             assert_eq!(row(&mut state, "Point source"), quiet, "at width {width}");
-            state.amr_shown_report = Some(report);
+            state.adaptation.shown_report = Some(report);
             assert_eq!(row(&mut state, "Point source"), quiet, "at width {width}");
-            state.amr_error = None;
-            state.amr_shown_report = Some(floored);
+            state.adaptation.error = None;
+            state.adaptation.shown_report = Some(floored);
             // Turning adaptation off forgets it, and the block under the
             // checkbox goes with it.
             state.stop_adaptation_work();
-            assert!(state.amr_shown_report.is_none());
+            assert!(state.adaptation.shown_report.is_none());
             state.editor.document.presentation.adaptation.enabled = false;
             assert!(simulation_panel_row(&mut state, &context, width, "Elements wanted").is_none());
             assert!(simulation_panel_row(&mut state, &context, width, "Adapt mesh").is_some());

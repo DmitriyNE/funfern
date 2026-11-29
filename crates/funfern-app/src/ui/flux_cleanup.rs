@@ -95,15 +95,6 @@ fn full_readback_step(canonical: &CanonicalGpuDisplay, generation: u64) -> Optio
 }
 
 impl Playground {
-    /// Whether the running generation's handoff flux is still to be taken
-    /// away. Estimates wait for it: what they read of it is error the next
-    /// event removes.
-    pub(super) fn flux_cleanup_pending(&self, generation: u64) -> bool {
-        self.flux_cleanup
-            .as_ref()
-            .is_some_and(|cleanup| cleanup.generation == generation)
-    }
-
     /// Advances taking away the stationary flux the last handoff left: the
     /// solve started from the generation's first full readback once the
     /// worker is free, its answer kept as the event to send, and the event
@@ -114,7 +105,7 @@ impl Playground {
         canonical: &CanonicalGpuDisplay,
     ) {
         self.drain_background_amr();
-        let Some(cleanup) = self.flux_cleanup.clone() else {
+        let Some(cleanup) = self.adaptation.cleanup.clone() else {
             return;
         };
         if cleanup.generation != request.generation() {
@@ -144,7 +135,7 @@ impl Playground {
                     return;
                 };
                 if canonical.runtime_serials[3] >= serial {
-                    if let Some(cleanup) = &mut self.flux_cleanup {
+                    if let Some(cleanup) = &mut self.adaptation.cleanup {
                         cleanup.stage = FluxCleanupStage::Landed(step);
                     }
                 } else if canonical.event_result[0] >= serial {
@@ -155,7 +146,7 @@ impl Playground {
                 if full_readback_step(canonical, cleanup.generation)
                     .is_some_and(|step| step > landed)
                 {
-                    self.flux_cleanup = None;
+                    self.adaptation.cleanup = None;
                 }
             }
         }
@@ -169,8 +160,8 @@ impl Playground {
         // The worker runs one job; an estimate or adaptation on it finishes
         // first, and none starts while this waits.
         if self.background_amr_kind().is_some()
-            || self.amr_indicator_job.is_some()
-            || self.amr_adaptation_job.is_some()
+            || self.adaptation.indicator_job.is_some()
+            || self.adaptation.mesh_job.is_some()
         {
             return;
         }
@@ -198,7 +189,7 @@ impl Playground {
                     return;
                 }
             };
-        if let Some(cleanup) = &mut self.flux_cleanup {
+        if let Some(cleanup) = &mut self.adaptation.cleanup {
             cleanup.stage = FluxCleanupStage::Solving;
         }
         // As an estimate is: a worker whose channel is gone is dropped and
@@ -210,42 +201,42 @@ impl Playground {
                     return;
                 }
                 Err(BackgroundAmrJob::Stationary(job)) => {
-                    self.flux_cleanup_job = Some(*job);
+                    self.adaptation.cleanup_job = Some(*job);
                     return;
                 }
                 Err(_) => unreachable!("the worker hands back the job it was given"),
             }
         }
-        self.flux_cleanup_job = Some(job);
+        self.adaptation.cleanup_job = Some(job);
     }
 
     fn finish_flux_cleanup(&mut self) {
         let lent = self.frame_lends(Self::COOPERATIVE_FRAME_BUDGET);
-        if let Some(job) = &mut self.flux_cleanup_job {
+        if let Some(job) = &mut self.adaptation.cleanup_job {
             let started = Instant::now();
             let mut result = None;
             while result.is_none() && started.elapsed() < lent {
                 result = job.advance(64);
             }
             if result.is_some() {
-                self.flux_cleanup_job = None;
+                self.adaptation.cleanup_job = None;
             }
-            self.flux_cleanup_completed = result;
+            self.adaptation.cleanup_completed = result;
         }
-        let Some(result) = self.flux_cleanup_completed.take() else {
+        let Some(result) = self.adaptation.cleanup_completed.take() else {
             return;
         };
         match result {
             Ok(found) if found.energy > FLUX_CLEANUP_FLOOR * found.flux_energy => {
                 self.protocol_log.push(ProtocolNote::CleanupSolved(true));
                 let increment = found.stationary.iter().map(|value| *value * -1.0).collect();
-                if let Some(cleanup) = &mut self.flux_cleanup {
+                if let Some(cleanup) = &mut self.adaptation.cleanup {
                     cleanup.stage = FluxCleanupStage::Found(increment);
                 }
             }
             Ok(_) => {
                 self.protocol_log.push(ProtocolNote::CleanupSolved(false));
-                self.flux_cleanup = None;
+                self.adaptation.cleanup = None;
             }
             Err(error) => {
                 self.protocol_log.push(ProtocolNote::CleanupSolved(false));
@@ -267,7 +258,7 @@ impl Playground {
         let Some(FluxCleanup {
             generation,
             stage: FluxCleanupStage::Found(increment),
-        }) = &self.flux_cleanup
+        }) = &self.adaptation.cleanup
         else {
             return;
         };
@@ -296,7 +287,7 @@ impl Playground {
         match event {
             Ok(()) => {
                 self.coordinator.canonical_event_serial = serial;
-                if let Some(cleanup) = &mut self.flux_cleanup {
+                if let Some(cleanup) = &mut self.adaptation.cleanup {
                     cleanup.stage = FluxCleanupStage::Sent(serial);
                 }
             }
@@ -311,16 +302,14 @@ impl Playground {
         if let Some(worker) = &mut self.background_amr {
             worker.cancel_kind(BackgroundAmrKind::Stationary);
         }
-        self.flux_cleanup = None;
-        self.flux_cleanup_job = None;
-        self.flux_cleanup_completed = None;
+        self.adaptation.drop_cleanup();
     }
 
     /// A cleanup that failed is a defect's: the flux stays as the handoff
     /// left it, which the run survives, and the diagnostics say so.
     fn flux_cleanup_failed(&mut self, reason: String) {
         self.drop_flux_cleanup();
-        self.amr_error = Some(format!(
+        self.adaptation.error = Some(format!(
             "the stationary flux the last handoff left could not be taken away: {reason}"
         ));
         self.unseen_error = true;
@@ -423,7 +412,7 @@ mod tests {
         let started = std::time::Instant::now();
         while started.elapsed().as_secs() < 60 {
             state.refresh_flux_cleanup(request, canonical);
-            if !state.flux_cleanup.as_ref().is_some_and(|cleanup| {
+            if !state.adaptation.cleanup.as_ref().is_some_and(|cleanup| {
                 matches!(
                     cleanup.stage,
                     FluxCleanupStage::Due | FluxCleanupStage::Solving
@@ -465,27 +454,34 @@ mod tests {
             .map(|value| value * 0.05)
             .collect::<Vec<_>>();
         let (mut request, canonical) = held(&active, &stationary);
-        state.flux_cleanup = FluxCleanup::after_handoff(&active, request.generation());
+        state.adaptation.cleanup = FluxCleanup::after_handoff(&active, request.generation());
         assert_eq!(
-            state.flux_cleanup.as_ref().map(|cleanup| &cleanup.stage),
+            state
+                .adaptation
+                .cleanup
+                .as_ref()
+                .map(|cleanup| &cleanup.stage),
             Some(&FluxCleanupStage::Due)
         );
 
         state.editor.document.presentation.adaptation.enabled = true;
         state.wave_running = true;
         state.refresh_amr(&request, &canonical, &WaveDisplay::default());
-        assert_eq!(state.amr_status, "clearing the handoff's stationary flux");
-        assert!(state.amr_indicator_job.is_none());
+        assert_eq!(
+            state.adaptation.status,
+            "clearing the handoff's stationary flux"
+        );
+        assert!(state.adaptation.indicator_job.is_none());
 
         solved(&mut state, &request, &canonical);
         let Some(FluxCleanup {
             stage: FluxCleanupStage::Found(increment),
             ..
-        }) = &state.flux_cleanup
+        }) = &state.adaptation.cleanup
         else {
             panic!(
                 "nothing found: {:?}",
-                state.flux_cleanup.map(|cleanup| cleanup.generation)
+                state.adaptation.cleanup.map(|cleanup| cleanup.generation)
             );
         };
         let left = increment
@@ -498,7 +494,7 @@ mod tests {
             share < 1.0e-8,
             "the increment leaves {share:e} of the added flux"
         );
-        assert!(state.flux_cleanup_pending(request.generation()));
+        assert!(state.adaptation.cleanup_pending(request.generation()));
 
         let mut assets = Assets::<ShaderBuffer>::default();
         state.send_flux_cleanup(&active, &mut request, &mut assets);
@@ -506,14 +502,15 @@ mod tests {
             state.protocol_log.take().last(),
             Some(&ProtocolNote::FluxCleanup(false))
         );
-        assert!(state.flux_cleanup.is_none());
+        assert!(state.adaptation.cleanup.is_none());
         assert!(
             state
-                .amr_error
+                .adaptation
+                .error
                 .as_deref()
                 .is_some_and(|error| error.contains("stationary flux")),
             "{:?}",
-            state.amr_error
+            state.adaptation.error
         );
         assert!(state.unseen_error);
     }
@@ -529,17 +526,17 @@ mod tests {
         let active = activate(&mut state);
         let samples = active.canonical_operator.complementary_degrees_of_freedom();
         let (request, canonical) = held(&active, &vec![Point2::default(); samples]);
-        state.flux_cleanup = FluxCleanup::after_handoff(&active, request.generation());
+        state.adaptation.cleanup = FluxCleanup::after_handoff(&active, request.generation());
         solved(&mut state, &request, &canonical);
-        assert_eq!(state.flux_cleanup, None);
-        assert_eq!(state.amr_error, None);
+        assert_eq!(state.adaptation.cleanup, None);
+        assert_eq!(state.adaptation.error, None);
 
-        state.flux_cleanup = Some(FluxCleanup {
+        state.adaptation.cleanup = Some(FluxCleanup {
             generation: request.generation() + 1,
             stage: FluxCleanupStage::Due,
         });
         state.refresh_flux_cleanup(&request, &canonical);
-        assert_eq!(state.flux_cleanup, None);
+        assert_eq!(state.adaptation.cleanup, None);
     }
 
     /// A driven generation's flux moves with its runtime and holds no part

@@ -1086,7 +1086,7 @@ mod tests {
             kind: Some(BackgroundAmrKind::Adaptation),
             phase: Some("Adapting mesh"),
         });
-        state.amr_adaptation_source = Some(AdaptationSource {
+        state.adaptation.mesh_source = Some(AdaptationSource {
             mesh_revision: 1,
             geometry_revision: 1,
         });
@@ -1096,7 +1096,7 @@ mod tests {
             !state.adaptation_in_flight(),
             "the adaptation is not left running"
         );
-        assert!(state.amr_error.is_some() && state.diagnostics_warning());
+        assert!(state.adaptation.error.is_some() && state.diagnostics_warning());
         assert!(
             state
                 .background_amr

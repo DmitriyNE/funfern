@@ -555,7 +555,7 @@ fn drive_adaptive(
         None => {
             // The controller as this frame leaves it, before the app's own
             // frame runs: an estimate it starts is taken against it.
-            driver.controller = Some(state.amr.clone());
+            driver.controller = Some(state.adaptation.controller.clone());
             return;
         }
     };
@@ -804,11 +804,11 @@ fn strike(state: &mut Playground) -> Result<Fired, String> {
 fn at_rest(state: &Playground) -> bool {
     !state.estimate_in_flight()
         && !state.adaptation_in_flight()
-        && state.amr_indicator_completed.is_none()
+        && state.adaptation.indicator_completed.is_none()
         && state.coordinator.uploading.is_none()
         && !state.preparation_in_progress()
         && state.runtime.ready().is_none()
-        && state.flux_cleanup.as_ref().is_none_or(|cleanup| {
+        && state.adaptation.cleanup.as_ref().is_none_or(|cleanup| {
             matches!(
                 cleanup.stage,
                 super::super::flux_cleanup::FluxCleanupStage::Landed(_)
@@ -841,7 +841,7 @@ fn follow(
             "e2e {}: at step {completed}, {:.3} s, the app {:?}, {:.1} s in",
             driver.fixture.name(),
             driver.epoch.time(completed),
-            state.amr_status,
+            state.adaptation.status,
             driver.started.elapsed().as_secs_f64()
         ));
     }
@@ -865,7 +865,7 @@ fn follow(
     tell_cleanups(driver);
     // An estimate the app started last frame, at the step of the snapshot
     // it read, against the controller as that frame found it.
-    if let Some(source) = state.amr_indicator_source
+    if let Some(source) = state.adaptation.indicator_source
         && driver.estimated != Some((source.gpu_generation, source.accepted_step))
     {
         driver.estimated = Some((source.gpu_generation, source.accepted_step));
@@ -884,7 +884,7 @@ fn follow(
             let Some(before) = &driver.controller else {
                 return Err("an estimate began before the fixture saw the controller".into());
             };
-            let mut controller = state.amr.clone();
+            let mut controller = state.adaptation.controller.clone();
             controller.last_estimate_time = before.last_estimate_time;
             let time = driver.epoch.time(source.accepted_step);
             let presentation = state.editor.document.presentation;
@@ -917,10 +917,10 @@ fn follow(
         }
     }
     // The app's answer to an estimate, once it has taken it.
-    if state.amr_last_analyzed_step != driver.analyzed {
-        driver.analyzed = state.amr_last_analyzed_step;
-        if let (Some(step), Some(result)) = (driver.analyzed, &state.amr_indicator_result)
-            && state.amr_status != "estimate failed"
+    if state.adaptation.last_analyzed_step != driver.analyzed {
+        driver.analyzed = state.adaptation.last_analyzed_step;
+        if let (Some(step), Some(result)) = (driver.analyzed, &state.adaptation.indicator_result)
+            && state.adaptation.status != "estimate failed"
             && let Some(estimate) = driver
                 .estimates
                 .iter_mut()
@@ -931,7 +931,7 @@ fn follow(
         }
     }
     // A transaction under way, from the last estimate the app took.
-    if state.amr_adaptation_source.is_some() && driver.adapting.is_none() {
+    if state.adaptation.mesh_source.is_some() && driver.adapting.is_none() {
         let Some(estimate) = driver.estimates.last() else {
             return Err("a transaction began with no estimate before it".into());
         };

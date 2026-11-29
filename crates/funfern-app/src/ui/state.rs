@@ -260,37 +260,8 @@ pub struct Playground {
     pub(super) material_overlay_job: Option<MaterialOverlayJob>,
     pub(super) material_overlay_snapshot: Option<MaterialOverlaySnapshot>,
     pub(super) material_overlay_error: Option<String>,
-    pub(super) amr_status: String,
-    pub(super) amr_error: Option<String>,
-    pub(super) amr_last_started: Option<Instant>,
-    pub(super) amr_last_analyzed_step: Option<u64>,
-    /// The GPU generation the estimator last saw and the solver step it
-    /// first showed, so a mesh is estimated only once it has stepped.
-    pub(super) amr_generation_start: Option<(u64, u64)>,
-    pub(super) amr_indicator_job: Option<AmrIndicatorJob>,
-    pub(super) amr_indicator_completed: Option<Result<SolutionIndicatorResult, AmrIndicatorError>>,
-    pub(super) amr_indicator_source: Option<AmrIndicatorSource>,
-    pub(super) amr_indicator_result: Option<SolutionIndicatorResult>,
-    /// The last estimate's report as the panel states it. A handoff drops the
-    /// estimate, whose targets belong to the mesh it left, but what the panel
-    /// says of it - the error, the size rule, a forcing under the floor - holds
-    /// until the next estimate replaces it, rather than leaving the panel for
-    /// the half second between them and shifting everything below.
-    pub(super) amr_shown_report: Option<SolutionIndicatorReport>,
-    pub(super) amr_adaptation_job: Option<MeshAdaptationJob>,
-    pub(super) amr_adaptation_completed: Option<Result<MeshAdaptationResult, MeshAdaptationError>>,
-    /// Revision of the active mesh the running adaptation started from. The
-    /// job is dropped as soon as that mesh is no longer the active one.
-    pub(super) amr_adaptation_source: Option<AdaptationSource>,
-    /// What adaptation keeps from one estimate to the next.
-    pub(super) amr: AdaptationController,
-    /// Taking away the stationary flux the last handoff left; see
-    /// `flux_cleanup`.
-    pub(super) flux_cleanup: Option<FluxCleanup>,
-    /// Its solve where no worker took it, and a solve's answer not yet read.
-    pub(super) flux_cleanup_job: Option<CanonicalStationaryFluxJob>,
-    pub(super) flux_cleanup_completed: Option<Result<CanonicalStationaryFlux, WaveError>>,
-    pub(super) amr_report: Option<MeshAdaptationReport>,
+    /// The error estimate, the new mesh and the flux cleanup, in flight or done.
+    pub(super) adaptation: Adaptation,
     pub(super) gpu_status: &'static str,
     /// The grid filter is asked for but the running generation does not admit
     /// it; see [`crate::canonical_gpu::CanonicalGpuRequest::grid_scale_filter_refused`].
@@ -454,24 +425,7 @@ impl Default for Playground {
             material_overlay_job: None,
             material_overlay_snapshot: None,
             material_overlay_error: None,
-            amr_status: "waiting for solution".into(),
-            amr_error: None,
-            amr_last_started: None,
-            amr_last_analyzed_step: None,
-            amr_generation_start: None,
-            amr_indicator_job: None,
-            amr_indicator_completed: None,
-            amr_indicator_source: None,
-            amr_indicator_result: None,
-            amr_shown_report: None,
-            amr_adaptation_job: None,
-            amr_adaptation_completed: None,
-            amr_adaptation_source: None,
-            amr: AdaptationController::default(),
-            flux_cleanup: None,
-            flux_cleanup_job: None,
-            flux_cleanup_completed: None,
-            amr_report: None,
+            adaptation: Adaptation::default(),
             gpu_status: "loading",
             grid_filter_refused: false,
             gpu_dispatches: 0,

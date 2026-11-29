@@ -580,7 +580,7 @@ fn advance(
             seen,
         } => {
             let generation = request.generation();
-            let unsettled = state.flux_cleanup.as_ref().is_some_and(|cleanup| {
+            let unsettled = state.adaptation.cleanup.as_ref().is_some_and(|cleanup| {
                 cleanup.generation == generation
                     && !matches!(
                         cleanup.stage,

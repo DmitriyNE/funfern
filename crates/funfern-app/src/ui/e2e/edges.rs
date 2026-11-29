@@ -1288,7 +1288,7 @@ fn advance(
             state.e2e_steps.batch = None;
             state.e2e_steps.burst = false;
             state.wave_running = true;
-            state.amr_error = None;
+            state.adaptation.error = None;
             if let Err(error) = state.set_document(document, false, true) {
                 return Some(Err(format!("the scene did not open: {error}")));
             }
@@ -1304,7 +1304,7 @@ fn advance(
                     && display.generation == request.generation()
             });
             if !installed {
-                if let Some(error) = &state.amr_error {
+                if let Some(error) = &state.adaptation.error {
                     return Some(Err(format!("the scene was not installed: {error}")));
                 }
                 // A law the operator refuses fails the preparation, not the
@@ -1556,7 +1556,7 @@ fn advance(
                 mirror.found.push(format!(
                     "the handoff FAILED ({failure}: {}); {}",
                     canonical_failure_description(failure),
-                    state.amr_error.as_deref().unwrap_or(&state.message)
+                    state.adaptation.error.as_deref().unwrap_or(&state.message)
                 ));
                 return Some(Ok(()));
             }
@@ -1570,7 +1570,7 @@ fn advance(
             if asked.elapsed().as_secs() >= WAIT_SECONDS {
                 mirror.found.push(format!(
                     "no handoff came: {}",
-                    state.amr_error.as_deref().unwrap_or(&state.message)
+                    state.adaptation.error.as_deref().unwrap_or(&state.message)
                 ));
                 return Some(Ok(()));
             }

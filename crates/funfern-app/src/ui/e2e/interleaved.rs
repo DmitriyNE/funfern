@@ -449,7 +449,8 @@ impl Before {
                 .as_ref()
                 .map(|pack| pack.token),
             cleanup: state
-                .flux_cleanup
+                .adaptation
+                .cleanup
                 .as_ref()
                 .and_then(|cleanup| match &cleanup.stage {
                     super::super::flux_cleanup::FluxCleanupStage::Found(increment) => {
@@ -1460,7 +1461,7 @@ fn sent(
             authored,
             weights,
         }
-    } else if state.flux_cleanup.as_ref().is_some_and(|cleanup| {
+    } else if state.adaptation.cleanup.as_ref().is_some_and(|cleanup| {
         cleanup.stage == super::super::flux_cleanup::FluxCleanupStage::Sent(serial)
     }) {
         let Some(increment) = &before.cleanup else {

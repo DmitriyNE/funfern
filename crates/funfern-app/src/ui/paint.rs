@@ -34,7 +34,7 @@ impl Playground {
         // categorical overlay gives below: per-polygon outlines would imprint
         // the mesh on the wash whether or not the user asked to see it.
         if presentation.material_overlay == MaterialOverlay::AdaptationTarget
-            && let Some(result) = &self.amr_indicator_result
+            && let Some(result) = &self.adaptation.indicator_result
             && result.element_targets.len() == mesh.triangles.len()
         {
             let span = (self.editor.document.presentation.adaptation.maximum_edge

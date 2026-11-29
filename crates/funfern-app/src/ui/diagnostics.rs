@@ -78,7 +78,7 @@ pub(super) struct StatusFit {
 impl Playground {
     pub(super) fn diagnostics_warning(&self) -> bool {
         self.runtime.last_error().is_some()
-            || self.amr_error.is_some()
+            || self.adaptation.error.is_some()
             || self.unseen_error
             || self.background_failed
     }
@@ -103,7 +103,7 @@ impl Playground {
                 self.push_event(now, EventSource::Preparation, text);
             }
         }
-        let adaptation = self.amr_error.clone();
+        let adaptation = self.adaptation.error.clone();
         if adaptation != self.logged_adaptation {
             self.logged_adaptation = adaptation.clone();
             if let Some(text) = adaptation {
@@ -577,8 +577,8 @@ impl Playground {
                         ui.label("No committed mesh");
                     }
                 }
-                ui.small(format!("Adaptation: {}", self.amr_status));
-                if let Some(result) = &self.amr_indicator_result {
+                ui.small(format!("Adaptation: {}", self.adaptation.status));
+                if let Some(result) = &self.adaptation.indicator_result {
                     let report = &result.report;
                     ui.small(format!(
                         "Indicator {:.2e}–{:.2e} · target {:.3}–{:.3}",
@@ -594,7 +594,7 @@ impl Playground {
                             "Whole field {:.2}% · target {:.0}% · {}",
                             100.0 * report.global_indicator,
                             self.editor.document.presentation.adaptation.accuracy_percent,
-                            self.amr
+                            self.adaptation.controller
                                 .direction(
                                     report,
                                     &result.coarsen_elements,
@@ -630,7 +630,7 @@ impl Playground {
                         ));
                     }
                 }
-                if let Some(report) = &self.amr_report {
+                if let Some(report) = &self.adaptation.mesh_report {
                     ui.small(format!(
                         "Last adaptation: {} refinements · {} coarsenings · {} rejected collapses",
                         report
@@ -650,7 +650,7 @@ impl Playground {
                         report.remaining_oversized_triangles,
                     ));
                 }
-                if let Some(error) = &self.amr_error {
+                if let Some(error) = &self.adaptation.error {
                     ui.colored_label(RED, error);
                 }
             });
@@ -1232,7 +1232,7 @@ mod tests {
         finish(&mut state, token);
 
         let active = state.runtime.active().unwrap().clone();
-        state.amr_adaptation_job = Some(MeshAdaptationJob::new_topology(
+        state.adaptation.mesh_job = Some(MeshAdaptationJob::new_topology(
             active.mesh.clone(),
             &active.bundle.plan,
             MeshAdaptationState::from_mesh(&active.mesh),
@@ -1244,7 +1244,7 @@ mod tests {
             state.status(),
             ("Adapting mesh".into(), Activity::Automatic)
         );
-        state.amr_adaptation_job = None;
+        state.adaptation.mesh_job = None;
 
         state.editor.acceptance = TopologyAcceptance::Pending;
         assert_eq!(state.status().1, Activity::Requested);
@@ -1434,7 +1434,10 @@ mod tests {
     fn the_log_is_kept_while_capturing() {
         let mut state = Playground {
             snapshot_state: SnapshotState::Armed,
-            amr_error: Some("Invalid adaptation source".into()),
+            adaptation: Adaptation {
+                error: Some("Invalid adaptation source".into()),
+                ..Adaptation::default()
+            },
             ..Playground::default()
         };
         assert!(state.capturing());
@@ -1522,7 +1525,7 @@ mod tests {
             "a status line is not an error"
         );
 
-        state.amr_error = Some("Invalid adaptation source".into());
+        state.adaptation.error = Some("Invalid adaptation source".into());
         state.record_events(4.0);
         assert_eq!(state.events.len(), 2);
         assert_eq!(state.events[1].source, EventSource::Adaptation);
@@ -1531,7 +1534,7 @@ mod tests {
         // The adaptation clears itself and fails again with nothing logged in
         // between, which is the shape that would otherwise flood the ring.
         for time in [5.0, 6.0, 7.0, 8.0] {
-            state.amr_error = (time as u64)
+            state.adaptation.error = (time as u64)
                 .is_multiple_of(2)
                 .then(|| "Invalid adaptation source".to_owned());
             state.record_events(time);
@@ -1541,7 +1544,7 @@ mod tests {
 
         // A different message is its own entry, and the marker survives the
         // error clearing.
-        state.amr_error = None;
+        state.adaptation.error = None;
         state.message = "Simulation topology committed".into();
         state.record_events(9.0);
         assert_eq!(state.events.len(), 3);

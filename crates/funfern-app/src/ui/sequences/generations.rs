@@ -671,16 +671,18 @@ impl Session {
         let Some(snapshots) = snapshots else {
             return;
         };
-        let mut job = state
-            .amr
-            .estimate(&active, snapshots, &state.editor.document.presentation);
+        let mut job = state.adaptation.controller.estimate(
+            &active,
+            snapshots,
+            &state.editor.document.presentation,
+        );
         let result = loop {
             if let Some(result) = job.advance(1 << 16) {
                 break result;
             }
         };
-        state.amr_indicator_completed = Some(result);
-        state.amr_indicator_source = Some(AmrIndicatorSource {
+        state.adaptation.indicator_completed = Some(result);
+        state.adaptation.indicator_source = Some(AmrIndicatorSource {
             topology: active.bundle.token,
             gpu_generation: self.request.generation(),
             accepted_step: self.wave.snapshot_completed_steps,
@@ -693,7 +695,7 @@ impl Session {
     /// solve never starts by itself.
     fn solve_cleanup(&mut self, found: bool) {
         let state = &mut self.state;
-        let (Some(cleanup), Some(active)) = (&mut state.flux_cleanup, state.runtime.active())
+        let (Some(cleanup), Some(active)) = (&mut state.adaptation.cleanup, state.runtime.active())
         else {
             return;
         };
@@ -705,8 +707,8 @@ impl Session {
         }
         let samples = active.canonical_operator.complementary_degrees_of_freedom();
         cleanup.stage = FluxCleanupStage::Solving;
-        state.flux_cleanup_job = None;
-        state.flux_cleanup_completed = Some(Ok(CanonicalStationaryFlux {
+        state.adaptation.cleanup_job = None;
+        state.adaptation.cleanup_completed = Some(Ok(CanonicalStationaryFlux {
             stationary: vec![Point2::new(1.0e-3, 0.0); samples],
             energy: if found { 1.0e-3 } else { 0.0 },
             flux_energy: 1.0,
@@ -1098,7 +1100,7 @@ impl Session {
             ("a pack", state.coordinator.gpu_upload_preparation.is_some()),
             (
                 "a handoff's stationary flux",
-                state.flux_cleanup.as_ref().is_some_and(|cleanup| {
+                state.adaptation.cleanup.as_ref().is_some_and(|cleanup| {
                     !matches!(
                         cleanup.stage,
                         FluxCleanupStage::Sent(_) | FluxCleanupStage::Landed(_)
@@ -1135,7 +1137,9 @@ impl Session {
         if adapting && state.adaptation_in_flight() {
             return Some("an adaptation still waits".into());
         }
-        if adapting && (state.estimate_in_flight() || state.amr_indicator_completed.is_some()) {
+        if adapting
+            && (state.estimate_in_flight() || state.adaptation.indicator_completed.is_some())
+        {
             return Some("an estimate still waits".into());
         }
         // What adaptation remembers is of the mesh that runs, error or not.
@@ -1143,7 +1147,7 @@ impl Session {
             && let Some(active) = state.runtime.active()
         {
             let mesh = active.mesh.mesh_revision;
-            if let Some(history) = state.amr.state.as_ref()
+            if let Some(history) = state.adaptation.controller.state.as_ref()
                 && history.mesh_revision != mesh
             {
                 return Some(format!(
@@ -1151,13 +1155,13 @@ impl Session {
                     history.mesh_revision
                 ));
             }
-            if let Some(pending) = state.amr.pending.as_ref() {
+            if let Some(pending) = state.adaptation.controller.pending.as_ref() {
                 return Some(format!(
                     "the history of adapted mesh {} waits for a handoff nothing will make",
                     pending.mesh_revision
                 ));
             }
-            if let Some(error) = &state.amr_error {
+            if let Some(error) = &state.adaptation.error {
                 return Some(format!("adaptation reports {error:?}"));
             }
         }
@@ -1360,11 +1364,12 @@ fn a_stationary_flux_found_on_a_failed_run_waits_for_it_to_clear() {
     ] {
         session.step(&act);
     }
-    assert_eq!(session.state.amr_error, None);
+    assert_eq!(session.state.adaptation.error, None);
     assert!(
         session
             .state
-            .flux_cleanup
+            .adaptation
+            .cleanup
             .as_ref()
             .is_some_and(|cleanup| matches!(
                 cleanup.stage,

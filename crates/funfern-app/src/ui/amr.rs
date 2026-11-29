@@ -38,13 +38,13 @@ impl Playground {
             if let BackgroundAmrEvent::Finished { result, .. } = event {
                 match *result {
                     BackgroundAmrResult::Indicator(result) => {
-                        self.amr_indicator_completed = Some(result);
+                        self.adaptation.indicator_completed = Some(result);
                     }
                     BackgroundAmrResult::Adaptation(result) => {
-                        self.amr_adaptation_completed = Some(result);
+                        self.adaptation.mesh_completed = Some(result);
                     }
                     BackgroundAmrResult::Stationary(result) => {
-                        self.flux_cleanup_completed = Some(result);
+                        self.adaptation.cleanup_completed = Some(result);
                     }
                 }
             }
@@ -60,17 +60,17 @@ impl Playground {
         };
         match worker.kind {
             Some(BackgroundAmrKind::Indicator) => {
-                self.amr_indicator_source = None;
-                self.amr_status = "estimate failed".into();
+                self.adaptation.indicator_source = None;
+                self.adaptation.status = "estimate failed".into();
             }
             Some(BackgroundAmrKind::Adaptation) => {
-                self.amr_adaptation_source = None;
-                self.amr_status = "adaptation failed".into();
+                self.adaptation.mesh_source = None;
+                self.adaptation.status = "adaptation failed".into();
             }
             Some(BackgroundAmrKind::Stationary) => self.drop_flux_cleanup(),
             None => {}
         }
-        self.amr_error = Some("the adaptation worker stopped and was restarted".into());
+        self.adaptation.error = Some("the adaptation worker stopped and was restarted".into());
         self.unseen_error = true;
         self.background_amr = BackgroundAmrWorker::spawn();
     }
@@ -79,44 +79,27 @@ impl Playground {
     /// worker, and forgets their results.
     pub(super) fn stop_adaptation_work(&mut self) {
         self.cancel_background_amr();
-        self.amr_indicator_job = None;
-        self.amr_indicator_completed = None;
-        self.amr_indicator_source = None;
-        self.amr_adaptation_job = None;
-        self.amr_adaptation_completed = None;
-        self.amr_adaptation_source = None;
-        self.amr.pending = None;
-        self.amr.coarsening = None;
-        self.amr_indicator_result = None;
-        self.amr_shown_report = None;
-        self.amr.coarsen_streak = 0;
-        self.amr.forget_refusals_in_a_row();
+        self.adaptation.forget_work();
     }
 
     /// Adaptation as at launch, for a scene whose mesh has no history: its
     /// work stopped, and what it knew of the outgoing mesh forgotten too.
     pub(super) fn reset_adaptation(&mut self) {
         self.stop_adaptation_work();
-        self.amr.state = None;
-        self.amr_report = None;
-        self.amr_error = None;
-        self.amr_last_started = None;
-        self.amr_last_analyzed_step = None;
-        self.amr.energy_peak = 0.0;
-        self.amr_status = "waiting for solution".into();
+        self.adaptation.forget_mesh();
     }
 
     /// Whether an adaptation is computing a new mesh, here or on the worker,
     /// or holds one not yet handed to preparation.
     pub(super) fn adaptation_in_flight(&self) -> bool {
-        self.amr_adaptation_job.is_some()
-            || self.amr_adaptation_completed.is_some()
+        self.adaptation.mesh_job.is_some()
+            || self.adaptation.mesh_completed.is_some()
             || self.background_amr_kind() == Some(BackgroundAmrKind::Adaptation)
     }
 
     /// Whether an error estimate is running, here or on the worker.
     pub(super) fn estimate_in_flight(&self) -> bool {
-        self.amr_indicator_job.is_some()
+        self.adaptation.indicator_job.is_some()
             || self.background_amr_kind() == Some(BackgroundAmrKind::Indicator)
     }
 
@@ -139,13 +122,13 @@ impl Playground {
                     return;
                 }
                 Err(BackgroundAmrJob::Indicator(job)) => {
-                    self.amr_indicator_job = Some(*job);
+                    self.adaptation.indicator_job = Some(*job);
                     return;
                 }
                 Err(_) => unreachable!("the worker hands back the job it was given"),
             }
         }
-        self.amr_indicator_job = Some(job);
+        self.adaptation.indicator_job = Some(job);
     }
 
     pub(super) fn start_adaptation_job(&mut self, job: MeshAdaptationJob) {
@@ -156,13 +139,13 @@ impl Playground {
                     return;
                 }
                 Err(BackgroundAmrJob::Adaptation(job)) => {
-                    self.amr_adaptation_job = Some(*job);
+                    self.adaptation.mesh_job = Some(*job);
                     return;
                 }
                 Err(_) => unreachable!("the worker hands back the job it was given"),
             }
         }
-        self.amr_adaptation_job = Some(job);
+        self.adaptation.mesh_job = Some(job);
     }
 
     /// Cancels the estimate or adaptation on the worker, and leaves a
@@ -185,7 +168,7 @@ impl Playground {
         // holds the mesh. One an edit's request replaced, or the device
         // refused, is never published, and its history would wait on.
         if !(self.runtime.requested_adaptation() && self.preparation_in_progress()) {
-            self.amr.pending = None;
+            self.adaptation.controller.pending = None;
         }
         #[cfg(test)]
         let grant = self.amr_grant;
@@ -193,14 +176,14 @@ impl Playground {
         let grant = None;
         if !self.editor.document.presentation.adaptation.enabled {
             self.stop_adaptation_work();
-            self.amr_status = "off".into();
+            self.adaptation.status = "off".into();
             return;
         }
         // No candidate could be packed any more, and each one asked for
         // would hold its memory while it waited.
         if browser_background_failure().is_some() {
             self.stop_adaptation_work();
-            self.amr_status = "stopped".into();
+            self.adaptation.status = "stopped".into();
             return;
         }
         // An adaptation spans many frames while the user may remesh underneath
@@ -212,7 +195,7 @@ impl Playground {
         // 2026-10-20 review).
         let adaptation_in_progress = self.adaptation_in_flight();
         if adaptation_in_progress
-            && self.amr_adaptation_source.is_some_and(|source| {
+            && self.adaptation.mesh_source.is_some_and(|source| {
                 self.runtime
                     .active()
                     .is_none_or(|active| AdaptationSource::of(&active.mesh) != source)
@@ -221,11 +204,11 @@ impl Playground {
             if let Some(worker) = &mut self.background_amr {
                 worker.cancel_kind(BackgroundAmrKind::Adaptation);
             }
-            self.amr_adaptation_job = None;
-            self.amr_adaptation_completed = None;
-            self.amr_adaptation_source = None;
-            self.amr.pending = None;
-            self.amr_status = "adaptation discarded: the mesh changed underneath it".into();
+            self.adaptation.mesh_job = None;
+            self.adaptation.mesh_completed = None;
+            self.adaptation.mesh_source = None;
+            self.adaptation.controller.pending = None;
+            self.adaptation.status = "adaptation discarded: the mesh changed underneath it".into();
             return;
         }
         // A pause holds adaptation where it is: no estimate starts, no job
@@ -234,14 +217,14 @@ impl Playground {
         // without this a paused field was estimated, adapted and handed off
         // again and again, 14 times in 39 s on the parametric fiber.
         if !self.wave_running {
-            self.amr_status = "paused".into();
+            self.adaptation.status = "paused".into();
             return;
         }
         if self.coordinator.uploading.is_some()
             || self.preparation_in_progress()
             || self.editor.editing()
         {
-            self.amr_status = if adaptation_in_progress {
+            self.adaptation.status = if adaptation_in_progress {
                 "adapting mesh"
             } else {
                 "geometry has priority"
@@ -251,117 +234,119 @@ impl Playground {
         }
 
         let lent = self.frame_lends(Self::COOPERATIVE_FRAME_BUDGET);
-        if let Some(job) = &mut self.amr_adaptation_job {
-            self.amr_status = job.phase().into();
+        if let Some(job) = &mut self.adaptation.mesh_job {
+            self.adaptation.status = job.phase().into();
             if let Some(result) = frame_slices(grant, lent, || job.advance(64)) {
-                self.amr_adaptation_completed = Some(result);
-                self.amr_adaptation_job = None;
+                self.adaptation.mesh_completed = Some(result);
+                self.adaptation.mesh_job = None;
             } else {
                 return;
             }
         }
-        if let Some(result) = self.amr_adaptation_completed.take() {
-            self.amr_adaptation_source = None;
+        if let Some(result) = self.adaptation.mesh_completed.take() {
+            self.adaptation.mesh_source = None;
             match result {
                 Ok(result) => {
                     let active = self.runtime.active().map(|active| &*active.mesh);
-                    let (report, mesh) = self.amr.adapted(result, active);
-                    self.amr_report = Some(report);
+                    let (report, mesh) = self.adaptation.controller.adapted(result, active);
+                    self.adaptation.mesh_report = Some(report);
                     let Some(mesh) = mesh else {
-                        self.amr_status = "mesh unchanged; monitoring solution".into();
-                        self.amr_error = None;
+                        self.adaptation.status = "mesh unchanged; monitoring solution".into();
+                        self.adaptation.error = None;
                         return;
                     };
-                    match self
-                        .runtime
-                        .request_adapted_carrying(mesh, !self.amr.dormant_transaction)
-                    {
+                    match self.runtime.request_adapted_carrying(
+                        mesh,
+                        !self.adaptation.controller.dormant_transaction,
+                    ) {
                         Ok(token) => {
                             self.protocol_log.push(ProtocolNote::Adapted(token));
-                            self.amr_status = "preparing adaptive handoff".into();
-                            self.amr_error = None;
+                            self.adaptation.status = "preparing adaptive handoff".into();
+                            self.adaptation.error = None;
                             self.begin_handoff_timeline();
                         }
                         Err(error) => {
-                            self.amr.pending = None;
-                            self.amr_status = "adaptation discarded".into();
-                            self.amr_error = Some(error);
+                            self.adaptation.controller.pending = None;
+                            self.adaptation.status = "adaptation discarded".into();
+                            self.adaptation.error = Some(error);
                         }
                     }
                 }
                 Err(error) => {
-                    self.amr_status = "adaptation failed".into();
-                    self.amr_error = Some(error.to_string());
+                    self.adaptation.status = "adaptation failed".into();
+                    self.adaptation.error = Some(error.to_string());
                 }
             }
             return;
         }
         if self.background_amr_kind() == Some(BackgroundAmrKind::Adaptation) {
-            self.amr_status = self
+            self.adaptation.status = self
                 .background_amr_phase(BackgroundAmrKind::Adaptation)
                 .unwrap_or("Adapting mesh")
                 .into();
             return;
         }
 
-        if let Some(job) = &mut self.amr_indicator_job {
-            self.amr_status = job.phase().into();
+        if let Some(job) = &mut self.adaptation.indicator_job {
+            self.adaptation.status = job.phase().into();
             if let Some(result) = frame_slices(grant, lent, || job.advance(64)) {
-                self.amr_indicator_completed = Some(result);
-                self.amr_indicator_job = None;
+                self.adaptation.indicator_completed = Some(result);
+                self.adaptation.indicator_job = None;
             } else {
                 return;
             }
         }
-        if let Some(result) = self.amr_indicator_completed.take() {
-            let source = self.amr_indicator_source.take();
+        if let Some(result) = self.adaptation.indicator_completed.take() {
+            let source = self.adaptation.indicator_source.take();
             let Some(source) = source else {
-                self.amr_status = "discarded stale estimate".into();
+                self.adaptation.status = "discarded stale estimate".into();
                 return;
             };
             let Some(active) = self.runtime.active().cloned() else {
                 return;
             };
             if !source.is_current(active.bundle.token, request.generation()) {
-                self.amr_status = "discarded stale estimate".into();
+                self.adaptation.status = "discarded stale estimate".into();
                 return;
             }
-            self.amr_last_analyzed_step = Some(source.accepted_step);
+            self.adaptation.last_analyzed_step = Some(source.accepted_step);
             let result = match result {
                 Ok(result) => result,
                 Err(error) => {
-                    self.amr_status = "estimate failed".into();
-                    self.amr_error = Some(error.to_string());
+                    self.adaptation.status = "estimate failed".into();
+                    self.adaptation.error = Some(error.to_string());
                     return;
                 }
             };
-            let step = self.amr.decide(
+            let step = self.adaptation.controller.decide(
                 &result,
                 &active,
                 self.editor.document.presentation.adaptation,
                 &mut self.runtime,
             );
-            self.amr_shown_report = Some(result.report.clone());
-            self.amr_indicator_result = Some(result);
+            self.adaptation.shown_report = Some(result.report.clone());
+            self.adaptation.indicator_result = Some(result);
             match step {
                 AdaptationStep::Hold => {
-                    self.amr_status = "mesh matches solution".into();
-                    self.amr_error = None;
+                    self.adaptation.status = "mesh matches solution".into();
+                    self.adaptation.error = None;
                 }
-                AdaptationStep::Confirming => self.amr_status = "confirming coarsening".into(),
+                AdaptationStep::Confirming => {
+                    self.adaptation.status = "confirming coarsening".into()
+                }
                 AdaptationStep::Initialized => {
-                    self.amr_status = "initializing adaptation".into();
+                    self.adaptation.status = "initializing adaptation".into();
                 }
                 AdaptationStep::Adapt(job) => {
-                    self.amr_adaptation_source = Some(AdaptationSource::of(&active.mesh));
+                    self.adaptation.mesh_source = Some(AdaptationSource::of(&active.mesh));
                     self.start_adaptation_job(*job);
-                    self.amr_status = "adapting mesh".into();
+                    self.adaptation.status = "adapting mesh".into();
                 }
             }
             return;
         }
         if self.background_amr_kind() == Some(BackgroundAmrKind::Indicator) {
-            self.amr_status = self
+            self.adaptation.status = self
                 .background_amr_phase(BackgroundAmrKind::Indicator)
                 .unwrap_or("Preparing AMR estimate")
                 .into();
@@ -369,13 +354,13 @@ impl Playground {
         }
 
         let Some(active) = self.runtime.active() else {
-            self.amr_status = "waiting for solution".into();
+            self.adaptation.status = "waiting for solution".into();
             return;
         };
         // What an estimate read now of the stationary flux the last handoff
         // left would be error the next event takes away.
-        if self.flux_cleanup_pending(request.generation()) {
-            self.amr_status = "clearing the handoff's stationary flux".into();
+        if self.adaptation.cleanup_pending(request.generation()) {
+            self.adaptation.status = "clearing the handoff's stationary flux".into();
             return;
         }
         let dofs = active.operator.degrees_of_freedom();
@@ -388,7 +373,7 @@ impl Playground {
             || canonical.previous_auxiliary.len() != canonical.auxiliary.len()
             || canonical.full_readback_at != canonical.readbacks
         {
-            self.amr_status = "waiting for aligned readback".into();
+            self.adaptation.status = "waiting for aligned readback".into();
             return;
         }
         let step = display.snapshot_completed_steps;
@@ -396,8 +381,12 @@ impl Playground {
         // its state: the other state slot is not the field a step earlier on
         // this mesh, and estimates of that pair read 24.7% on every mesh of a
         // paused run, flagging nearly every element.
-        if !stepped_since_handoff(&mut self.amr_generation_start, request.generation(), step) {
-            self.amr_status = "waiting for the new mesh to step".into();
+        if !stepped_since_handoff(
+            &mut self.adaptation.generation_start,
+            request.generation(),
+            step,
+        ) {
+            self.adaptation.status = "waiting for the new mesh to step".into();
             return;
         }
         if resident_filter_boundary(self.grid_filter_running(), step) {
@@ -406,17 +395,19 @@ impl Playground {
             // is the pre-filter state, not the endpoint one `dt` earlier.
             // Let the next ordinary step restore the endpoint contract instead
             // of reporting the deliberate damping correction as wave error.
-            self.amr_status = "waiting for post-filter endpoint".into();
+            self.adaptation.status = "waiting for post-filter endpoint".into();
             return;
         }
         if self
-            .amr_last_analyzed_step
+            .adaptation
+            .last_analyzed_step
             .is_some_and(|previous| step < previous.saturating_add(AMR_ESTIMATE_STEPS))
             || self
-                .amr_last_started
+                .adaptation
+                .last_started
                 .is_some_and(|started| started.elapsed().as_secs_f64() < AMR_ESTIMATE_SECONDS)
         {
-            self.amr_status = "monitoring solution".into();
+            self.adaptation.status = "monitoring solution".into();
             return;
         }
         let snapshots = match indicator_snapshots(
@@ -429,26 +420,28 @@ impl Playground {
         ) {
             Ok(Some(snapshots)) => snapshots,
             Ok(None) => {
-                self.amr_status = "waiting for aligned readback".into();
+                self.adaptation.status = "waiting for aligned readback".into();
                 return;
             }
             Err(error) => {
-                self.amr_status = "canonical estimate failed".into();
-                self.amr_error = Some(error.to_string());
+                self.adaptation.status = "canonical estimate failed".into();
+                self.adaptation.error = Some(error.to_string());
                 return;
             }
         };
-        let job = self
-            .amr
-            .estimate(active, snapshots, &self.editor.document.presentation);
-        self.amr_indicator_source = Some(AmrIndicatorSource {
+        let job = self.adaptation.controller.estimate(
+            active,
+            snapshots,
+            &self.editor.document.presentation,
+        );
+        self.adaptation.indicator_source = Some(AmrIndicatorSource {
             topology: active.bundle.token,
             gpu_generation: request.generation(),
             accepted_step: step,
         });
         self.start_indicator_job(job);
-        self.amr_last_started = Some(Instant::now());
-        self.amr_status = "preparing estimate".into();
+        self.adaptation.last_started = Some(Instant::now());
+        self.adaptation.status = "preparing estimate".into();
     }
 }
 
@@ -590,7 +583,7 @@ mod tests {
         };
         let first = activate(&mut state);
         state.editor.document.presentation.adaptation.enabled = true;
-        state.amr_adaptation_job = Some(MeshAdaptationJob::new_topology(
+        state.adaptation.mesh_job = Some(MeshAdaptationJob::new_topology(
             first.mesh.clone(),
             &first.bundle.plan,
             MeshAdaptationState::from_mesh(&first.mesh),
@@ -598,7 +591,7 @@ mod tests {
             Arc::new(|_, _| 0.09),
             MeshAdaptationOptions::default(),
         ));
-        state.amr_adaptation_source = Some(AdaptationSource::of(&first.mesh));
+        state.adaptation.mesh_source = Some(AdaptationSource::of(&first.mesh));
 
         state
             .editor
@@ -616,13 +609,13 @@ mod tests {
             &CanonicalGpuDisplay::default(),
             &WaveDisplay::default(),
         );
-        assert!(state.amr_adaptation_job.is_none());
-        assert!(state.amr_adaptation_source.is_none());
-        assert_eq!(state.amr_error, None);
+        assert!(state.adaptation.mesh_job.is_none());
+        assert!(state.adaptation.mesh_source.is_none());
+        assert_eq!(state.adaptation.error, None);
         assert!(
-            state.amr_status.contains("discarded"),
+            state.adaptation.status.contains("discarded"),
             "status was {:?}",
-            state.amr_status
+            state.adaptation.status
         );
     }
 
@@ -637,7 +630,7 @@ mod tests {
         let mut state = with_baffles(&[]);
         let first = activate(&mut state);
         state.editor.document.presentation.adaptation.enabled = true;
-        state.amr_adaptation_job = Some(MeshAdaptationJob::new_topology(
+        state.adaptation.mesh_job = Some(MeshAdaptationJob::new_topology(
             first.mesh.clone(),
             &first.bundle.plan,
             MeshAdaptationState::from_mesh(&first.mesh),
@@ -645,7 +638,7 @@ mod tests {
             Arc::new(|_, _| 0.09),
             MeshAdaptationOptions::default(),
         ));
-        state.amr_adaptation_source = Some(AdaptationSource::of(&first.mesh));
+        state.adaptation.mesh_source = Some(AdaptationSource::of(&first.mesh));
 
         // The baffle's left side made a matched wall: a law, not a shape.
         let spans = state
@@ -682,13 +675,13 @@ mod tests {
             &CanonicalGpuDisplay::default(),
             &WaveDisplay::default(),
         );
-        assert!(state.amr_adaptation_job.is_none());
-        assert!(state.amr_adaptation_source.is_none());
-        assert_eq!(state.amr_error, None);
+        assert!(state.adaptation.mesh_job.is_none());
+        assert!(state.adaptation.mesh_source.is_none());
+        assert_eq!(state.adaptation.error, None);
         assert!(
-            state.amr_status.contains("discarded"),
+            state.adaptation.status.contains("discarded"),
             "status was {:?}",
-            state.amr_status
+            state.adaptation.status
         );
     }
 
@@ -704,7 +697,7 @@ mod tests {
         };
         let active = activate(&mut state);
         state.editor.document.presentation.adaptation.enabled = true;
-        state.amr_adaptation_job = Some(MeshAdaptationJob::new_topology(
+        state.adaptation.mesh_job = Some(MeshAdaptationJob::new_topology(
             active.mesh.clone(),
             &active.bundle.plan,
             MeshAdaptationState::from_mesh(&active.mesh),
@@ -718,7 +711,7 @@ mod tests {
                 ..Default::default()
             },
         ));
-        state.amr_adaptation_source = Some(AdaptationSource::of(&active.mesh));
+        state.adaptation.mesh_source = Some(AdaptationSource::of(&active.mesh));
         let refresh = |state: &mut Playground| {
             state.refresh_amr(
                 &CanonicalGpuRequest::default(),
@@ -731,22 +724,22 @@ mod tests {
         for _ in 0..1_000 {
             refresh(&mut state);
         }
-        assert!(state.amr_adaptation_job.is_some(), "a paused job advanced");
-        assert!(state.amr_report.is_none());
-        assert_eq!(state.amr_status, "paused");
+        assert!(state.adaptation.mesh_job.is_some(), "a paused job advanced");
+        assert!(state.adaptation.mesh_report.is_none());
+        assert_eq!(state.adaptation.status, "paused");
 
         state.wave_running = true;
         for _ in 0..10_000 {
             refresh(&mut state);
-            if state.amr_adaptation_job.is_none() {
+            if state.adaptation.mesh_job.is_none() {
                 break;
             }
         }
         assert!(
-            state.amr_adaptation_job.is_none(),
+            state.adaptation.mesh_job.is_none(),
             "Run did not resume the job"
         );
-        assert!(state.amr_report.is_some());
+        assert!(state.adaptation.mesh_report.is_some());
     }
 
     /// A generation is estimated only once it has stepped: the step count
@@ -777,7 +770,7 @@ mod tests {
         };
         let active = activate(&mut state);
         state.editor.document.presentation.adaptation.enabled = true;
-        state.amr_adaptation_job = Some(MeshAdaptationJob::new_topology(
+        state.adaptation.mesh_job = Some(MeshAdaptationJob::new_topology(
             active.mesh.clone(),
             &active.bundle.plan,
             MeshAdaptationState::from_mesh(&active.mesh),
@@ -791,7 +784,7 @@ mod tests {
                 ..Default::default()
             },
         ));
-        state.amr_adaptation_source = Some(AdaptationSource::of(&active.mesh));
+        state.adaptation.mesh_source = Some(AdaptationSource::of(&active.mesh));
 
         for _ in 0..10_000 {
             state.refresh_amr(
@@ -799,23 +792,37 @@ mod tests {
                 &CanonicalGpuDisplay::default(),
                 &WaveDisplay::default(),
             );
-            if state.amr_adaptation_job.is_none() {
+            if state.adaptation.mesh_job.is_none() {
                 break;
             }
         }
 
-        assert!(state.amr_adaptation_job.is_none());
+        assert!(state.adaptation.mesh_job.is_none());
         assert!(state.runtime.ready().is_none());
         assert_eq!(
             state.runtime.active().unwrap().mesh.mesh_revision,
             active.mesh.mesh_revision
         );
-        assert_eq!(state.amr_report.as_ref().unwrap().topology_changes, 0);
         assert_eq!(
-            state.amr.state.as_ref().unwrap().mesh_revision,
+            state
+                .adaptation
+                .mesh_report
+                .as_ref()
+                .unwrap()
+                .topology_changes,
+            0
+        );
+        assert_eq!(
+            state
+                .adaptation
+                .controller
+                .state
+                .as_ref()
+                .unwrap()
+                .mesh_revision,
             active.mesh.mesh_revision
         );
-        assert_eq!(state.amr_error, None);
+        assert_eq!(state.adaptation.error, None);
     }
 
     /// The estimate has no notion of enough on its own. Its step down is
@@ -1010,7 +1017,7 @@ mod tests {
             editor: TopologyEditor::default(),
             ..Playground::default()
         };
-        assert!(state.amr_indicator_result.is_none());
+        assert!(state.adaptation.indicator_result.is_none());
         let line = state.amr_estimate_line();
         assert!(line.contains("target 12%"), "the line read {line:?}");
     }

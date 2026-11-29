@@ -35122,3 +35122,25 @@ the device.
   mutation patch still applies.
 - **Docs.** plan.md (the item's progress).
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-11-29 — Playground's adaptation state in one group
+
+- **Why.** The third of the six commits splitting `Playground`'s state.
+- **Change.** 18 fields leave `Playground` for `Adaptation`
+  (`ui/adaptation.rs`), with no change in behaviour: the estimate's job,
+  answer, source and result, the report the panel shows, the new mesh's
+  job, answer, source and report, the status and error, the last start,
+  the last step estimated and the generation an estimate waits to see
+  step, the controller (`amr`, now `controller`), and the flux cleanup with
+  its solve and answer. No method touches adaptation's
+  fields alone, so what moves is what the resets did to them:
+  `forget_work` (the half of `stop_adaptation_work` after the worker's
+  cancel), `forget_mesh` (`reset_adaptation`'s own) and `drop_cleanup`
+  (`drop_flux_cleanup`'s), each called where those were; and
+  `flux_cleanup_pending`, as `cleanup_pending`.
+- **Mutations.** Four patches name the fields in their lines and follow
+  them, with their hunks' line numbers: `adapted-handoff-left-uncleaned`,
+  `adapted-history-outlives-its-mesh`, `estimate-reads-unaligned-readbacks`
+  and `flux-cleanup-adds-the-stationary-part`. Every patch applies.
+- **Docs.** plan.md (the item's progress).
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

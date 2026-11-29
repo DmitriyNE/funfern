@@ -50,30 +50,30 @@ fn reach(session: &mut Session, stage: Stage) -> Result<(), String> {
         return Ok(());
     }
     session.step(&Act::Frame(Some(0)));
-    if session.state.amr_adaptation_job.is_none() {
+    if session.state.adaptation.mesh_job.is_none() {
         return Err(format!(
             "the estimate started no transaction: {}",
-            session.state.amr_status
+            session.state.adaptation.status
         ));
     }
     if stage == Stage::Adapting {
         return Ok(());
     }
     if stage == Stage::Held {
-        let mut job = session.state.amr_adaptation_job.take().unwrap();
+        let mut job = session.state.adaptation.mesh_job.take().unwrap();
         let result = loop {
             if let Some(result) = job.advance(1 << 16) {
                 break result;
             }
         };
-        session.state.amr_adaptation_completed = Some(result);
+        session.state.adaptation.mesh_completed = Some(result);
         return Ok(());
     }
     session.step(&Act::Frame(None));
     if !(session.state.runtime.requested_adaptation() && session.state.preparation_in_progress()) {
         return Err(format!(
             "the transaction asked for no mesh: {}",
-            session.state.amr_status
+            session.state.adaptation.status
         ));
     }
     if stage == Stage::Preparing {
@@ -240,7 +240,7 @@ fn case(stage: Stage, action: &Action) -> Result<(), String> {
     if session.state.runtime.active().unwrap().mesh.mesh_revision == mesh {
         return Err(format!(
             "adaptation did not come round again: {}",
-            session.state.amr_status
+            session.state.adaptation.status
         ));
     }
     Ok(())
@@ -369,7 +369,7 @@ fn an_adaptation_after_a_refused_edit_adapts_what_runs() {
 
     session.estimate_struck(STRUCK);
     session.quiesce();
-    assert_eq!(session.state.amr_error, None);
+    assert_eq!(session.state.adaptation.error, None);
     assert_eq!(failed(&session), edit, "the edit's failure stands");
     assert!(
         !session.state.request_is_due(),
@@ -379,7 +379,7 @@ fn an_adaptation_after_a_refused_edit_adapts_what_runs() {
     assert!(
         adapted.adapted && adapted.mesh.mesh_revision != running.mesh.mesh_revision,
         "{}",
-        session.state.amr_status
+        session.state.adaptation.status
     );
     assert_eq!(adapted.bundle.authored, running.bundle.authored);
     assert_eq!(
@@ -420,7 +420,7 @@ fn an_adaptation_while_the_draft_is_invalid_asks_for_nothing_after_it() {
         }
     }
     let adapted = session.state.runtime.active().unwrap();
-    assert!(adapted.adapted, "{}", session.state.amr_status);
+    assert!(adapted.adapted, "{}", session.state.adaptation.status);
     assert_eq!(
         adapted.bundle.token.document_revision,
         running.document_revision
@@ -432,7 +432,7 @@ fn an_adaptation_while_the_draft_is_invalid_asks_for_nothing_after_it() {
     assert!(
         session.state.adaptation_in_flight(),
         "{}",
-        session.state.amr_status
+        session.state.adaptation.status
     );
 }
 
@@ -444,12 +444,12 @@ fn an_adaptation_while_the_draft_is_invalid_asks_for_nothing_after_it() {
 fn an_adapted_mesh_an_edit_replaced_leaves_no_history() {
     let mut session = Session::adapting();
     reach(&mut session, Stage::Preparing).unwrap();
-    assert!(session.state.amr.pending.is_some());
+    assert!(session.state.adaptation.controller.pending.is_some());
     session.step(&Act::Source {
         cell: 3,
         on: true,
         high: true,
     });
     session.quiesce();
-    assert!(session.state.amr.pending.is_none());
+    assert!(session.state.adaptation.controller.pending.is_none());
 }
