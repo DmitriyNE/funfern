@@ -246,7 +246,7 @@ pub(super) fn subdomain_color(scene: &TopologyScene, region: RegionId, opacity: 
     Color32::from_rgba_unmultiplied(red, green, blue, (opacity * 210.0) as u8)
 }
 
-pub(super) fn material_property_color(fraction: f32, alpha: u8) -> Color32 {
+fn material_property_color(fraction: f32, alpha: u8) -> Color32 {
     const STOPS: [(f32, [u8; 3]); 5] = [
         (0.0, [20, 34, 69]),
         (0.25, [42, 91, 132]),

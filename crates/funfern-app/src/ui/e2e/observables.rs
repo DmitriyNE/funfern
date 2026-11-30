@@ -21,7 +21,7 @@ use funfern_core::{
 
 /// The left side's drive: a 2 Hz sine of amplitude 0.5 under a flat top 8 s
 /// long, its raised-cosine edges half a second each, from rest at 0.
-pub(super) const OBSERVED_DRIVE: TimeSignal = TimeSignal::Pulsed {
+const OBSERVED_DRIVE: TimeSignal = TimeSignal::Pulsed {
     offset: 0.0,
     amplitude: 0.5,
     frequency_hz: 2.0,
@@ -48,17 +48,17 @@ const TRANSFER_SEGMENT: f64 = 2.0;
 /// reads 1.1e-3, a reference resampled one sample out of line 0.14.
 const PHASE: f64 = 1.0e-2;
 
-pub(super) const UPSTREAM: ProbeId = ProbeId(1);
-pub(super) const DOWNSTREAM: ProbeId = ProbeId(2);
-pub(super) const ACROSS: ProbeId = ProbeId(3);
-pub(super) const AT_THE_WALL: ProbeId = ProbeId(4);
-pub(super) const ROUND_THE_LOOP: ProbeId = ProbeId(5);
-pub(super) const INSIDE_THE_LOOP: ProbeId = ProbeId(6);
-pub(super) const DISK: ProbeId = ProbeId(7);
+const UPSTREAM: ProbeId = ProbeId(1);
+const DOWNSTREAM: ProbeId = ProbeId(2);
+const ACROSS: ProbeId = ProbeId(3);
+const AT_THE_WALL: ProbeId = ProbeId(4);
+const ROUND_THE_LOOP: ProbeId = ProbeId(5);
+const INSIDE_THE_LOOP: ProbeId = ProbeId(6);
+const DISK: ProbeId = ProbeId(7);
 /// The probes by kind, in the order [`TwinRecord`] holds them.
-pub(super) const POINTS: [ProbeId; 2] = [UPSTREAM, DOWNSTREAM];
-pub(super) const LINES: [ProbeId; 3] = [ACROSS, AT_THE_WALL, ROUND_THE_LOOP];
-pub(super) const AREAS: [ProbeId; 2] = [INSIDE_THE_LOOP, DISK];
+const POINTS: [ProbeId; 2] = [UPSTREAM, DOWNSTREAM];
+const LINES: [ProbeId; 3] = [ACROSS, AT_THE_WALL, ROUND_THE_LOOP];
+const AREAS: [ProbeId; 2] = [INSIDE_THE_LOOP, DISK];
 
 const UPSTREAM_POINT: Point2 = Point2 { x: -0.45, y: 0.61 };
 const DOWNSTREAM_POINT: Point2 = Point2 { x: 0.35, y: 0.62 };

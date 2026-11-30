@@ -19,7 +19,7 @@ impl Playground {
             .contains(material)
     }
 
-    pub(super) fn set_material_advanced(&mut self, material: MaterialId, advanced: bool) {
+    fn set_material_advanced(&mut self, material: MaterialId, advanced: bool) {
         let draft = &self.editor.document.model.draft;
         let shown = &mut self.editor.document.presentation.advanced_materials;
         // Ids of deleted materials go first, so the set has room.
@@ -1094,10 +1094,7 @@ fn subdomain_listing_id(ui: &egui::Ui) -> egui::Id {
 
 /// Every enabled source with a frequency, named for the pump helper: the
 /// point source and each region's volume source.
-pub(super) fn source_frequencies(
-    source: &PointSource,
-    scene: &TopologyScene,
-) -> Vec<(String, f64)> {
+fn source_frequencies(source: &PointSource, scene: &TopologyScene) -> Vec<(String, f64)> {
     let frequency = |signal: &TimeSignal| {
         let [_, amplitude, frequency_hz, _] = signal.carrier();
         (amplitude != 0.0 && frequency_hz > 0.0).then_some(frequency_hz)

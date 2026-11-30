@@ -135,7 +135,7 @@ impl ProbeRecorders {
     /// against. Anything else is a ring the app no longer owns — the tail of the
     /// run before a reset, or of the probe set before an edit — and its times
     /// belong to a clock the traces have left behind.
-    pub(super) fn readback_is_current(
+    fn readback_is_current(
         &self,
         generation: u64,
         revision: u64,

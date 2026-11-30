@@ -133,7 +133,7 @@ impl VectorLattice {
 
     /// The centre of the cell with the strongest field inside `view`, where
     /// the first line of a picture starts.
-    pub(super) fn strongest(&self, view: &WorldRect) -> Option<Point2> {
+    fn strongest(&self, view: &WorldRect) -> Option<Point2> {
         let mut best: Option<(f64, Point2)> = None;
         for (index, value) in self.values.iter().enumerate() {
             let Some(value) = value else {
@@ -163,7 +163,7 @@ pub(super) struct WorldRect {
 }
 
 impl WorldRect {
-    pub(super) fn contains(&self, point: Point2) -> bool {
+    fn contains(&self, point: Point2) -> bool {
         point.x >= self.min.x
             && point.x <= self.max.x
             && point.y >= self.min.y
@@ -470,7 +470,7 @@ impl Barriers {
 
     /// No barriers at all.
     #[cfg(test)]
-    pub(super) fn none() -> Self {
+    fn none() -> Self {
         Self::new(1.0)
     }
 
@@ -494,7 +494,7 @@ impl Barriers {
     }
 
     /// Whether the step from `from` to `to` crosses a barrier.
-    pub(super) fn blocks(&self, from: Point2, to: Point2) -> bool {
+    fn blocks(&self, from: Point2, to: Point2) -> bool {
         if self.segments.is_empty() {
             return false;
         }

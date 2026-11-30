@@ -107,14 +107,14 @@ impl Playground {
         self.background_amr.as_ref().and_then(|worker| worker.kind)
     }
 
-    pub(super) fn background_amr_phase(&self, kind: BackgroundAmrKind) -> Option<&'static str> {
+    fn background_amr_phase(&self, kind: BackgroundAmrKind) -> Option<&'static str> {
         self.background_amr
             .as_ref()
             .filter(|worker| worker.kind == Some(kind))
             .and_then(|worker| worker.phase)
     }
 
-    pub(super) fn start_indicator_job(&mut self, job: AmrIndicatorJob) {
+    fn start_indicator_job(&mut self, job: AmrIndicatorJob) {
         if let Some(mut worker) = self.background_amr.take() {
             match worker.submit(BackgroundAmrJob::Indicator(Box::new(job))) {
                 Ok(()) => {
@@ -131,7 +131,7 @@ impl Playground {
         self.adaptation.indicator_job = Some(job);
     }
 
-    pub(super) fn start_adaptation_job(&mut self, job: MeshAdaptationJob) {
+    fn start_adaptation_job(&mut self, job: MeshAdaptationJob) {
         if let Some(mut worker) = self.background_amr.take() {
             match worker.submit(BackgroundAmrJob::Adaptation(Box::new(job))) {
                 Ok(()) => {
@@ -470,7 +470,7 @@ fn frame_slices<T>(
 /// cannot be read yet: a driven generation's runtime before a snapshot and a
 /// clock agree on its epoch, or a step that is not positive. The caller has
 /// checked the lanes belong to one generation and one snapshot.
-pub(super) fn indicator_snapshots(
+fn indicator_snapshots(
     active: &PreparedTopology,
     canonical: &CanonicalGpuDisplay,
     display: &WaveDisplay,

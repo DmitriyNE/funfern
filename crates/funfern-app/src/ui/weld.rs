@@ -87,7 +87,7 @@ impl Playground {
     /// one node that is no target. Drawn for the dragged curve's other end
     /// only, the dots left out its own breakpoints, which `weld_hit` accepts
     /// and the weld snaps to (UI-20 of the 2026-10-20 review).
-    pub(super) fn draw_vertexless_nodes(
+    fn draw_vertexless_nodes(
         &self,
         painter: &egui::Painter,
         r: Rect,
@@ -113,7 +113,7 @@ impl Playground {
             }
         }
     }
-    pub(super) fn draw_snap_ring(
+    fn draw_snap_ring(
         &self,
         painter: &egui::Painter,
         r: Rect,

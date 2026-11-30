@@ -35247,3 +35247,32 @@ the device.
   split planned on its own.
 - **Docs.** plan.md (the item, done but for its two follow-ups).
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-11-30 — The visibility pass over `ui`
+
+- **Why.** The second follow-up of `docs/plan.md`'s "Narrow what each `ui`
+  submodule touches", planned with the user once the state split was in:
+  the carving of `ui.rs` into modules had marked every moved function
+  `pub(super)` without asking which other modules call it.
+- **Change.** Of the 540 functions, methods and constants under
+  `crates/funfern-app/src/ui/` marked `pub(super)` (478 functions and
+  methods, 62 constants), 139 are now private to their module and its
+  tests: the guide's steps and spotlight geometry, the diagnostics
+  window's sections, the readouts' plots, the workers' spawning, pacing's
+  tuning constants, the observables fixture's layout, and the like. The
+  401 another module reaches keep `pub(super)`. Types, the groups' fields
+  and the 19 `pub(crate)` functions were left as they are.
+- **How.** Every such item was made private, and every one the compiler
+  then named as private or inaccessible from where it is used got
+  `pub(super)` back at its definition, over the native build with its
+  tests, the wasm build and the threaded wasm build: 398, then 1 and 1 that
+  only the wasm builds use. One the compiler named by another name: the
+  function `line_plot`, made private, left `use super::line_plot::line_plot`
+  resolving to the module of that name, which it called private instead.
+  No item came out unused, and clippy found nothing new. Visibility decides
+  only what compiles, so nothing runs differently.
+- **Mutations.** `preparation-worker-left-running` has `scene_replaced`'s
+  signature in a context line, now private, and follows it. No patch's
+  added lines call an item that went private.
+- **Docs.** plan.md (the item's second follow-up done).
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

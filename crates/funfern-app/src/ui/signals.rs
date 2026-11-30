@@ -163,7 +163,7 @@ pub(super) fn pulse_from(signal: TimeSignal, role: SignalUse, fire_at: f64) -> T
 /// The continuous signal a pulse's carrier makes, back in the units a
 /// continuous signal of this use has. A source starts on a cosine, as a new
 /// one does.
-pub(super) fn continuous_from(signal: TimeSignal, role: SignalUse) -> TimeSignal {
+fn continuous_from(signal: TimeSignal, role: SignalUse) -> TimeSignal {
     let [offset, amplitude, frequency_hz, _] = signal.carrier();
     let omega = std::f64::consts::TAU * frequency_hz;
     let amplitude = if role.integrates() && omega > 0.0 {

@@ -187,7 +187,7 @@ impl Playground {
     /// reached by undo or redo across one: nothing of the outgoing scene's
     /// selection or tools carries over, and its generation is dropped at the
     /// next runtime update so none of it runs on under the new geometry.
-    pub(super) fn scene_replaced(&mut self, fresh: bool) {
+    fn scene_replaced(&mut self, fresh: bool) {
         self.selection = TopologySelection::None;
         // A pivot moved by hand is kept for the selection it was moved for,
         // and the incoming scene numbers its spans from the same small ids:

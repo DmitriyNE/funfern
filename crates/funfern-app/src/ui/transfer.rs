@@ -24,7 +24,7 @@ pub(super) enum TransferSource<'a> {
 /// Every signal `scene` imposes, by the reference a transfer names it with:
 /// the point source and each volume source that is on, and each side and
 /// curve-span side that prescribes a signal.
-pub(super) fn signal_sources(
+fn signal_sources(
     scene: &TopologyScene,
     point: PointSource,
 ) -> Vec<(TransferReference, TimeSignal, SignalUse)> {
@@ -92,7 +92,7 @@ pub(super) struct SourceSet {
 }
 
 impl SourceSet {
-    pub(super) fn of(scene: &TopologyScene, point: PointSource) -> Self {
+    fn of(scene: &TopologyScene, point: PointSource) -> Self {
         Self {
             point,
             volume: scene.volume_sources.clone(),
@@ -105,7 +105,7 @@ impl SourceSet {
 /// the reference, both ending at `end`: a probe's record resampled on that
 /// timing, or a source's signal evaluated on it. `None` until both records
 /// cover it.
-pub(super) fn transfer_window(
+fn transfer_window(
     response: &[PointProbeRecord],
     reference: TransferSource<'_>,
     end: f64,
@@ -155,7 +155,7 @@ struct TransferBasis {
 
 impl TransferView {
     /// How many windows the average holds.
-    pub(super) fn windows(&self) -> usize {
+    fn windows(&self) -> usize {
         self.average.windows()
     }
 
@@ -236,7 +236,7 @@ impl TransferView {
     /// The average as plot points up to `top_hz` or half the sample rate,
     /// whichever is lower, and in decibels re one if asked: a gap where the
     /// reference holds too little to divide by.
-    pub(super) fn points(&self, top_hz: f64, decibels: bool) -> Vec<[f64; 2]> {
+    fn points(&self, top_hz: f64, decibels: bool) -> Vec<[f64; 2]> {
         let (Some(transfer), Some(basis)) = (self.average.transfer(), self.basis.as_ref()) else {
             return Vec::new();
         };
@@ -274,7 +274,7 @@ impl TransferView {
 
 /// Where a transfer's plot starts, as a spectrum's does: at zero, or in
 /// decibels `DECIBEL_RANGE` under the largest gain shown.
-pub(super) fn transfer_plot_floor(points: &[[f64; 2]], decibels: bool) -> Option<f64> {
+fn transfer_plot_floor(points: &[[f64; 2]], decibels: bool) -> Option<f64> {
     if !decibels {
         return Some(0.0);
     }
@@ -288,7 +288,7 @@ pub(super) fn transfer_plot_floor(points: &[[f64; 2]], decibels: bool) -> Option
 
 impl Playground {
     /// What a transfer reference is called in the readout.
-    pub(super) fn transfer_reference_label(&self, reference: TransferReference) -> String {
+    fn transfer_reference_label(&self, reference: TransferReference) -> String {
         match reference {
             TransferReference::Probe(id) => self
                 .editor

@@ -1674,7 +1674,10 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   moved method `pub(super)`, 457 of them, without working out which are
   actually called from outside their module, so a visibility pass (make
   private, compile, promote only what fails) is cheap once the boundaries stop
-  moving.
+  moving. The visibility pass is done (2026-11-30): of the 540 functions,
+  methods and constants under `ui/` marked `pub(super)`, 139 are private,
+  the compiler finding the 401 another module reaches on all three builds.
+  The split of `topology_editor.rs` is what is left.
 
 - [x] Factor the built-in example scenes out of
   `crates/funfern-app/src/topology_examples.rs` into `examples/`. The gallery

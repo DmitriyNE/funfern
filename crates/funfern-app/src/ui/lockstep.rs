@@ -366,7 +366,7 @@ impl Lockstep {
     }
 
     /// The runtime in the model's terms.
-    pub(super) fn projection(
+    fn projection(
         state: &Playground,
         request: &CanonicalGpuRequest,
         display: &CanonicalGpuDisplay,
@@ -444,7 +444,7 @@ impl Lockstep {
     }
 
     /// The model's state in the same terms.
-    pub(super) fn modelled(&self) -> Projection {
+    fn modelled(&self) -> Projection {
         let model = &self.model;
         Projection {
             active: model.active.map(|token| self.real(token)),

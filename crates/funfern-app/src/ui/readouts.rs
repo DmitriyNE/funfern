@@ -18,7 +18,7 @@ impl Playground {
     /// The amplitude spectrum of the span the readout's traces show, up to
     /// `top_hz`, drawn from the readout's cache and computed only when it has
     /// none.
-    pub(super) fn probe_spectrum(
+    fn probe_spectrum(
         ui: &mut egui::Ui,
         label: &str,
         samples: &[PointProbeRecord],
@@ -139,7 +139,7 @@ impl Playground {
         ui.end_row();
     }
 
-    pub(super) fn probe_plot(
+    fn probe_plot(
         ui: &mut egui::Ui,
         label: &str,
         samples: &[PointProbeRecord],
@@ -266,10 +266,7 @@ impl Playground {
             "Simulation time {minimum_time:.4}–{maximum_time:.4}"
         ));
     }
-    pub(super) fn curve_probe_values(
-        frame: &CurveProbeRecord,
-        quantity: LineProbeQuantity,
-    ) -> &[f32] {
+    fn curve_probe_values(frame: &CurveProbeRecord, quantity: LineProbeQuantity) -> &[f32] {
         match quantity {
             LineProbeQuantity::Field => &frame.displacement,
             LineProbeQuantity::Transverse => &frame.transverse_magnitude,
@@ -293,7 +290,7 @@ impl Playground {
     /// changed inside the ring it takes the shorter of the two, which errs
     /// short. One interval is held back so the newest frame's window begins at
     /// or before a frame the ring holds rather than exactly on one.
-    pub(super) fn curve_mean_window_limit(frames: &[CurveProbeRecord], nominal: f64) -> f64 {
+    fn curve_mean_window_limit(frames: &[CurveProbeRecord], nominal: f64) -> f64 {
         let interval = frames
             .windows(2)
             .map(|pair| pair[1].time - pair[0].time)
@@ -330,7 +327,7 @@ impl Playground {
     /// renderers already skip what is not finite. The second return is how much
     /// of the window the newest frame holds, for the readout to report while it
     /// is still filling.
-    pub(super) fn curve_probe_running_mean(
+    fn curve_probe_running_mean(
         frames: &[CurveProbeRecord],
         window: f64,
     ) -> (Vec<CurveProbeRecord>, f64) {
@@ -432,7 +429,7 @@ impl Playground {
             valid as f64 / intervals as f64,
         )
     }
-    pub(super) fn curve_probe_profile(
+    fn curve_probe_profile(
         ui: &mut egui::Ui,
         frames: &[CurveProbeRecord],
         view: &ProbeViewState,
@@ -549,7 +546,7 @@ impl Playground {
             Color32::from_rgb(142, 161, 175),
         );
     }
-    pub(super) fn curve_probe_waterfall(
+    fn curve_probe_waterfall(
         ui: &mut egui::Ui,
         frames: &[CurveProbeRecord],
         times: &[PointProbeRecord],
@@ -658,7 +655,7 @@ impl Playground {
             Color32::WHITE,
         );
     }
-    pub(super) fn far_field_waterfall(
+    fn far_field_waterfall(
         ui: &mut egui::Ui,
         frames: &[FarFieldRecord],
         times: &[PointProbeRecord],
@@ -767,7 +764,7 @@ impl Playground {
         );
     }
     /// Mean intensity over exactly the window the other far-field traces show.
-    pub(super) fn far_field_average(
+    fn far_field_average(
         frames: &[FarFieldRecord],
         times: &[PointProbeRecord],
         view: &ProbeViewState,
@@ -799,7 +796,7 @@ impl Playground {
             vec![]
         }
     }
-    pub(super) fn far_field_polar(ui: &mut egui::Ui, label: &str, intensity: &[f32]) {
+    fn far_field_polar(ui: &mut egui::Ui, label: &str, intensity: &[f32]) {
         ui.small(label);
         let size = ui.available_width().max(100.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
@@ -1556,7 +1553,7 @@ impl Playground {
             .or_else(|| self.probe_recorders.far_field_refused.clone())
     }
 
-    pub(super) fn far_field_readout_window(&mut self, ctx: &egui::Context) {
+    fn far_field_readout_window(&mut self, ctx: &egui::Context) {
         if !self.probe_panel.far_field_window {
             return;
         }

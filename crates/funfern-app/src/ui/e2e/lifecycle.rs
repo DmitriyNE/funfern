@@ -601,7 +601,7 @@ pub(super) fn at_rest(
 
 /// What keeps the app from [`at_rest`], the first that does, for a driver
 /// that runs out of time there to say.
-pub(super) fn short_of_rest(
+fn short_of_rest(
     state: &Playground,
     request: &CanonicalGpuRequest,
     display: &CanonicalGpuDisplay,

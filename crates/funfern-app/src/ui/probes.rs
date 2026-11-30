@@ -24,7 +24,7 @@ use super::*;
 const PROBE_NAME_LIMIT: usize = 64;
 
 impl Playground {
-    pub(super) fn selected_boundary_probe_target(&self) -> Option<TopologyBoundaryProbeTarget> {
+    fn selected_boundary_probe_target(&self) -> Option<TopologyBoundaryProbeTarget> {
         let selected = self.selection.spans()?;
         let span_ids = selected
             .iter()
@@ -274,7 +274,7 @@ impl Playground {
         }
     }
 
-    pub(super) fn selected_probe_editor(&mut self, ui: &mut egui::Ui, id: ProbeId) {
+    fn selected_probe_editor(&mut self, ui: &mut egui::Ui, id: ProbeId) {
         self.commit_typed_probe_name(Some(id));
         let Some(mut probe) = self
             .editor

@@ -31,7 +31,7 @@ const CARD_INSET: f32 = 12.0;
 impl Playground {
     /// Opens the example `offset` places along the catalog from the open one,
     /// round from the last to the first and back.
-    pub(super) fn step_example(&mut self, offset: isize) {
+    fn step_example(&mut self, offset: isize) {
         let Some(index) = self.gallery.opened else {
             return;
         };

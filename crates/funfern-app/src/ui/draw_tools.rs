@@ -111,7 +111,7 @@ const CIRCLE_MIN_PIXELS: f64 = 4.0;
 impl Playground {
     /// The way from a circle's centre to a click, along which its rim point
     /// is kept; a click on the centre itself, a snapped radius's, goes right.
-    pub(super) fn circle_direction(center: Point2, clicked: Point2) -> Point2 {
+    fn circle_direction(center: Point2, clicked: Point2) -> Point2 {
         let offset = clicked - center;
         let length = offset.norm();
         if length > 0.0 {
@@ -223,7 +223,7 @@ impl Playground {
         };
         self.editor.create_closed_curve(spline, purpose)
     }
-    pub(super) fn create_open(
+    fn create_open(
         &mut self,
         spline: OpenCubicSpline,
         gesture: &DrawGesture,
@@ -242,7 +242,7 @@ impl Playground {
     }
     /// Selects every span of a curve, and nothing else: a probe left
     /// selected outranked the curve for Delete.
-    pub(super) fn select_curve(&mut self, id: CurveId) {
+    fn select_curve(&mut self, id: CurveId) {
         if let Some(curve) = self
             .editor
             .document

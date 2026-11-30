@@ -192,7 +192,7 @@ const FRAME_BUDGET_RECOVERY: f64 = 0.25;
 /// readings' own three: the first cut comes about seven frames later than it
 /// used to. Without readings - no timestamp queries, or none fresh because
 /// the GPU has stalled - every late frame is the solver's, as before.
-pub(super) const SOLVER_BLAME_SHARE: f64 = 0.75;
+const SOLVER_BLAME_SHARE: f64 = 0.75;
 
 /// How many of the latest solver passes the steady share is the median of.
 const SOLVER_SHARE_WINDOW: usize = 6;
@@ -236,7 +236,7 @@ pub(super) fn step_seconds(passes: &[(f64, u64)]) -> Option<f64> {
 /// scene at 120 Hz with 0.4 % of frames late (`docs/spikes/funfern-drawn-pacing.md`,
 /// "The budget from the measured cost"); what the GPU does beside the pass,
 /// the draws and the readback copies, has to fit in the rest.
-pub(super) const TARGET_SHARE: f64 = 0.8;
+const TARGET_SHARE: f64 = 0.8;
 
 /// A late frame the solver is to answer for lowers the target by this factor:
 /// the margin was not enough, whatever the GPU spent it on.
@@ -435,7 +435,7 @@ pub(super) struct DisplayCadence {
 impl DisplayCadence {
     /// Seeded at 60 Hz: the slowest display worth assuming, so nothing is
     /// accused of overrunning before anything has been measured.
-    pub(super) fn new() -> Self {
+    fn new() -> Self {
         Self {
             quiet: Vec::new(),
             pending_batch: 0,
@@ -503,7 +503,7 @@ impl DisplayCadence {
 /// or nothing when it is not known. A late frame is only the solver's to
 /// answer for when that share reaches [`SOLVER_BLAME_SHARE`]; otherwise the
 /// ceiling holds, neither cut nor grown.
-pub(super) fn frame_step_budget(
+fn frame_step_budget(
     budget: f64,
     frame_seconds: f64,
     cadence: f64,
@@ -552,13 +552,13 @@ pub(super) fn steps_with_gpu_backpressure(retired: u64, requested: u64, proposed
 
 /// How close the reached rate has to come to the one asked for before the
 /// shortfall is worth mentioning.
-pub(super) const SPEED_SHORTFALL_MARGIN: f64 = 0.8;
+const SPEED_SHORTFALL_MARGIN: f64 = 0.8;
 
 /// How close a rate reported short has to come back before it stops being.
 /// A scene that runs at about the margin wanders across it - 0.056-0.086 of
 /// 0.09 at edge 0.04 on the parametric fiber - and with one threshold the row
 /// changed eight times in 37 s.
-pub(super) const SPEED_RECOVERED_MARGIN: f64 = 0.9;
+const SPEED_RECOVERED_MARGIN: f64 = 0.9;
 
 /// How fast the held rate gives up a better reading, as a factor per second.
 ///
@@ -567,7 +567,7 @@ pub(super) const SPEED_RECOVERED_MARGIN: f64 = 0.9;
 /// speed, including ones the solver reaches comfortably — so comparing it
 /// directly would flash the note at random. Holding the best reading rides over
 /// a dip of a second while still letting a real slowdown through in under two.
-pub(super) const SPEED_HOLD_PER_SECOND: f64 = 1.15;
+const SPEED_HOLD_PER_SECOND: f64 = 1.15;
 
 /// The best rate seen lately: instant to a better reading, slow to give one up.
 pub(super) fn hold_rate(held: f64, measured: f64, elapsed: f64) -> f64 {

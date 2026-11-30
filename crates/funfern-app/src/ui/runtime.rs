@@ -48,8 +48,7 @@ impl Playground {
     /// checks the deadline between individual work units, including each
     /// formula-heavy canonical element, so this remains a latency bound
     /// rather than only an average throughput target.
-    pub(super) const PREPARATION_FRAME_BUDGET: std::time::Duration =
-        std::time::Duration::from_millis(4);
+    const PREPARATION_FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
     /// Wall time a frame lends at least to the other jobs that run here when
     /// no worker takes them: a handoff's stationary flux, and the AMR
     /// estimate and adaptation.
@@ -361,7 +360,7 @@ impl Playground {
     /// steps go on without it; only a defect fails a shader the suite builds,
     /// so it lights the diagnostics warning, once (PR-11 of the 2026-10-20
     /// review: waited for, it held the solver at step 0 with nothing said).
-    pub(super) fn report_recorder_failure(&mut self, failed: bool) {
+    fn report_recorder_failure(&mut self, failed: bool) {
         if failed && !self.event_log.recorder_failure_reported {
             self.event_log.recorder_failure_reported = true;
             self.message =
@@ -370,7 +369,7 @@ impl Playground {
         }
     }
 
-    pub(super) fn record_handoff(&mut self, active: &Arc<PreparedTopology>) {
+    fn record_handoff(&mut self, active: &Arc<PreparedTopology>) {
         self.handoff.record(active);
         // A fallback is only in the record until the next transaction replaces
         // it, and the record says nothing about how often one has happened.
@@ -379,7 +378,7 @@ impl Playground {
         }
     }
 
-    pub(super) fn commit_in_place(&mut self, token: TopologyToken, message: &'static str) {
+    fn commit_in_place(&mut self, token: TopologyToken, message: &'static str) {
         match self.runtime.commit_ready(token) {
             Ok(_) => {
                 if let Some(worker) = &mut self.background_amr {
@@ -402,7 +401,7 @@ impl Playground {
         }
     }
 
-    pub(super) fn finish_source_commit(&mut self, request: &CanonicalGpuRequest) {
+    fn finish_source_commit(&mut self, request: &CanonicalGpuRequest) {
         let Some(pending) = self.coordinator.source_commit.as_ref() else {
             return;
         };
@@ -428,7 +427,7 @@ impl Playground {
     }
 
     /// Whether `candidate`, paced, steps at the step the device runs.
-    pub(super) fn same_time_step(&self, candidate: &PreparedTopology) -> bool {
+    fn same_time_step(&self, candidate: &PreparedTopology) -> bool {
         let wanted = paced_time_step(
             candidate.recommended_time_step(),
             self.editor.document.presentation.simulation_speed,
@@ -1364,7 +1363,7 @@ impl Playground {
     /// again from the field it holds, so neither the floor under which error
     /// is not chased nor the one under which nothing is painted belongs to a
     /// louder experiment before it. Reset and a new scene begin one already.
-    pub(super) fn land_experiment_mark(&mut self, display: &CanonicalGpuDisplay) {
+    fn land_experiment_mark(&mut self, display: &CanonicalGpuDisplay) {
         let Some(serial) = self.coordinator.experiment_mark else {
             return;
         };

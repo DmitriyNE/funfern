@@ -90,7 +90,7 @@ impl ProbeViewState {
 /// Wall seconds between a live readout's spectra. Each is an FFT of up to
 /// the whole history, which a frame need not repeat for a plot that moves
 /// this little.
-pub(super) const SPECTRUM_REFRESH_SECONDS: f64 = 0.25;
+const SPECTRUM_REFRESH_SECONDS: f64 = 0.25;
 
 /// What a readout's spectra were drawn for: the settings and the span in
 /// view, which a live view does not fix.

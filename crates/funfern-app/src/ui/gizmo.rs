@@ -148,7 +148,7 @@ impl Playground {
             SELECT,
         );
     }
-    pub(super) fn scale_axis_cursor(axis: GizmoScaleAxis) -> egui::CursorIcon {
+    fn scale_axis_cursor(axis: GizmoScaleAxis) -> egui::CursorIcon {
         match axis {
             GizmoScaleAxis::Uniform => egui::CursorIcon::ResizeNwSe,
             GizmoScaleAxis::X => egui::CursorIcon::ResizeHorizontal,
@@ -156,7 +156,7 @@ impl Playground {
         }
     }
 
-    pub(super) fn outer_side_cursor(side: OuterSide) -> egui::CursorIcon {
+    fn outer_side_cursor(side: OuterSide) -> egui::CursorIcon {
         match side {
             OuterSide::Left | OuterSide::Right => egui::CursorIcon::ResizeHorizontal,
             OuterSide::Bottom | OuterSide::Top => egui::CursorIcon::ResizeVertical,

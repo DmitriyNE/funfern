@@ -141,7 +141,7 @@ impl BackgroundPreparationWorker {
     not(target_arch = "wasm32"),
     all(target_arch = "wasm32", feature = "browser-threads")
 ))]
-pub(super) fn run_preparation_worker(
+fn run_preparation_worker(
     job_receiver: Receiver<TopologyPreparationJob>,
     event_sender: Sender<BackgroundPreparationEvent>,
 ) {
@@ -191,7 +191,7 @@ pub(super) fn run_preparation_worker(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn spawn_preparation_worker(
+fn spawn_preparation_worker(
     job_receiver: Receiver<TopologyPreparationJob>,
     event_sender: Sender<BackgroundPreparationEvent>,
 ) -> bool {
@@ -202,7 +202,7 @@ pub(super) fn spawn_preparation_worker(
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "browser-threads"))]
-pub(super) fn spawn_preparation_worker(
+fn spawn_preparation_worker(
     job_receiver: Receiver<TopologyPreparationJob>,
     event_sender: Sender<BackgroundPreparationEvent>,
 ) -> bool {
@@ -215,7 +215,7 @@ pub(super) fn spawn_preparation_worker(
 }
 
 #[cfg(all(target_arch = "wasm32", not(feature = "browser-threads")))]
-pub(super) fn spawn_preparation_worker(
+fn spawn_preparation_worker(
     _job_receiver: Receiver<TopologyPreparationJob>,
     _event_sender: Sender<BackgroundPreparationEvent>,
 ) -> bool {
@@ -237,7 +237,7 @@ pub(super) enum BackgroundAmrJob {
 }
 
 impl BackgroundAmrJob {
-    pub(super) fn kind(&self) -> BackgroundAmrKind {
+    fn kind(&self) -> BackgroundAmrKind {
         match self {
             Self::Indicator(_) => BackgroundAmrKind::Indicator,
             Self::Adaptation(_) => BackgroundAmrKind::Adaptation,
@@ -245,7 +245,7 @@ impl BackgroundAmrJob {
         }
     }
 
-    pub(super) fn phase(&self) -> &'static str {
+    fn phase(&self) -> &'static str {
         match self {
             Self::Indicator(job) => job.phase(),
             Self::Adaptation(job) => job.phase(),
@@ -294,7 +294,7 @@ pub(super) enum BackgroundAmrEvent {
 }
 
 impl BackgroundAmrEvent {
-    pub(super) fn serial(&self) -> Option<u64> {
+    fn serial(&self) -> Option<u64> {
         match self {
             Self::WorkerStarted | Self::Stopped => None,
             Self::Progress { serial, .. } | Self::Finished { serial, .. } => Some(*serial),
@@ -359,7 +359,7 @@ impl BackgroundAmrWorker {
         }
     }
 
-    pub(super) fn cancel(&mut self) {
+    fn cancel(&mut self) {
         self.active_serial = None;
         self.kind = None;
         self.phase = None;
@@ -423,7 +423,7 @@ impl BackgroundAmrWorker {
     not(target_arch = "wasm32"),
     all(target_arch = "wasm32", feature = "browser-threads")
 ))]
-pub(super) fn run_amr_worker(
+fn run_amr_worker(
     job_receiver: Receiver<BackgroundAmrCommand>,
     event_sender: Sender<BackgroundAmrEvent>,
 ) {
@@ -507,7 +507,7 @@ pub(super) fn run_amr_worker(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn spawn_amr_worker(
+fn spawn_amr_worker(
     job_receiver: Receiver<BackgroundAmrCommand>,
     event_sender: Sender<BackgroundAmrEvent>,
 ) -> bool {
@@ -518,7 +518,7 @@ pub(super) fn spawn_amr_worker(
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "browser-threads"))]
-pub(super) fn spawn_amr_worker(
+fn spawn_amr_worker(
     job_receiver: Receiver<BackgroundAmrCommand>,
     event_sender: Sender<BackgroundAmrEvent>,
 ) -> bool {
@@ -531,7 +531,7 @@ pub(super) fn spawn_amr_worker(
 }
 
 #[cfg(all(target_arch = "wasm32", not(feature = "browser-threads")))]
-pub(super) fn spawn_amr_worker(
+fn spawn_amr_worker(
     _job_receiver: Receiver<BackgroundAmrCommand>,
     _event_sender: Sender<BackgroundAmrEvent>,
 ) -> bool {

@@ -5347,7 +5347,7 @@ fn setting(variable: &str, key: &str) -> Option<String> {
 /// runner's six (2026-11-15). What the scenes must take between them, the
 /// branches and the bind group holders, is the host's to decide and is
 /// checked where every scene runs, natively.
-pub(super) fn scene_alone(count: usize) -> Result<Option<usize>, String> {
+fn scene_alone(count: usize) -> Result<Option<usize>, String> {
     let Some(asked) = setting("FUNFERN_E2E_SCENE", "e2e-scene") else {
         return Ok(None);
     };

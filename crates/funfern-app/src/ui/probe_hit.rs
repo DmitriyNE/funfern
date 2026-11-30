@@ -178,7 +178,7 @@ impl Playground {
             radius
         }
     }
-    pub(super) fn snap_scalar(value: f64, step: f64) -> f64 {
+    fn snap_scalar(value: f64, step: f64) -> f64 {
         (value / step).round() * step
     }
 
@@ -329,7 +329,7 @@ impl Playground {
     }
     /// A boundary probe covering every span of a periodic curve samples a closed
     /// loop, so its last sample joins its first when integrating.
-    pub(super) fn boundary_probe_is_closed(&self, id: ProbeId) -> bool {
+    fn boundary_probe_is_closed(&self, id: ProbeId) -> bool {
         let Some(TopologyProbeTarget::Boundary(target)) = self
             .editor
             .document

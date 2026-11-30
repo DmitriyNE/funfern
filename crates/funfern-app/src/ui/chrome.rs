@@ -29,7 +29,7 @@ pub(super) enum ToolbarFold {
 }
 
 impl ToolbarFold {
-    pub(super) const ALL: [Self; 6] = [
+    const ALL: [Self; 6] = [
         Self::Full,
         Self::Tabs,
         Self::Icons,
@@ -40,7 +40,7 @@ impl ToolbarFold {
 
     /// The least folded bar that fits `width` in `ui`'s fonts, or the most
     /// folded when none does.
-    pub(super) fn fitting(ui: &egui::Ui, width: f32) -> Self {
+    fn fitting(ui: &egui::Ui, width: f32) -> Self {
         Self::ALL
             .into_iter()
             .find(|fold| fold.width(ui) <= width)
@@ -50,7 +50,7 @@ impl ToolbarFold {
     /// The width the bar takes at this fold with its two ends pushed
     /// together. An item with two labels is counted at the wider, so Run
     /// turning into Pause never changes the fold.
-    pub(super) fn width(self, ui: &egui::Ui) -> f32 {
+    fn width(self, ui: &egui::Ui) -> f32 {
         let (left, right) = self.items();
         let font = egui::TextStyle::Button.resolve(ui.style());
         let padding = 2.0 * ui.spacing().button_padding.x;
@@ -160,21 +160,21 @@ impl ToolbarItem {
 
 /// Below this width the inspector floats over the viewport rather than
 /// docking beside it.
-pub(super) const FLOATING_INSPECTOR_BELOW: f32 = 700.0;
+const FLOATING_INSPECTOR_BELOW: f32 = 700.0;
 
 /// Below this height a screen is a phone's on its side, as one narrower than
 /// [`FLOATING_INSPECTOR_BELOW`] is a phone's upright.
-pub(super) const SHORT_SCREEN_BELOW: f32 = 500.0;
+const SHORT_SCREEN_BELOW: f32 = 500.0;
 
 /// A phone's screen either way up, where the Draw palette floats over much
 /// of the scene and so holds only what the moment needs.
-pub(super) fn small_screen(ctx: &egui::Context) -> bool {
+fn small_screen(ctx: &egui::Context) -> bool {
     let screen = ctx.viewport_rect();
     screen.width() < FLOATING_INSPECTOR_BELOW || screen.height() < SHORT_SCREEN_BELOW
 }
 
 /// The Draw palette's window.
-pub(super) const DRAW_PALETTE: &str = "draw-palette";
+const DRAW_PALETTE: &str = "draw-palette";
 
 /// Where the top bar's two ends landed, for the tests that hold them apart.
 #[derive(Clone, Copy, Debug)]
@@ -635,7 +635,7 @@ impl Playground {
                     .show(ui, |ui| self.inspector_contents(ui, panel));
             });
     }
-    pub(super) fn inspector_contents(&mut self, ui: &mut egui::Ui, panel: InspectorPanel) {
+    fn inspector_contents(&mut self, ui: &mut egui::Ui, panel: InspectorPanel) {
         match panel {
             InspectorPanel::Edit => self.edit_panel(ui),
             InspectorPanel::View => self.view_panel(ui),

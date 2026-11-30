@@ -22,7 +22,7 @@ const STYLE_HELP: &str = "Arrows at every lattice point, or streamlines an even 
 impl Playground {
     /// Whether the active generation carries a restoring law, and so an
     /// integrated field `r` to show (Gate O).
-    pub(super) fn oscillator_active(&self) -> bool {
+    fn oscillator_active(&self) -> bool {
         self.runtime.active().is_some_and(|active| {
             active
                 .canonical_temporal_operator
@@ -273,7 +273,7 @@ impl Playground {
     /// pending much of the time on exactly the scenes heavy enough to fall
     /// short; the held rate already rides over the few frames a handoff
     /// withholds.
-    pub(super) fn simulation_speed_line(&self) -> (String, bool) {
+    fn simulation_speed_line(&self) -> (String, bool) {
         let asked = self.editor.document.presentation.simulation_speed;
         let reached = self.pacing.speed_reached;
         if !self.wave_running {
@@ -586,7 +586,7 @@ impl Playground {
     /// estimate asks for against the sizes allowed. It reads the shown
     /// report, so a handoff, which drops the estimate, changes nothing here
     /// until the next one.
-    pub(super) fn amr_size_line(&self) -> (String, String, bool) {
+    fn amr_size_line(&self) -> (String, String, bool) {
         if let Some(error) = &self.adaptation.error {
             return (error.clone(), error.clone(), true);
         }
@@ -692,7 +692,7 @@ impl Playground {
     /// the limits adaptation works between, and what the scheme does with detail
     /// no mesh can carry. Anything here changes what the solver does, not what
     /// it shows.
-    pub(super) fn advanced_settings(&mut self, ui: &mut egui::Ui) {
+    fn advanced_settings(&mut self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new("Advanced settings")
             .default_open(false)
             .show(ui, |ui| {

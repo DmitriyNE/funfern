@@ -29,7 +29,7 @@ use super::*;
 /// A stationary part under this share of the flux's energy is left: what the
 /// solve's own tolerance leaves of a flux with none is some 1e-12 of it, and a
 /// handoff's is 1e-3 and more.
-pub(super) const FLUX_CLEANUP_FLOOR: f64 = 1.0e-9;
+const FLUX_CLEANUP_FLOOR: f64 = 1.0e-9;
 
 /// Where taking away a handoff's stationary flux stands, for the generation
 /// the handoff published.

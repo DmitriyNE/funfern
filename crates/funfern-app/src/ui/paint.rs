@@ -342,7 +342,7 @@ impl Playground {
     /// drawn as streamlines where the style asks for them; otherwise as
     /// arrows.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_vector_overlay(
+    fn draw_vector_overlay(
         &mut self,
         painter: &egui::Painter,
         viewport: Rect,
@@ -861,10 +861,7 @@ impl Playground {
         !self.capture.capturing()
             && matches!(&self.selection, TopologySelection::Spans(spans) if spans.contains(&target))
     }
-    pub(super) fn span_condition_colors(
-        &self,
-        target: TopologySpanTarget,
-    ) -> Option<(Color32, Color32)> {
+    fn span_condition_colors(&self, target: TopologySpanTarget) -> Option<(Color32, Color32)> {
         match target {
             TopologySpanTarget::Outer(side) => {
                 let color = outer_condition_color(
@@ -892,7 +889,7 @@ impl Playground {
     }
     /// Probe markers and their names. Sizes and strokes follow the pre-topology
     /// viewport so every probe keeps a grabbable badge and a readable label.
-    pub(super) fn draw_probes(&self, painter: &egui::Painter, r: Rect) {
+    fn draw_probes(&self, painter: &egui::Painter, r: Rect) {
         for probe in &self.editor.document.model.probes {
             if !self.probe_visible(&probe.target) {
                 continue;
@@ -1059,7 +1056,7 @@ impl Playground {
     /// outline the face a region probe integrates over.
     /// The compiled face the Materials panel has selected, with its region, or
     /// `None` when that assignment no longer resolves.
-    pub(super) fn selected_face(&self) -> Option<(FaceId, Option<RegionId>)> {
+    fn selected_face(&self) -> Option<(FaceId, Option<RegionId>)> {
         let compiled = self
             .editor
             .compiled_draft
@@ -1094,7 +1091,7 @@ impl Playground {
             .position(|assignment| assignment.anchor.resolve(&compiled.topology) == Ok(face))
     }
 
-    pub(super) fn span_bounds_face(&self, target: TopologySpanTarget, face: FaceId) -> bool {
+    fn span_bounds_face(&self, target: TopologySpanTarget, face: FaceId) -> bool {
         let compiled = self
             .editor
             .compiled_draft
@@ -1109,7 +1106,7 @@ impl Playground {
         })
     }
 
-    pub(super) fn span_bounds_region(&self, target: TopologySpanTarget, region: RegionId) -> bool {
+    fn span_bounds_region(&self, target: TopologySpanTarget, region: RegionId) -> bool {
         let Some(active) = self.runtime.active() else {
             return false;
         };

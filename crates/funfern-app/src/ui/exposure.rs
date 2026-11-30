@@ -56,13 +56,13 @@ impl AutoExposure {
     /// the grid-scale filter is busy killing swim back into view. 1.15 never
     /// does; the cost is that a pulse holds the scale for some twenty seconds,
     /// which is honest, since the pulse really was that much brighter.
-    pub(super) const RELEASE_PER_SECOND: f64 = 1.15;
+    const RELEASE_PER_SECOND: f64 = 1.15;
     /// How far under the loudest level seen since the experiment began the
     /// reference may go.
-    pub(super) const QUIET_FLOOR: f64 = PRESENTATION_QUIET_AMPLITUDE_RATIO;
+    const QUIET_FLOOR: f64 = PRESENTATION_QUIET_AMPLITUDE_RATIO;
     /// The longest step the release is allowed to take at once, so a stalled
     /// frame cannot drop the scale by an unbounded factor in one go.
-    pub(super) const MAX_STEP_SECONDS: f32 = 1.0;
+    const MAX_STEP_SECONDS: f32 = 1.0;
 
     /// Starts the scale again for a field of the same scene that has been
     /// replaced with zeros, by a reset or a fresh start.
@@ -138,7 +138,7 @@ pub(super) const FIELD_EXPOSURE_QUANTILE: f64 = 0.98;
 /// itself. At its default of 2.0 the reference level lands on `tanh(1.0)`,
 /// about three quarters of full colour, which leaves the brightest nodes
 /// brighter still instead of clipping them flat.
-pub(super) const FIELD_EXPOSURE_GAIN: f32 = 0.5;
+const FIELD_EXPOSURE_GAIN: f32 = 0.5;
 
 /// Presentation-only complementary-field DC rejection. This is the old
 /// reconstruction corner (0.5 rad/s, about 0.08 Hz), now applied only to arrow
@@ -201,7 +201,7 @@ pub(super) fn vector_arrow_length(
 /// meshing order, which bears no relation to the field, so a strided sample is
 /// a fair one.
 pub(super) fn exposure_level(values: &[f32], quantile: f64, scratch: &mut Vec<f64>) -> f64 {
-    pub(super) const SAMPLES: usize = 4096;
+    const SAMPLES: usize = 4096;
     scratch.clear();
     let stride = values.len().div_ceil(SAMPLES).max(1);
     scratch.extend(

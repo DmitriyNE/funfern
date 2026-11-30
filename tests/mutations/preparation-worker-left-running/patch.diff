@@ -3,7 +3,7 @@
 @@ -188,6 +188,9 @@
      /// selection or tools carries over, and its generation is dropped at the
      /// next runtime update so none of it runs on under the new geometry.
-     pub(super) fn scene_replaced(&mut self, fresh: bool) {
+     fn scene_replaced(&mut self, fresh: bool) {
 +        if let Some(worker) = super::workers::BackgroundPreparationWorker::spawn() {
 +            std::mem::forget(self.background_preparation.replace(worker));
 +        }

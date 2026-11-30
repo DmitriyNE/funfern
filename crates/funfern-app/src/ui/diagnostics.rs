@@ -31,7 +31,7 @@ impl StatusPlan {
     /// summary shortens first, while that keeps the left end whole; then the
     /// message is cut, then left out, and last the status is cut. A recording
     /// in progress is never cut.
-    pub(super) fn new(
+    fn new(
         width: f32,
         spacing: f32,
         status: f32,
@@ -126,7 +126,7 @@ impl Playground {
             .note_background_failure(now, browser_background_failure());
     }
 
-    pub(super) fn summary_line(&self) -> String {
+    fn summary_line(&self) -> String {
         let active = self.runtime.active();
         format!(
             "{:.0} fps · {:.0} steps/s · {} dofs · {} elements · dt {}",
@@ -321,7 +321,7 @@ impl Playground {
 
     /// A pick in the gallery: the scene opens and the gallery gets out of
     /// its way.
-    pub(super) fn pick_example(&mut self, index: usize) {
+    fn pick_example(&mut self, index: usize) {
         self.gallery.open = false;
         self.open_example(index);
     }
@@ -422,7 +422,7 @@ impl Playground {
         self.formula_help_open = open;
     }
 
-    pub(super) fn frame_section(&self, ui: &mut egui::Ui) {
+    fn frame_section(&self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new("Frame")
             .default_open(true)
             .show(ui, |ui| {
@@ -466,7 +466,7 @@ impl Playground {
                 }
             });
     }
-    pub(super) fn topology_section(&self, ui: &mut egui::Ui) {
+    fn topology_section(&self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new("Topology")
             .default_open(true)
             .show(ui, |ui| {
@@ -514,7 +514,7 @@ impl Playground {
                 }
             });
     }
-    pub(super) fn mesh_section(&self, ui: &mut egui::Ui) {
+    fn mesh_section(&self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new("Mesh")
             .default_open(true)
             .show(ui, |ui| {
@@ -615,7 +615,7 @@ impl Playground {
                 }
             });
     }
-    pub(super) fn handoff_section(&self, ui: &mut egui::Ui) {
+    fn handoff_section(&self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new("Handoff")
             .default_open(true)
             .show(ui, |ui| {
@@ -711,7 +711,7 @@ impl Playground {
                 }
             });
     }
-    pub(super) fn solver_section(&self, ui: &mut egui::Ui) {
+    fn solver_section(&self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new("Solver")
             .default_open(true)
             .show(ui, |ui| {
@@ -780,7 +780,7 @@ impl Playground {
             });
     }
     /// What the transient channels said, kept after they were overwritten.
-    pub(super) fn log_section(&mut self, ui: &mut egui::Ui) {
+    fn log_section(&mut self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new("Log")
             .default_open(true)
             .show(ui, |ui| {
@@ -838,7 +838,7 @@ impl Playground {
     /// estimating, computing a mesh, or preparing the one it computed), or
     /// none. The latest request owns whatever is preparing or uploading, and
     /// an edit's request replaces an adaptation's.
-    pub(super) fn status(&self) -> (String, Activity) {
+    fn status(&self) -> (String, Activity) {
         if let Some(failure) = browser_background_failure() {
             return (failure.into(), Activity::Idle);
         }

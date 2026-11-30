@@ -85,7 +85,7 @@ impl Spotlights {
         self.rects.push((target, rect));
     }
 
-    pub(super) fn rect(&self, target: Spotlight) -> Option<Rect> {
+    fn rect(&self, target: Spotlight) -> Option<Rect> {
         self.rects
             .iter()
             .find(|(recorded, _)| *recorded == target)
@@ -150,7 +150,7 @@ const GUIDE_DIM_ALPHA: u8 = 140;
 
 const PANELS_HINT: Option<&str> = Some("The panel is under Panels in the bar.");
 
-pub(super) static STEPS: [GuideStep; 10] = [
+static STEPS: [GuideStep; 10] = [
     GuideStep {
         title: "Welcome to funfern",
         text: "The wave runs as soon as its mesh is ready. Run and Pause, Step and Reset \
@@ -472,7 +472,7 @@ impl Playground {
     /// What has to be taken back first: a line Finish refused, kept for a
     /// point to be taken back or the line given up, or a draft the topology
     /// check found invalid, which Undo takes back.
-    pub(super) fn guide_setback(&self) -> Option<GuideSetback> {
+    fn guide_setback(&self) -> Option<GuideSetback> {
         if let Some(reason) = self.tools.draw.as_ref().and_then(DrawGesture::refusal) {
             return Some(GuideSetback {
                 target: Spotlight::DrawBack,
@@ -502,7 +502,7 @@ impl Playground {
     }
 
     /// The first of the current step's subjects missing from the scene.
-    pub(super) fn guide_missing(&self) -> Option<GuideSubject> {
+    fn guide_missing(&self) -> Option<GuideSubject> {
         let model = &self.editor.document.model;
         let present = |subject: GuideSubject| match subject {
             GuideSubject::Source => model.source.enabled,
@@ -530,7 +530,7 @@ impl Playground {
 
     /// The tour's scene again, as one undoable scene change, on the same
     /// step, whose baseline it takes afresh.
-    pub(super) fn restore_guide_scene(&mut self) {
+    fn restore_guide_scene(&mut self) {
         match self.set_document(guide_scene(), true, true) {
             Ok(()) => {
                 self.guide.done_since = None;
@@ -544,7 +544,7 @@ impl Playground {
 
     /// The obstacle's control points, which any move, turn or scaling of it
     /// changes; empty once it is gone.
-    pub(super) fn guide_obstacle_controls(&self) -> Vec<Point2> {
+    fn guide_obstacle_controls(&self) -> Vec<Point2> {
         self.guide_curve_controls(GUIDE_OBSTACLE)
     }
 
@@ -578,7 +578,7 @@ impl Playground {
     }
 
     /// Whether the whole obstacle is selected, so the gizmo is round it.
-    pub(super) fn guide_obstacle_selected(&self) -> bool {
+    fn guide_obstacle_selected(&self) -> bool {
         let Some(selected) = self.selection.spans() else {
             return false;
         };
@@ -601,7 +601,7 @@ impl Playground {
     /// Whether the current step's action shows in the state, in a scene
     /// the topology check has accepted: an edit it is still checking, or
     /// one it refused, moves no step on.
-    pub(super) fn guide_step_done(&self) -> bool {
+    fn guide_step_done(&self) -> bool {
         self.guide.active
             && self.editor.acceptance == TopologyAcceptance::Valid
             && self.guide_setback().is_none()
@@ -612,7 +612,7 @@ impl Playground {
 
     /// Reads the state for the current step and moves on a moment after
     /// its action is done. `now` is the frame's clock.
-    pub(super) fn guide_update(&mut self, now: f64) {
+    fn guide_update(&mut self, now: f64) {
         if !self.guide.active {
             return;
         }
@@ -650,7 +650,7 @@ impl Playground {
     /// the scene holds as the step starts, so an action done early, the
     /// source dragged before its step, does not count for the step when it
     /// comes: the user does it again, or presses Next.
-    pub(super) fn guide_advance(&mut self) {
+    fn guide_advance(&mut self) {
         self.guide.done_since = None;
         if self.guide.step + 1 >= STEPS.len() {
             self.finish_guide();
@@ -662,7 +662,7 @@ impl Playground {
         }
     }
 
-    pub(super) fn finish_guide(&mut self) {
+    fn finish_guide(&mut self) {
         self.guide.active = false;
         self.guide.finished = true;
     }
@@ -681,7 +681,7 @@ impl Playground {
     /// Where a target is this frame: the recorded rect for a control, the
     /// viewport's own for the source, the obstacle and the wall, and
     /// nothing for a tab whose panel is already open.
-    pub(super) fn spotlight_rect(&self, target: Spotlight, viewport: Rect) -> Option<Rect> {
+    fn spotlight_rect(&self, target: Spotlight, viewport: Rect) -> Option<Rect> {
         match target {
             Spotlight::Source => {
                 let source = &self.editor.document.model.source;
@@ -758,7 +758,7 @@ impl Playground {
 
     /// What the tour lights this frame: the control that takes a setback
     /// back, the current step's spotlight, or nothing once the step is done.
-    pub(super) fn guide_light(&self, viewport: Rect) -> Option<(Rect, Option<&'static str>)> {
+    fn guide_light(&self, viewport: Rect) -> Option<(Rect, Option<&'static str>)> {
         if !self.guide.active {
             return None;
         }
@@ -775,7 +775,7 @@ impl Playground {
 
     /// The rect the step lights this frame and the hint for it, the first
     /// of its targets that was drawn.
-    pub(super) fn guide_spotlight(
+    fn guide_spotlight(
         &self,
         step: &GuideStep,
         viewport: Rect,
@@ -1021,7 +1021,7 @@ pub(super) struct FittedChange {
 /// least squares, read as a change: exact for the gizmo's moves, turns and
 /// stretches and any sequence of them. None when the points do not pair
 /// up or do not span the plane.
-pub(super) fn fitted_change(from: &[Point2], to: &[Point2]) -> Option<FittedChange> {
+fn fitted_change(from: &[Point2], to: &[Point2]) -> Option<FittedChange> {
     if from.len() != to.len() || from.len() < 3 {
         return None;
     }
@@ -1084,7 +1084,7 @@ pub(super) fn fitted_change(from: &[Point2], to: &[Point2]) -> Option<FittedChan
 /// edge that faces the rect to the middle of the rect's edge that faces the
 /// card, so the curve between them is a connector's S; nothing when the two
 /// touch or overlap.
-pub(super) fn pointer_between(card: Rect, hole: Rect) -> Option<(Pos2, Pos2)> {
+fn pointer_between(card: Rect, hole: Rect) -> Option<(Pos2, Pos2)> {
     if card.intersects(hole) {
         return None;
     }
@@ -1103,7 +1103,7 @@ pub(super) fn pointer_between(card: Rect, hole: Rect) -> Option<(Pos2, Pos2)> {
 /// The outward normal of the edge of `rect` that `point` lies on, for a
 /// point the rect's edge was clamped to; the direction out from the centre
 /// for any other.
-pub(super) fn edge_normal(rect: Rect, point: Pos2) -> egui::Vec2 {
+fn edge_normal(rect: Rect, point: Pos2) -> egui::Vec2 {
     if (point.y - rect.min.y).abs() < 0.5 {
         egui::vec2(0.0, -1.0)
     } else if (point.y - rect.max.y).abs() < 0.5 {
@@ -1120,7 +1120,7 @@ pub(super) fn edge_normal(rect: Rect, point: Pos2) -> egui::Vec2 {
 /// The rects that cover `screen` but for `holes`: the screen cut into
 /// horizontal bands at every hole's top and bottom, and each band filled
 /// between the holes that cross it.
-pub(super) fn dim_except(screen: Rect, holes: &[Rect]) -> Vec<Rect> {
+fn dim_except(screen: Rect, holes: &[Rect]) -> Vec<Rect> {
     let mut edges = vec![screen.min.y, screen.max.y];
     for hole in holes {
         edges.push(hole.min.y.clamp(screen.min.y, screen.max.y));
