@@ -661,6 +661,9 @@ struct GpuUploadPreparation {
     token: TopologyToken,
     time_step: f64,
     receiver: Mutex<Receiver<Result<PreparedGpuUpload, String>>>,
+    /// The pack itself where the frame runs it, a slice a frame, until it has
+    /// sent its result; `None` where a thread runs it.
+    stepped: Option<Mutex<SteppedPack>>,
     result: Option<Result<PreparedGpuUpload, String>>,
 }
 

@@ -1,0 +1,4 @@
+about: a pack with no worker for the preparation goes to a thread again, which the static-host page lacks, so it runs in one frame of 250 to 650 ms at 87k nodes
+test: cargo test --release -p funfern-app --lib -- ui::sequences::generations::a_pack_no_worker_takes_runs_on_the_frame_a_unit_at_a_time
+expect: the pack (runs on the frame|took [12] frames)
+needs: cpu

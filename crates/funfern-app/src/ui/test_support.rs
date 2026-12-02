@@ -322,6 +322,9 @@ pub(super) struct TestHooks {
     /// Holds each pack back until the test makes it, where it is some, for
     /// tests that decide in which frame a pack comes back.
     pub(super) held_packs: Option<Vec<HeldPack>>,
+    /// Units each frame lends a pack the frame runs, for tests that decide
+    /// when it is done; none, the frame's wall-clock lend, as in the app.
+    pub(super) pack_grant: Option<usize>,
     /// Makes Reset's zero-state plan fail, for the test of what follows: no
     /// plan the suite builds fails, so only a defect makes one.
     pub(super) reset_plan_fails: bool,

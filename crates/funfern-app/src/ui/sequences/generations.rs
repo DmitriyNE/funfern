@@ -1558,6 +1558,36 @@ fn reset_drops_a_pack_made_against_the_run_it_clears() {
     session.quiesce();
 }
 
+/// Where the preparation has no worker, nor does the pack: the static-host
+/// page runs it on the frame, a slice at a time, where it was one frame of
+/// 250 to 650 ms at 87,000 nodes (C8.5). Granted a unit a frame, an edit's
+/// pack is held on the frame for several frames until it sends its result,
+/// and the session comes to rest agreeing with the device.
+#[test]
+fn a_pack_no_worker_takes_runs_on_the_frame_a_unit_at_a_time() {
+    let mut session = Session::start();
+    session.quiesce();
+    session.state.test_hooks.pack_inline = false;
+    session.state.test_hooks.pack_grant = Some(1);
+    for act in [Act::Nudge(2), Act::Validate, Act::Frame(None)] {
+        session.step(&act);
+    }
+    let mut frames = 1;
+    while let Some(job) = &session.state.coordinator.gpu_upload_preparation
+        && job.result.is_none()
+    {
+        assert!(job.stepped.is_some(), "the pack runs on the frame");
+        session.step(&Act::Frame(None));
+        frames += 1;
+        assert!(frames < 10_000, "the pack never finished");
+    }
+    assert!(
+        frames > 2,
+        "the pack took {frames} frames at a unit a frame"
+    );
+    session.quiesce();
+}
+
 /// RT-10 of the 2026-10-20 review: the display cadence read a frame that
 /// backpressure clamped to no step as a quiet one, though the queue behind
 /// it was full; on an overloaded scene those frames filled its window with

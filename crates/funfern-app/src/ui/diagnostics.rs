@@ -626,6 +626,12 @@ impl Playground {
                 } else if self
                     .coordinator.gpu_upload_preparation
                     .as_ref()
+                    .is_some_and(|job| job.result.is_none() && job.stepped.is_some())
+                {
+                    ui.label("Packing candidate GPU buffers a slice a frame");
+                } else if self
+                    .coordinator.gpu_upload_preparation
+                    .as_ref()
                     .is_some_and(|job| job.result.is_none())
                 {
                     ui.label("Packing candidate GPU buffers in the background");

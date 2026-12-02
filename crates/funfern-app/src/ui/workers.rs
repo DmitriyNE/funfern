@@ -18,7 +18,7 @@ use crate::topology_runtime::{
     all(target_arch = "wasm32", feature = "browser-threads")
 ))]
 use bevy::platform::time::Instant;
-use funfern_core::pace::{Pace, finish};
+use funfern_core::pace::{Pace, Stepped, finish};
 use funfern_core::*;
 #[cfg(all(target_arch = "wasm32", feature = "browser-threads"))]
 use std::sync::atomic::Ordering;
@@ -722,6 +722,72 @@ async fn compile_generation_plan(
         }
     }
     .map_err(|error| format!("{error:?}"))
+}
+
+/// A pack the frame runs a slice at a time, where no thread takes it: the
+/// static-host page whose worker pool did not start, which prepares on the
+/// frame too. A pack there was one frame of 250 to 650 ms at 87,000 nodes
+/// (C8.5); stepped, its units take 2 to 5 ms each (2026-12-03). Done, it
+/// sends its result where a thread's goes.
+pub(super) struct SteppedPack {
+    pack: Stepped<Result<PreparedGpuUpload, String>>,
+    sender: Sender<Result<PreparedGpuUpload, String>>,
+}
+
+impl SteppedPack {
+    pub(super) fn new(
+        sender: Sender<Result<PreparedGpuUpload, String>>,
+        candidate: PreparedTopology,
+        active: Option<Arc<PreparedTopology>>,
+        time_step: f64,
+        running_time: f64,
+        runtime_serials: [u32; 4],
+    ) -> Self {
+        Self {
+            pack: Stepped::new(async move {
+                let pace = Pace::default();
+                pack_gpu_upload(
+                    candidate,
+                    active,
+                    time_step,
+                    running_time,
+                    runtime_serials,
+                    &pace,
+                )
+                .await
+            }),
+            sender,
+        }
+    }
+
+    /// Runs the pack's units until `lent` has passed, one at least. Whether
+    /// it is done, and its result sent.
+    pub(super) fn advance_for(&mut self, lent: std::time::Duration) -> bool {
+        let started = bevy::platform::time::Instant::now();
+        loop {
+            if self.step() {
+                return true;
+            }
+            if started.elapsed() >= lent {
+                return false;
+            }
+        }
+    }
+
+    /// Runs `units` of the pack's units, for tests that decide when it is
+    /// done. Whether it is, and its result sent.
+    #[cfg(test)]
+    pub(super) fn advance_units(&mut self, units: usize) -> bool {
+        (0..units).any(|_| self.step())
+    }
+
+    fn step(&mut self) -> bool {
+        let Some(result) = self.pack.step() else {
+            return false;
+        };
+        let _ = self.sender.send(result);
+        true
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

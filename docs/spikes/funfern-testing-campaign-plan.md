@@ -1688,8 +1688,8 @@ mutation, in this order:
   `preparation` fixture holds both: the replacing part, a late result among
   its acts, on every pull request's lavapipe run, and the frames part on a
   hardware adapter. Under Worth checking sometime: the static host's
-  remaining one-shot steps, its inline pack and its frame-rate-bound
-  throughput, and the field paint's topology rebuilt on the main thread for
+  remaining one-shot steps, its inline pack (run on the frame a slice at a
+  time since 2026-12-03) and its frame-rate-bound throughput, and the field paint's topology rebuilt on the main thread for
   each new mesh (its edges since sorted rather than mapped, 2026-11-15).
 - **C9, long runs:** 5.3's gaps, an adaptive run among them. Landed on
   2026-11-14. The f64 study ran the cavity 5,000 s in three skins under

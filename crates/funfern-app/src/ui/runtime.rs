@@ -311,9 +311,10 @@ impl Playground {
             }
         }
     }
-    /// Packs `candidate` for the device off the frame, and in tests that ask
-    /// for it on the frame or when they say, so that when the device sees it
-    /// is theirs to say.
+    /// Packs `candidate` for the device off the frame where a thread takes
+    /// it, and returns it for the frame to run a slice at a time where none
+    /// does; in tests that ask for it, on the frame at once or when they say,
+    /// so that when the device sees it is theirs to say.
     fn dispatch_pack(
         &mut self,
         sender: mpsc::Sender<Result<PreparedGpuUpload, String>>,
@@ -321,7 +322,7 @@ impl Playground {
         active: Option<Arc<PreparedTopology>>,
         time_step: f64,
         runtime_serials: [u32; 4],
-    ) {
+    ) -> Option<SteppedPack> {
         let running_time = self.simulated_time();
         #[cfg(test)]
         if let Some(held) = &mut self.test_hooks.held_packs {
@@ -333,7 +334,7 @@ impl Playground {
                 running_time,
                 runtime_serials,
             });
-            return;
+            return None;
         }
         #[cfg(test)]
         if self.test_hooks.pack_inline {
@@ -344,7 +345,20 @@ impl Playground {
                 running_time,
                 runtime_serials,
             ));
-            return;
+            return None;
+        }
+        // Where the preparation has no worker, nor does the pack: the
+        // static-host page whose pool did not start, and natively a worker
+        // that refused its job. Both run on the frame, a slice at a time.
+        if self.background_preparation.is_none() {
+            return Some(SteppedPack::new(
+                sender,
+                candidate,
+                active,
+                time_step,
+                running_time,
+                runtime_serials,
+            ));
         }
         dispatch_gpu_upload_preparation(
             sender,
@@ -354,6 +368,7 @@ impl Playground {
             running_time,
             runtime_serials,
         );
+        None
     }
 
     /// A recorder whose pipeline failed for good records nothing, and the
@@ -646,18 +661,35 @@ impl Playground {
                 let active = self.runtime.active().cloned();
                 let runtime_serials = display.runtime_serials;
                 let (sender, receiver) = mpsc::channel();
-                self.dispatch_pack(sender, candidate, active, dt, runtime_serials);
+                let stepped = self.dispatch_pack(sender, candidate, active, dt, runtime_serials);
                 self.coordinator.gpu_upload_preparation = Some(GpuUploadPreparation {
                     token,
                     time_step: dt,
                     receiver: Mutex::new(receiver),
+                    stepped: stepped.map(Mutex::new),
                     result: None,
                 });
             }
         }
+        let lent = self.pacing.frame_lends(Self::PREPARATION_FRAME_BUDGET);
         if let Some(job) = &mut self.coordinator.gpu_upload_preparation
             && job.result.is_none()
         {
+            // A pack no thread took takes the frame's lend, as a preparation
+            // on the frame does, and sends its result once done.
+            if let Some(stepped) = &mut job.stepped {
+                let stepped = stepped.get_mut().unwrap();
+                #[cfg(test)]
+                let done = match self.test_hooks.pack_grant {
+                    Some(units) => stepped.advance_units(units),
+                    None => stepped.advance_for(lent),
+                };
+                #[cfg(not(test))]
+                let done = stepped.advance_for(lent);
+                if done {
+                    job.stepped = None;
+                }
+            }
             let received = job.receiver.lock().unwrap().try_recv();
             match received {
                 Ok(result) => {

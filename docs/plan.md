@@ -1925,9 +1925,6 @@ is next touched.
   16; finishing the canonical operator, 16. Each is a frame of its own, once
   a preparation (C8.5,
   2026-11-13).
-- There, too, the GPU pack runs inline in one frame: 250 to 650 ms at
-  87,000 nodes, 90 to 150 at the Fine preset. Slicing it means making
-  `compile_gpu_upload` resumable (C8.5, 2026-11-13).
 - And a preparation there gets 4 ms of each frame, the stationary flux's
   solve 2, or half the frames' wait for the GPU where that is more (up to
   50 ms, 2026-11-15; the shorter of two frames' waits, up to 500 ms,

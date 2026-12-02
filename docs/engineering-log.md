@@ -35453,3 +35453,40 @@ the device.
   `handoff-candidate-packed-at-zero` are rewritten against the paced pack,
   their defects unchanged; the second is still caught on the CPU.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-03 — Without workers, the GPU pack runs on the frame a slice at a time
+
+- **Why.** The paced pack of b7d28aa had nothing running it a slice at a
+  time: where the static-host page has no worker pool, the pack still ran
+  inline, one frame of 250 to 650 ms at 87,000 nodes.
+- **Change.** Where the preparation has no worker, nor does the pack:
+  `dispatch_pack` returns a `SteppedPack` instead of sending the pack to a
+  thread, and the pending pack holds it. Each frame it takes the lend a
+  preparation on the frame takes, `frame_lends` of 4 ms, and runs units
+  until that has passed; done, it sends its result through the channel a
+  thread's would come back by, so everything after the pack is as it was.
+  In the browser that is the page whose pool did not start, where the pack
+  ran inline; natively, a preparation worker that refused its job, and the
+  `preparation` fixture's run without workers, which until now measured its
+  frames with the pack on a thread. A newer pack, a Reset or a dropped scene
+  drops a stepped pack with its slot, as it drops a thread's channel. The
+  diagnostics say "Packing candidate GPU buffers a slice a frame" while one
+  runs.
+- **Test.** `a_pack_no_worker_takes_runs_on_the_frame_a_unit_at_a_time`: a
+  session without workers, granted a unit of the pack a frame
+  (`TestHooks::pack_grant`), holds an edit's pack on the frame for 14
+  frames until it sends its result, and comes to rest agreeing with the
+  device.
+- **Mutation** `workerless-pack-sent-to-a-thread`: with the rule gone, the
+  edit's pack goes to a thread, caught by the test.
+- **Fixture.** `preparation` natively on the M1 Max, at a load of 9 to 17: it
+  holds, every frame under its 100 ms. Without workers the packs at 87,000
+  to 88,000 nodes now run on the frame: the double slit's in 130 and 140
+  frames, the plasma mirror's in 72 and 73, the busiest of them 7.4 to
+  19.8 ms of main-thread time, where each was one frame of 250 to 650 ms
+  in the browser without a pool; at 8,600 nodes 11 frames, 7.5 ms at most.
+- **Docs.** plan.md's Worth checking entry on the inline pack is closed; the
+  campaign plan's C8.5 note says so.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
+  nightly after the push, whose pages-blocked browser fixtures run the
+  stepped pack in wasm.

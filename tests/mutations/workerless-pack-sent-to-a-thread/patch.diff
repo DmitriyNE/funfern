@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/runtime.rs
++++ b/crates/funfern-app/src/ui/runtime.rs
+@@ -350,7 +350,7 @@
+         // Where the preparation has no worker, nor does the pack: the
+         // static-host page whose pool did not start, and natively a worker
+         // that refused its job. Both run on the frame, a slice at a time.
+-        if self.background_preparation.is_none() {
++        if false && self.background_preparation.is_none() {
+             return Some(SteppedPack::new(
+                 sender,
+                 candidate,
