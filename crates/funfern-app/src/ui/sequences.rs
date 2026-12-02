@@ -175,6 +175,18 @@ fn elsewhere() -> egui::Pos2 {
     egui::Pos2::new(240.0, 5990.0)
 }
 
+/// Whether a number box's `label` shows the number `typed`, to the decimals
+/// the box prints.
+fn shows_number(label: &str, typed: &str) -> bool {
+    let (Ok(shown), Ok(typed)) = (label.trim().parse::<f64>(), typed.trim().parse::<f64>()) else {
+        return false;
+    };
+    let decimals = label
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len() as i32);
+    (shown - typed).abs() <= 0.5 * 10f64.powi(-decimals) * (1.0 + 1.0e-9)
+}
+
 /// How a saved document comes back.
 #[derive(Clone, Copy, Debug)]
 enum Route {
@@ -906,10 +918,19 @@ impl Panel {
                         "{leave:?} staged what was typed against the step left"
                     );
                 } else {
-                    // Let go with nothing moved, it commits as Enter does.
+                    // Let go with nothing moved, it commits as Enter does: a
+                    // field shows the text, or, where what it committed is a
+                    // constant, the number box that took the field's place
+                    // shows the number, as `s₀` becomes one when what is
+                    // typed into it makes `k₀` a constant.
                     let fields = self.of_role(Role::TextInput);
+                    let boxed = self.of_role(Role::SpinButton).iter().any(|shown| {
+                        shown.rect.min.y < target.rect.max.y
+                            && shown.rect.max.y > target.rect.min.y
+                            && shows_number(&shown.label, text)
+                    });
                     assert!(
-                        fields.iter().any(|shown| shown.label == *text) || self.noticed(),
+                        fields.iter().any(|shown| shown.label == *text) || boxed || self.noticed(),
                         "typed {text:?} into {target:?} and let go: no field shows it and nothing was said"
                     );
                 }

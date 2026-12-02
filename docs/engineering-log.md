@@ -35349,3 +35349,40 @@ the device.
   manifest expects; every patch applies.
 - **Docs.** plan.md (the item done).
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-02 — A number typed into `s₀` shows in its number box, and leaves no text behind
+
+- **Why.** The scheduled nightly of 2026-12-01 (46749210869, on 7e514aa)
+  failed `Invariants, every scene`: the randomized
+  `unfinished_edits_land_on_their_own_document_or_nowhere`, after 1,712
+  cases, "typed "9.5" into … "1 / (1 + 5 * x * x)" and let go: no field
+  shows it and nothing was said". Its case: a new scene, a Mechanical
+  stiffness `1 + 5*x*x`, Advanced, `9.5` typed into the reciprocal
+  stiffness `s₀`, let go with a Redo that moves nothing. It fails the same
+  on 7354bfe, before the month's refactors. Diagnosed with the user before
+  the fix.
+- **Cause.** Nothing was lost. Let go, the field commits `9.5`, and
+  `reciprocal_stiffness_editor` stores `k₀ = 1/9.5` in the staged copy,
+  which simplifies to a constant; the next frame `s₀` reads as the
+  constant 9.5, and a constant is drawn as a number box, "9.50", where the
+  text field was, its mode reading Constant. The test looked for the text
+  in text fields alone. `s₀` is the only field whose kind changes without
+  its mode being picked. What was left behind was the text: `9.5` stayed
+  in the session's edits under `s₀`'s key with no field to show it. Nothing
+  read it (pending edits compare the staged copy; undo, presets and a view
+  switch clear the edits), but it was text outliving its field, which
+  `MaterialSession` exists to prevent.
+- **Change.**
+  - `material_scalar_editor` drops the text kept under a field's key
+    whenever it draws the field as a constant.
+  - The test's let-go check also takes the number box that took the field's
+    place, overlapping it, showing the typed number to its own decimals.
+  - The case's seed is in `proptest-regressions/ui/sequences/unfinished.txt`,
+    so every run replays it first.
+- **Test.** `a_number_typed_into_the_reciprocal_stiffness_shows_in_a_number_box`
+  clicks into `s₀` over `k₀ = 1 + 5x²`, types `9.5` and clicks away: `k₀`
+  is `1/9.5`, `s₀` shows "9.50" in a number box and no text field, and no
+  text is kept. Without the first change it fails on the text kept,
+  `{(1, 80): "9.5"}`.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
+  nightly after the push, the failure having been the nightly's.

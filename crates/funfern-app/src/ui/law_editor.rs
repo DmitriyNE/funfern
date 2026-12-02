@@ -1586,6 +1586,66 @@ mod tests {
         );
     }
 
+    /// A plain number typed into `s₀` over a formula `k₀`, and let go, makes
+    /// `k₀` its reciprocal, a constant, so `s₀` comes back as that number in
+    /// a number box where its text field was, and no text is kept for it. The
+    /// nightly of 2026-12-01 found the box and no field showing "9.5"; the
+    /// text it was typed as stayed in the session's edits.
+    #[test]
+    fn a_number_typed_into_the_reciprocal_stiffness_shows_in_a_number_box() {
+        use super::super::test_support::{PanelDriver, click, click_at, key};
+        use egui::accesskit::Role;
+        let mut material = Material::default_medium();
+        material.stiffness = ScalarField::formula("1 + 5 * x * x").unwrap();
+        let (mut edit, mut error) = edits();
+        let driver = PanelDriver::new();
+        let mut pass = |material: &mut Material, events: Vec<egui::Event>| {
+            driver.pass(events, |ui| {
+                reciprocal_stiffness_editor(
+                    ui,
+                    material,
+                    &mut FormulaEdits {
+                        edits: &mut edit,
+                        errors: &mut error,
+                    },
+                );
+            })
+        };
+        let shown = pass(&mut material, vec![]);
+        let field = shown
+            .iter()
+            .find(|widget| widget.role == Role::TextInput)
+            .cloned()
+            .expect("s₀ of a formula k₀ is a text field");
+        assert_eq!(field.label, "1 / (1 + 5 * x * x)");
+        pass(&mut material, click(&field));
+        pass(
+            &mut material,
+            vec![
+                key(egui::Key::A, egui::Modifiers::COMMAND),
+                egui::Event::Text("9.5".into()),
+            ],
+        );
+        pass(&mut material, click_at(egui::Pos2::new(240.0, 5990.0)));
+        let shown = pass(&mut material, vec![]);
+        assert_eq!(material.stiffness, ScalarField::constant(1.0 / 9.5));
+        assert!(
+            shown
+                .iter()
+                .any(|widget| widget.role == Role::SpinButton && widget.label == "9.50"),
+            "s₀ shows the number typed: {shown:?}"
+        );
+        assert!(
+            !shown.iter().any(|widget| widget.role == Role::TextInput),
+            "a constant s₀ has no text field: {shown:?}"
+        );
+        assert!(
+            edit.is_empty(),
+            "text kept for a field no longer shown: {edit:?}"
+        );
+        assert!(error.is_empty(), "{error:?}");
+    }
+
     /// An edited `s₀` is written back as the reciprocal it names, with the
     /// reciprocal cancelled: `1/(3 + x)` stores `k₀ = 3 + x`.
     #[test]

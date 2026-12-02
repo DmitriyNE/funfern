@@ -1396,6 +1396,11 @@ fn material_scalar_editor(
     }
     match field {
         ScalarField::Constant(value) => {
+            // Text is kept for a formula's field alone. A field can become a
+            // constant without its mode being picked - `s₀` does when what is
+            // typed into it makes `k₀` a constant - and the text it was typed
+            // as stayed behind with no field to show it.
+            edits.remove(&key);
             // The range binds what is dragged or typed, not what is shown: a
             // loaded value outside it was rewritten the moment its region
             // was selected (UI-18 of the 2026-10-20 review).
