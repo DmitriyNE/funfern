@@ -35315,3 +35315,37 @@ the device.
   all passing; every mutation patch applies.
 - **Docs.** plan.md (the item's progress).
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-02 — `topology_editor.rs` split, second half: the operations that change the topology
+
+- **Why.** The second of the two commits of the entry before.
+- **Change.** Code moved verbatim into six more modules:
+  - `drawing`: closed and open curves, baffles, the faces a new curve's
+    ends fall in (3 methods, 5 helpers, 12 tests); `attachment_faces` is
+    re-exported from the root;
+  - `attachments`: landing an end on a vertex, a node, a span or the outer
+    wall, and carrying what depended on a span that splits (2 methods, 9
+    helpers, 4 tests);
+  - `welds`: loosening, detaching, attaching and welding ends, and joining
+    curves (5 methods, 11 helpers, 13 tests);
+  - `merges`: settling a merge of faces and choosing its survivor, which
+    welds, detaches and removals share (10 helpers and types, no tests of
+    its own: theirs drive it);
+  - `faces`: assignments, a face's hole or subdomain status, new faces and
+    their frames (4 methods, 4 helpers, 6 tests);
+  - `removal`: what a selection deletes and which regions it merges, the
+    removal planned on a copy and applied as one history entry, its cuts,
+    dead faces and joins (10 methods, 10 helpers and types, 27 tests).
+  The root is 1,104 lines from 12,365: the public types, the struct, the
+  transaction and history core, and its 7 tests.
+- **How.** As in the first half. The compiler named 21 items a sibling
+  reaches, which became `pub(super)`, and seven fields of the merge types
+  that welds and removals read. One it named only as "type `Merge` is
+  private", reached through `Landings`' field, was opened by hand. The same
+  95 test names, all passing.
+- **Mutations.** `separator-face-recentred` changed `assign_new_faces`,
+  now in `faces.rs`; its patch is the same change made to the moved text.
+  Applied, the mutant still builds and its test still fails as the
+  manifest expects; every patch applies.
+- **Docs.** plan.md (the item done).
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

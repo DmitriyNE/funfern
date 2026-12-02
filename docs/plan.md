@@ -1647,7 +1647,7 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   `region_at`'s polygon test (15%) and the encroachment search over every
   boundary edge (18%).
 
-- Narrow what each `ui` submodule touches. `crates/funfern-app/src/ui.rs` was
+- [x] Narrow what each `ui` submodule touches. `crates/funfern-app/src/ui.rs` was
   2,823 lines over 41 submodules on 2026-11-29, with every test beside the code
   it exercises, but the split relocated the coupling rather than reducing it:
   `Playground` in `ui/state.rs` carried 201 fields and 314 methods, nearly
@@ -1677,11 +1677,13 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   moving. The visibility pass is done (2026-11-30): of the 540 functions,
   methods and constants under `ui/` marked `pub(super)`, 139 are private,
   the compiler finding the 401 another module reaches on all three builds.
-  The split of `topology_editor.rs` is what is left: planned with the user on
-  2026-12-02 as a module root keeping the types, the struct and the history,
-  and eleven submodules by operation, in two commits. The first, the edits
-  to existing geometry and settings (`scene`, `probes`, `controls`, `spans`,
-  `transforms`) and the tests' shared helpers, is in (2026-12-02).
+  The split of `topology_editor.rs` is done too (2026-12-02, two commits):
+  a module root of 1,104 lines keeps the public types, the struct, the
+  transaction and history core and their tests, and eleven submodules by
+  operation hold the rest with their own tests: `scene`, `probes`,
+  `controls`, `spans`, `transforms`, `drawing`, `attachments`, `welds`,
+  `merges`, `faces` and `removal`, the largest `removal` at 2,325 lines with
+  27 tests.
 
 - [x] Factor the built-in example scenes out of
   `crates/funfern-app/src/topology_examples.rs` into `examples/`. The gallery

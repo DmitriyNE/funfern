@@ -1,8 +1,6 @@
-diff --git a/crates/funfern-app/src/topology_editor.rs b/crates/funfern-app/src/topology_editor.rs
-index 232f9d7..43232ef 100644
---- a/crates/funfern-app/src/topology_editor.rs
-+++ b/crates/funfern-app/src/topology_editor.rs
-@@ -3173,9 +3173,7 @@ impl TopologyEditor {
+--- a/crates/funfern-app/src/topology_editor/faces.rs
++++ b/crates/funfern-app/src/topology_editor/faces.rs
+@@ -204,9 +204,7 @@
                          // genuinely new subdomain starts centred on the face
                          // it owns instead of at the world origin.
                          frame: match separator_material {
