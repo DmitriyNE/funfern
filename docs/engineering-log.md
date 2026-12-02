@@ -35276,3 +35276,42 @@ the device.
   added lines call an item that went private.
 - **Docs.** plan.md (the item's second follow-up done).
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-02 — `topology_editor.rs` split, first half: settings and edits to existing geometry
+
+- **Why.** The last follow-up of `docs/plan.md`'s "Narrow what each `ui`
+  submodule touches", planned with the user: `topology_editor.rs` was 12,365
+  lines, 5,700 of them code, most in one 3,000-line `impl TopologyEditor`
+  with 82 methods, and 6,700 of tests. The split is by operation, as a
+  module root and submodules in `topology_editor/`, the way `ui` is built:
+  the root keeps every public type, the struct, and the transaction and
+  history core, so every `crate::topology_editor::…` path stays.
+- **Change.** Code moved verbatim, with its comments, into five modules,
+  each an `impl TopologyEditor` for its operations, the helpers only it
+  uses, and the tests that drive it:
+  - `scene`: physics, materials, regions' materials, frames, volume
+    sources and names, point sources (11 methods, 2 tests);
+  - `probes`: probes, the far field, the span paths a boundary probe walks
+    (5 methods, 5 helpers, 2 tests); its three public functions are
+    re-exported from the root;
+  - `controls`: control points and continuity (5 methods, 15 helpers, 10
+    tests);
+  - `spans`: isolating and straightening spans, their behaviour and
+    conditions, the outer walls' (8 methods, 1 helper, 7 tests);
+  - `transforms`: the viewport's transforms and the frames that follow
+    them, the outer domain's resize and its anchors (7 methods, 6 helpers,
+    5 tests);
+  - and `test_support`, the 21 helpers and the `WeldForTest` trait every
+    test module shares, built for tests alone.
+  The root is 8,250 lines until the second half.
+- **How.** A script cut each method, helper and test with the comments and
+  attributes above it and wrote the modules; everything moved kept its
+  visibility, and the compiler named the four helpers a sibling or the
+  root reaches (`refine_curve_to_spans`, `probe_definition_valid`,
+  `contiguous_run`, `outer_attachment_point`), which became `pub(super)`.
+  The root sees the shared helpers through a glob of each module that has
+  one. The script's first run cut `create_probe` at the `;` in its
+  `[u8; 3]` and was thrown away. The same 95 test names before and after,
+  all passing; every mutation patch applies.
+- **Docs.** plan.md (the item's progress).
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

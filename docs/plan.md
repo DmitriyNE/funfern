@@ -1677,7 +1677,11 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   moving. The visibility pass is done (2026-11-30): of the 540 functions,
   methods and constants under `ui/` marked `pub(super)`, 139 are private,
   the compiler finding the 401 another module reaches on all three builds.
-  The split of `topology_editor.rs` is what is left.
+  The split of `topology_editor.rs` is what is left: planned with the user on
+  2026-12-02 as a module root keeping the types, the struct and the history,
+  and eleven submodules by operation, in two commits. The first, the edits
+  to existing geometry and settings (`scene`, `probes`, `controls`, `spans`,
+  `transforms`) and the tests' shared helpers, is in (2026-12-02).
 
 - [x] Factor the built-in example scenes out of
   `crates/funfern-app/src/topology_examples.rs` into `examples/`. The gallery
