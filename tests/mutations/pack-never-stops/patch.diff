@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/pace.rs
++++ b/crates/funfern-core/src/pace.rs
+@@ -39,7 +39,7 @@
+     /// unit stops it at once.
+     pub async fn tick(&self, items: usize) {
+         let counted = self.counted.load(Ordering::Relaxed).saturating_add(items);
+-        if counted < UNIT_ITEMS {
++        if counted < usize::MAX {
+             self.counted.store(counted, Ordering::Relaxed);
+             return;
+         }

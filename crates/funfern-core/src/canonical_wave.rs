@@ -6,6 +6,8 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
+use crate::pace::{Pace, finish};
+
 #[cfg(test)]
 use crate::trace_eigen::{
     EIGEN_ITERATIONS_PER_EIGENVALUE, EIGEN_UNIT_WORK, EIGENSOLVE_DID_NOT_CONVERGE, portable_hypot,
@@ -2103,10 +2105,38 @@ impl CanonicalWaveState {
         primary_flux: Vec<f64>,
         complementary_flux: Vec<Point2>,
     ) -> Result<Self, WaveError> {
+        finish(Self::new_paced(
+            operator,
+            time_step,
+            primary_flux,
+            complementary_flux,
+            &Pace::default(),
+        ))
+    }
+
+    /// [`Self::new`], stopping between units of its work. A wall's inverted
+    /// trace lane is what takes the time: a dense factor cubic in the trace's
+    /// nodes, 420 to 510 ms for the 1,061 to 1,085 of the double slit at
+    /// 88,000 nodes on the M1 Max (2026-12-02).
+    pub async fn new_paced(
+        operator: &CanonicalWaveOperator,
+        time_step: f64,
+        primary_flux: Vec<f64>,
+        complementary_flux: Vec<Point2>,
+        pace: &Pace,
+    ) -> Result<Self, WaveError> {
         validate_time_step(operator, time_step, CanonicalIntegrator::default())?;
         operator.validate_primary(&primary_flux)?;
         operator.validate_complementary(&complementary_flux)?;
-        Self::assemble(operator, time_step, primary_flux, complementary_flux, true)
+        Self::assemble(
+            operator,
+            time_step,
+            primary_flux,
+            complementary_flux,
+            true,
+            pace,
+        )
+        .await
     }
 
     /// The same state without the inverted trace lane, for a generation whose
@@ -2128,7 +2158,14 @@ impl CanonicalWaveState {
         validate_time_step(operator, time_step, CanonicalIntegrator::default())?;
         operator.validate_primary(&primary_flux)?;
         operator.validate_complementary(&complementary_flux)?;
-        Self::assemble(operator, time_step, primary_flux, complementary_flux, false)
+        finish(Self::assemble(
+            operator,
+            time_step,
+            primary_flux,
+            complementary_flux,
+            false,
+            &Pace::default(),
+        ))
     }
 
     pub fn zero_for_backend(
@@ -2143,12 +2180,13 @@ impl CanonicalWaveState {
         )
     }
 
-    fn assemble(
+    async fn assemble(
         operator: &CanonicalWaveOperator,
         time_step: f64,
         primary_flux: Vec<f64>,
         complementary_flux: Vec<Point2>,
         invert_trace: bool,
+        pace: &Pace,
     ) -> Result<Self, WaveError> {
         let outgoing_count = operator
             .outgoing_boundary
@@ -2167,7 +2205,8 @@ impl CanonicalWaveState {
             primary_flux,
             complementary_flux,
             auxiliaries,
-            boundary_cache: Self::wall_factor(operator, time_step, wall_step, invert_trace)?,
+            boundary_cache: Self::wall_factor(operator, time_step, wall_step, invert_trace, pace)
+                .await?,
             boundary_prescribed_cache: None,
             time_step,
             steps: 0,
@@ -2178,29 +2217,30 @@ impl CanonicalWaveState {
         })
     }
 
-    fn wall_factor(
+    async fn wall_factor(
         operator: &CanonicalWaveOperator,
         time_step: f64,
         wall_step: CanonicalWallStep,
         invert_trace: bool,
+        pace: &Pace,
     ) -> Result<Option<Arc<CanonicalOutgoingMidpointFactor>>, WaveError> {
         let duration = wall_step.solve_duration(time_step);
-        operator
-            .outgoing_boundary()
-            .map(|boundary| {
-                if invert_trace {
-                    CanonicalOutgoingMidpointFactor::prepare_static(
-                        operator,
-                        boundary,
-                        duration,
-                        operator.primary_mass(),
-                    )
-                } else {
-                    CanonicalOutgoingMidpointFactor::prepare(operator, boundary, duration)
-                }
-                .map(Arc::new)
-            })
-            .transpose()
+        let Some(boundary) = operator.outgoing_boundary() else {
+            return Ok(None);
+        };
+        let factor = if invert_trace {
+            CanonicalOutgoingMidpointFactor::prepare_static(
+                operator,
+                boundary,
+                duration,
+                operator.primary_mass(),
+                pace,
+            )
+            .await
+        } else {
+            CanonicalOutgoingMidpointFactor::prepare(operator, boundary, duration)
+        }?;
+        Ok(Some(Arc::new(factor)))
     }
 
     pub fn from_primary_and_potential(
@@ -2253,6 +2293,23 @@ impl CanonicalWaveState {
         )
     }
 
+    /// [`Self::zero`], stopping between units of its work, as
+    /// [`Self::new_paced`] does.
+    pub async fn zero_paced(
+        operator: &CanonicalWaveOperator,
+        time_step: f64,
+        pace: &Pace,
+    ) -> Result<Self, WaveError> {
+        Self::new_paced(
+            operator,
+            time_step,
+            vec![0.0; operator.degrees_of_freedom()],
+            vec![Point2::default(); operator.complementary_degrees_of_freedom()],
+            pace,
+        )
+        .await
+    }
+
     pub fn primary_flux(&self) -> &[f64] {
         &self.primary_flux
     }
@@ -2290,8 +2347,13 @@ impl CanonicalWaveState {
         wall_step: CanonicalWallStep,
     ) -> Result<Self, WaveError> {
         if wall_step != self.wall_step {
-            self.boundary_cache =
-                Self::wall_factor(operator, self.time_step, wall_step, self.inverted_trace)?;
+            self.boundary_cache = finish(Self::wall_factor(
+                operator,
+                self.time_step,
+                wall_step,
+                self.inverted_trace,
+                &Pace::default(),
+            ))?;
             self.boundary_prescribed_cache = None;
             self.wall_step = wall_step;
         }
@@ -2578,13 +2640,14 @@ impl CanonicalWaveState {
         validate_time_step(target, time_step, carried.integrator)?;
         target.validate_primary(&fields.primary_flux)?;
         target.validate_complementary(&fields.complementary_flux)?;
-        let mut handed = Self::assemble(
+        let mut handed = finish(Self::assemble(
             target,
             time_step,
             fields.primary_flux,
             fields.complementary_flux,
             carried.inverted_trace,
-        )?
+            &Pace::default(),
+        ))?
         .with_time_origin(carried.time)?
         .with_integrator(carried.integrator)
         .with_wall_step(target, carried.wall_step)?;
@@ -4441,11 +4504,12 @@ impl CanonicalOutgoingMidpointFactor {
     /// The same preparation for a generation whose nodal mass cannot move,
     /// which additionally inverts the trace system once so its solves stay a
     /// single pass. A driven generation has no such mass and uses `prepare`.
-    pub(crate) fn prepare_static(
+    pub(crate) async fn prepare_static(
         operator: &CanonicalWaveOperator,
         boundary: &CanonicalOutgoingBoundary,
         duration: f64,
         mass: &[f64],
+        pace: &Pace,
     ) -> Result<Self, WaveError> {
         let mut factor = Self::prepare(operator, boundary, duration)?;
         let trace_count = factor.trace_count;
@@ -4483,12 +4547,14 @@ impl CanonicalOutgoingMidpointFactor {
                     *entry += scaled * trace;
                 }
             }
+            pace.tick(trace_count * (trace_count + 1) / 2).await;
         }
-        let mut inverse = invert_symmetric_positive(system, trace_count)?;
+        let mut inverse = invert_symmetric_positive_paced(system, trace_count, pace).await?;
         for (row, mass) in trace_mass.iter().enumerate() {
             for entry in &mut inverse[row * trace_count..(row + 1) * trace_count] {
                 *entry *= mass;
             }
+            pace.tick(trace_count).await;
         }
         factor.direct = Some(CanonicalOutgoingDirectTrace {
             trace_mass,
@@ -6172,7 +6238,15 @@ pub(crate) fn pole_energy_transform() -> Result<(Matrix3, Matrix3), WaveError> {
 /// is what keeps a trace of several hundred nodes to tens of milliseconds: the
 /// pivoted elimination this replaced walked columns of the inverse in its back
 /// substitution and took several times as long for the same answer.
-fn invert_symmetric_positive(mut matrix: Vec<f64>, count: usize) -> Result<Vec<f64>, WaveError> {
+///
+/// It stops after each row of each of its three passes, counting the row's
+/// products, up to `count^2 / 2`: 265 to 325 ms at the 1,061 to 1,085 trace
+/// nodes of the double slit at 88,000 nodes (2026-12-02).
+async fn invert_symmetric_positive_paced(
+    mut matrix: Vec<f64>,
+    count: usize,
+    pace: &Pace,
+) -> Result<Vec<f64>, WaveError> {
     if matrix.len() != count * count || matrix.iter().any(|value| !value.is_finite()) {
         return Err(WaveError::InvalidState);
     }
@@ -6204,6 +6278,7 @@ fn invert_symmetric_positive(mut matrix: Vec<f64>, count: usize) -> Result<Vec<f
                 current[column] = value / above[column * count + column];
             }
         }
+        pace.tick(row * (row + 1) / 2 + 1).await;
     }
     // `Y = L^-1`, lower triangular, one row from the rows above it.
     let mut inverse = vec![0.0; count * count];
@@ -6223,6 +6298,7 @@ fn invert_symmetric_positive(mut matrix: Vec<f64>, count: usize) -> Result<Vec<f
         for value in &mut current[..=row] {
             *value /= diagonal;
         }
+        pace.tick(row * (row + 1) / 2 + 1).await;
     }
     // `S^-1 = L^-T Y`, one row from the rows below it.
     for row in (0..count).rev() {
@@ -6241,9 +6317,20 @@ fn invert_symmetric_positive(mut matrix: Vec<f64>, count: usize) -> Result<Vec<f
         for value in current.iter_mut() {
             *value /= diagonal;
         }
+        pace.tick((count - row) * count).await;
     }
     finite_values(&inverse)?;
     Ok(inverse)
+}
+
+/// [`invert_symmetric_positive_paced`] at once.
+#[cfg(test)]
+fn invert_symmetric_positive(matrix: Vec<f64>, count: usize) -> Result<Vec<f64>, WaveError> {
+    finish(invert_symmetric_positive_paced(
+        matrix,
+        count,
+        &Pace::default(),
+    ))
 }
 
 fn solve_dense(

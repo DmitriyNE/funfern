@@ -413,6 +413,15 @@ pub struct CanonicalRuntimeCarry {
 impl CanonicalRuntimeLayout {
     /// The layout of a generation, driven when `temporal` is present.
     pub fn of(temporal: Option<&CanonicalTemporalWaveOperator>) -> Result<Self, WaveError> {
+        crate::pace::finish(Self::of_paced(temporal, &crate::pace::Pace::default()))
+    }
+
+    /// [`Self::of`], stopping between units of its work: it reads every
+    /// coefficient and loss sample, about 1.4 million at 87,000 nodes.
+    pub async fn of_paced(
+        temporal: Option<&CanonicalTemporalWaveOperator>,
+        pace: &crate::pace::Pace,
+    ) -> Result<Self, WaveError> {
         let Some(temporal) = temporal else {
             return Ok(Self::default());
         };
@@ -439,6 +448,7 @@ impl CanonicalRuntimeLayout {
                 sample.drive.index(),
                 CanonicalDriveSignature::of(sample.law.drive)?,
             )?;
+            pace.tick(4).await;
         }
         // A loss channel's drive lives on a loss lane, and a handoff carries
         // its carrier as it does a coefficient's; named by the coefficient
@@ -450,6 +460,7 @@ impl CanonicalRuntimeLayout {
             .primary_loss_samples()
             .chain(temporal.complementary_loss_samples())
         {
+            pace.tick(4).await;
             let Some(lane) = sample.drive else {
                 continue;
             };

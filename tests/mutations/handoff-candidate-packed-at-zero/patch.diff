@@ -1,7 +1,6 @@
-diff --git a/crates/funfern-app/src/ui/workers.rs b/crates/funfern-app/src/ui/workers.rs
 --- a/crates/funfern-app/src/ui/workers.rs
 +++ b/crates/funfern-app/src/ui/workers.rs
-@@ -643,10 +643,7 @@
+@@ -579,10 +579,7 @@
      let clock = if candidate.fresh || active.is_none() {
          super::e2e::fresh_clock(time_step)?
      } else {
@@ -11,5 +10,5 @@ diff --git a/crates/funfern-app/src/ui/workers.rs b/crates/funfern-app/src/ui/wo
 -        }
 +        CanonicalGpuClock::initial(time_step).map_err(|error| format!("{error:?}"))?
      };
-     let plan = compile_generation_plan(&candidate, time_step, clock)?;
+     let plan = compile_generation_plan(&candidate, time_step, clock, pace).await?;
      if candidate.fresh || active.is_none() {

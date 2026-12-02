@@ -1,0 +1,4 @@
+about: a pace never stops its computation, and a pack runs in one unit, 250 to 650 ms at 87k nodes in a frame of the static-host page's
+test: cargo test --release -p funfern-app --lib -- ui::workers::tests::a_pack_stepped_a_unit_at_a_time_packs_what_it_packs_at_once
+expect: nodes and samples packed in 1 units
+needs: cpu

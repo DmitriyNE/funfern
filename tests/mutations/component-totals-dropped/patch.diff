@@ -1,9 +1,8 @@
-diff --git a/crates/funfern-app/src/ui/workers.rs b/crates/funfern-app/src/ui/workers.rs
 --- a/crates/funfern-app/src/ui/workers.rs
 +++ b/crates/funfern-app/src/ui/workers.rs
-@@ -694,7 +694,7 @@
-         runtime_serials,
+@@ -607,7 +607,7 @@
      )
+     .await
      .map_err(|error| format!("{error:?}"))?;
 -    let runtime = if corrects_component_totals(&candidate, &active) {
 +    let runtime = if corrects_component_totals(&candidate, &active) && false {

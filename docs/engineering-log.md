@@ -35399,3 +35399,57 @@ the device.
   name, narrower than the contents, stays: renaming would rewrite seven
   documents' links for nothing.
 - Docs only; no gate beyond the formatter's check.
+
+## 2026-12-03 — The GPU pack stops between units of its work
+
+- **Why.** Worth checking sometime (C8.5, 2026-11-13): where the static-host
+  page has no worker pool, the GPU pack runs inline in one frame, 250 to
+  650 ms at 87,000 nodes. Slicing it meant making `compile_gpu_upload`
+  resumable. This change makes it so; the app runs it across frames in the
+  next.
+- **Study.** The pack timed by part, natively on the M1 Max at 86,000 to
+  88,000 nodes, the double slit (fixed), the plasma mirror and the
+  parametric pump (driven), each fresh and as a handoff from a mesh 3%
+  coarser.
+  - A fixed generation's state builds its wall's inverted trace lane: 420 to
+    510 ms of the double slit's 510 to 600. Its trace has 1,061 to 1,085
+    nodes and as many modes; building the trace system takes 150 to 185 ms,
+    its Cholesky inverse 265 to 325.
+  - A driven generation's stiffness rows are built through a map a node,
+    105 to 120 ms, where a fixed one reads the scalar operator's (15 to
+    30 ms); its laws' records 20 to 41 ms a block.
+  - Serializing the plan takes 16 to 66 ms, the transfer 4 to 15. The rest
+    is a few milliseconds a part.
+- **Change.** `funfern_core::pace`: a computation that must also run where
+  no thread can take it is an `async fn` that counts its work on a `Pace`,
+  which stops it after each unit of 65,536 items; `finish` runs one to the
+  end at once, `Stepped` a unit at a time. Nothing waits on anything: the
+  futures never wake a waker. The pack's parts take a `Pace` and count as
+  they go, in their own order and arithmetic: the wall's trace system and
+  inverse a row at a time (`CanonicalWaveState::zero_paced`), the plan's
+  records, rows and tables, the boundary, a driven generation's laws, the
+  transfer, both runtime layouts, the scratch grown and the per-node tables
+  freed a slice at a time, and each buffer serialized in slices of 16,384
+  words. `compile_gpu_upload` and every public compile keep their
+  signatures and run the paced form to the end, so the threads' packs and
+  every caller are as they were.
+- **Same bytes.** Every gallery scene's pack, fresh and handed off from
+  edge 0.2 to 0.18, hashes the same before and after: buffers, control,
+  status and manifests, 45 of 45 scenes.
+- **Units.** Stepped a unit at a time at 87,000 nodes, on a host at a load
+  of 17 to 25: the longest unit 2.0 to 4.4 ms for the double slit (3,954
+  and 4,370 units), 3.8 to 5.3 for the plasma mirror, 2.3 to 3.6 for the
+  pump. A pack stepped takes what it takes at once, within the run's noise.
+- **Test.** `a_pack_stepped_a_unit_at_a_time_packs_what_it_packs_at_once`:
+  the double slit (a wall's inverse), the parametric pump (driven) and the
+  Josephson line (an integrated field), each fresh and handed off at edge
+  0.06, stepped a unit at a time, pack what they pack at once, byte for
+  byte, and stop at least once for every 4,096 of the nodes and samples
+  they pack. `pace`'s own tests: a unit holds 65,536 items, and a count past
+  a unit stops at once.
+- **Mutation** `pack-never-stops`: a pace that never stops packs the double
+  slit's 46,327 nodes and samples in one unit, caught by the test.
+  `component-totals-dropped`, `driven-candidate-at-zero` and
+  `handoff-candidate-packed-at-zero` are rewritten against the paced pack,
+  their defects unchanged; the second is still caught on the CPU.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

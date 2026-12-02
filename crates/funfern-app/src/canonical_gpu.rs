@@ -23,8 +23,10 @@ use bevy::{
         render_resource::{
             BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
             BufferDescriptor, BufferUsages, CachedComputePipelineId, CachedPipelineState,
-            ComputePassDescriptor, ComputePipelineDescriptor, MapMode, PipelineCache, ShaderStages,
-            ShaderType, binding_types::storage_buffer,
+            ComputePassDescriptor, ComputePipelineDescriptor, MapMode, PipelineCache, ShaderSize,
+            ShaderStages, ShaderType,
+            binding_types::storage_buffer,
+            encase::{self, internal::WriteInto},
         },
         renderer::{RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue},
         storage::{GpuShaderBuffer, ShaderBuffer},
@@ -43,6 +45,7 @@ use funfern_core::{
     LinearPrimaryContribution, MaterialId, MaterialSwitchRuntime, Point2, PulseEnvelope,
     PulseTrain, QuadraticWaveOperator, RateLawValues, RestoringLawValues, TimeDriveRuntime,
     TimeDriveValues, TimeSignal, WaveError,
+    pace::{Pace, finish},
 };
 
 use crate::drawn_pacing::{DrawnFrame, DrawnPacingTrace, PacingNote};
@@ -98,6 +101,9 @@ const FORCE_KIND_GAP: u32 = 1;
 /// Nodes a slice of a per-node entry table interleaves, the shader's
 /// `ENTRY_SLICE`; see `pack_entry_slices`.
 const ENTRY_SLICE: usize = 32;
+/// The values [`pack_scalars`] and [`pack_transfer_scalars`] pack between
+/// stops.
+const SCALAR_SLICE: usize = 4096;
 const MODE_WORDS: usize = 12;
 const EVENT_NONE: u32 = 0;
 const EVENT_PRIMARY_PULSE: u32 = 1;
@@ -619,6 +625,27 @@ impl CanonicalGpuRuntimeTransfer {
         primary: &CanonicalPrimaryTransferMap,
         runtime_serials: [u32; 4],
     ) -> Result<Self, CanonicalGpuBuildError> {
+        finish(Self::from_primary_transfer_paced(
+            source,
+            target,
+            source_forcing,
+            target_forcing,
+            primary,
+            runtime_serials,
+            &Pace::default(),
+        ))
+    }
+
+    /// [`Self::from_primary_transfer`], stopping between units of its work.
+    pub(crate) async fn from_primary_transfer_paced(
+        source: &CanonicalWaveOperator,
+        target: &CanonicalWaveOperator,
+        source_forcing: &CanonicalForcing,
+        target_forcing: &CanonicalForcing,
+        primary: &CanonicalPrimaryTransferMap,
+        runtime_serials: [u32; 4],
+        pace: &Pace,
+    ) -> Result<Self, CanonicalGpuBuildError> {
         let targets = primary.targets();
         if targets.len() != target.degrees_of_freedom()
             || primary.source_support().len() != source.degrees_of_freedom()
@@ -644,6 +671,7 @@ impl CanonicalGpuRuntimeTransfer {
                 retained[target_component][source_component] +=
                     row.coefficients[slot] * primary.source_support()[source_node];
             }
+            pace.tick(4 * (row.source_count as usize + 1)).await;
         }
         let drawn_from = |component: usize, support: f64| {
             let total = source_support[component];
@@ -678,6 +706,7 @@ impl CanonicalGpuRuntimeTransfer {
                     .collect(),
             })
             .collect();
+        pace.tick(targets.len()).await;
         let prescribed_sources = targets
             .iter()
             .enumerate()
@@ -1564,8 +1593,25 @@ impl CanonicalGpuPlan {
         forcing: &CanonicalForcing,
         clock: CanonicalGpuClock,
     ) -> Result<Self, CanonicalGpuBuildError> {
-        let mut plan = Self::compile_inner(operator, None, state, forcing, clock)?;
-        plan.apply_integrator(state.integrator(), FourthOrderForm::Drift);
+        finish(Self::compile_paced(
+            operator,
+            state,
+            forcing,
+            clock,
+            &Pace::default(),
+        ))
+    }
+
+    async fn compile_paced(
+        operator: &CanonicalWaveOperator,
+        state: &CanonicalWaveState,
+        forcing: &CanonicalForcing,
+        clock: CanonicalGpuClock,
+        pace: &Pace,
+    ) -> Result<Self, CanonicalGpuBuildError> {
+        let mut plan = Self::compile_inner(operator, None, state, forcing, clock, pace).await?;
+        plan.apply_integrator(state.integrator(), FourthOrderForm::Drift, pace)
+            .await;
         plan.apply_wall_step(state.wall_step(), operator.has_walls());
         Ok(plan)
     }
@@ -1580,6 +1626,26 @@ impl CanonicalGpuPlan {
         forcing: &CanonicalForcing,
         clock: CanonicalGpuClock,
     ) -> Result<Self, CanonicalGpuBuildError> {
+        finish(Self::compile_with_quadratic_paced(
+            operator,
+            quadratic,
+            state,
+            forcing,
+            clock,
+            &Pace::default(),
+        ))
+    }
+
+    /// [`Self::compile_with_quadratic`], stopping between units of its work
+    /// (`funfern_core::pace`), as the static-host page packs without a thread.
+    pub(crate) async fn compile_with_quadratic_paced(
+        operator: &CanonicalWaveOperator,
+        quadratic: &QuadraticWaveOperator,
+        state: &CanonicalWaveState,
+        forcing: &CanonicalForcing,
+        clock: CanonicalGpuClock,
+        pace: &Pace,
+    ) -> Result<Self, CanonicalGpuBuildError> {
         if quadratic.degrees_of_freedom() != operator.degrees_of_freedom()
             || quadratic.row_offsets().len() != operator.degrees_of_freedom() + 1
             || quadratic.columns().len() != quadratic.stiffness_values().len()
@@ -1588,8 +1654,10 @@ impl CanonicalGpuPlan {
                 "the scalar and canonical operators do not share a CSR layout",
             ));
         }
-        let mut plan = Self::compile_inner(operator, Some(quadratic), state, forcing, clock)?;
-        plan.apply_integrator(state.integrator(), FourthOrderForm::Drift);
+        let mut plan =
+            Self::compile_inner(operator, Some(quadratic), state, forcing, clock, pace).await?;
+        plan.apply_integrator(state.integrator(), FourthOrderForm::Drift, pace)
+            .await;
         plan.apply_wall_step(state.wall_step(), operator.has_walls());
         Ok(plan)
     }
@@ -1598,7 +1666,12 @@ impl CanonicalGpuPlan {
     /// the device and the CPU reference it is compiled from step alike. The
     /// fourth-order step's words follow every offset the shader derives from
     /// the counts, so they are placed after the last of them.
-    fn apply_integrator(&mut self, integrator: CanonicalIntegrator, form: FourthOrderForm) {
+    async fn apply_integrator(
+        &mut self,
+        integrator: CanonicalIntegrator,
+        form: FourthOrderForm,
+        pace: &Pace,
+    ) {
         let flags = self.control.boundary_offsets.w;
         if flags & FOURTH_ORDER_FLAG != 0 {
             self.manifest.dispatches_per_step -= fourth_order_dispatches(flags);
@@ -1628,7 +1701,7 @@ impl CanonicalGpuPlan {
                 + 2 * (nodes + samples)
                 + if self.short_wave { nodes } else { 0 };
             if self.scratch.len() < end {
-                self.scratch.resize(end, GpuCanonicalScratchWord::default());
+                grow_scratch(&mut self.scratch, end, pace).await;
                 self.manifest.bytes.scratch =
                     self.scratch.len() * size_of::<GpuCanonicalScratchWord>();
             }
@@ -1701,6 +1774,23 @@ impl CanonicalGpuPlan {
         forcing: &CanonicalForcing,
         clock: CanonicalGpuClock,
     ) -> Result<Self, CanonicalGpuBuildError> {
+        finish(Self::compile_temporal_paced(
+            operator,
+            state,
+            forcing,
+            clock,
+            &Pace::default(),
+        ))
+    }
+
+    /// [`Self::compile_temporal`], stopping between units of its work.
+    pub(crate) async fn compile_temporal_paced(
+        operator: &CanonicalTemporalWaveOperator,
+        state: &CanonicalTemporalWaveState,
+        forcing: &CanonicalForcing,
+        clock: CanonicalGpuClock,
+        pace: &Pace,
+    ) -> Result<Self, CanonicalGpuBuildError> {
         let scale = state.time().abs().max(clock.time().abs()).max(1.0);
         if state.time_step() != clock.time_step
             || (state.time() - clock.time()).abs() > 16.0 * f64::EPSILON * scale
@@ -1728,22 +1818,27 @@ impl CanonicalGpuPlan {
             state.complementary_flux().to_vec(),
         )?
         .with_wall_step(operator.base(), state.wall_step())?;
-        let mut plan = Self::compile(operator.base(), &fixed_state, forcing, clock)?;
-        plan.attach_temporal_bulk(operator, state, clock)?;
+        let mut plan =
+            Self::compile_paced(operator.base(), &fixed_state, forcing, clock, pace).await?;
+        plan.attach_temporal_bulk(operator, state, clock, pace)
+            .await?;
         plan.apply_integrator(
             state.integrator(),
             state
                 .fourth_order_form(operator)
                 .unwrap_or(FourthOrderForm::Drift),
-        );
+            pace,
+        )
+        .await;
         Ok(plan)
     }
 
-    fn attach_temporal_bulk(
+    async fn attach_temporal_bulk(
         &mut self,
         operator: &CanonicalTemporalWaveOperator,
         state: &CanonicalTemporalWaveState,
         clock: CanonicalGpuClock,
+        pace: &Pace,
     ) -> Result<(), CanonicalGpuBuildError> {
         // A field law runs as its record's fourth word, inverted per stage by
         // the shader's bracketed solve. Sources, pins, loss and gaps compose
@@ -1780,10 +1875,8 @@ impl CanonicalGpuPlan {
             self.integrated_count = self.node_count;
             // Every scratch offset follows the state count, so the scratch
             // grows by the same words.
-            self.scratch.extend(std::iter::repeat_n(
-                GpuCanonicalScratchWord::default(),
-                self.node_count,
-            ));
+            let len = self.scratch.len() + self.node_count;
+            grow_scratch(&mut self.scratch, len, pace).await;
             self.manifest.bytes.state += self.node_count * size_of::<GpuCanonicalStateWord>();
             self.control.boundary_offsets.w |= RESTORING_FLAG;
         }
@@ -1792,10 +1885,8 @@ impl CanonicalGpuPlan {
         // Newton), per node (the drift's field) and per sample (the kick's
         // secant), in that order. Every time-driven generation has them,
         // because the grid filter freezes its maps there too.
-        self.scratch.extend(std::iter::repeat_n(
-            GpuCanonicalScratchWord::default(),
-            self.trace_count + self.node_count + self.sample_count,
-        ));
+        let len = self.scratch.len() + self.trace_count + self.node_count + self.sample_count;
+        grow_scratch(&mut self.scratch, len, pace).await;
         self.manifest.bytes.scratch = self.scratch.len() * size_of::<GpuCanonicalScratchWord>();
         // Each kick's secant pass runs on every time-driven generation; the
         // drift's nodal field pass only where a field law needs a solve.
@@ -1861,6 +1952,7 @@ impl CanonicalGpuPlan {
                     "one material runtime lane resolved to multiple drive definitions",
                 ));
             }
+            pace.tick(4).await;
         }
         let primary_loss_count = operator.primary_loss_samples().len();
         for (index, loss) in operator
@@ -1877,6 +1969,7 @@ impl CanonicalGpuPlan {
                     "a field-dependent loss rate is not derived on the device",
                 ));
             }
+            pace.tick(4).await;
             let Some(drive) = loss.drive else { continue };
             let key = (loss.material, temporal_drive_index(drive));
             if drives
@@ -1891,14 +1984,16 @@ impl CanonicalGpuPlan {
                 ));
             }
         }
-        if operator
+        for sample in operator
             .primary_coefficient_samples()
             .chain(operator.complementary_coefficient_samples())
-            .any(|sample| !runtime_indices.contains_key(&sample.material))
         {
-            return Err(CanonicalGpuBuildError::InvalidLayout(
-                "a temporal coefficient has no material runtime record",
-            ));
+            if !runtime_indices.contains_key(&sample.material) {
+                return Err(CanonicalGpuBuildError::InvalidLayout(
+                    "a temporal coefficient has no material runtime record",
+                ));
+            }
+            pace.tick(2).await;
         }
 
         // A node's coefficient, loss and restoring records each sit
@@ -1932,6 +2027,8 @@ impl CanonicalGpuPlan {
             }
             self.nodes[node].stiffness.z = usize_u32(start)?;
             self.nodes[node].stiffness.w = usize_u32(node_run(node).len())?;
+            pace.tick((node_run(node).len() + 1) * TEMPORAL_COEFFICIENT_WORDS)
+                .await;
         }
 
         let complementary_offset = self.tables.len();
@@ -1942,6 +2039,7 @@ impl CanonicalGpuPlan {
                 runtime_indices[&sample.material],
                 1.0,
             )?);
+            pace.tick(TEMPORAL_COEFFICIENT_WORDS).await;
         }
 
         let runtime_offset = self.tables.len();
@@ -2007,11 +2105,14 @@ impl CanonicalGpuPlan {
                 self.tables
                     .extend(pack_temporal_loss(loss, &runtime_indices)?);
             }
+            pace.tick((node_run(node).len() + 1) * TEMPORAL_COEFFICIENT_WORDS)
+                .await;
         }
         let complementary_loss_offset = self.tables.len();
         for loss in operator.complementary_loss_samples() {
             self.tables
                 .extend(pack_temporal_loss(loss, &runtime_indices)?);
+            pace.tick(TEMPORAL_COEFFICIENT_WORDS).await;
         }
         // Restoring records mirror the coefficient records too, one word
         // each, so a node's record for the coefficient `c` words into the
@@ -2027,6 +2128,7 @@ impl CanonicalGpuPlan {
                     let mass = contribution.geometric_weight * contribution.reference_coefficient;
                     self.tables.push(pack_restoring(law, mass)?);
                 }
+                pace.tick(2 * (node_run(node).len() + 1)).await;
             }
         }
         // Gate O: each sample's short-wave viscosity `τ`, four to a word, where
@@ -2109,6 +2211,7 @@ impl CanonicalGpuPlan {
         for (node, reach) in self.nodes.iter_mut().zip(operator.grid_filter_reach()) {
             node.damping_support.z = finite_f32(*reach, "grid-filter reach")?;
         }
+        pace.tick(self.node_count).await;
         self.manifest.bytes.tables = self.tables.len() * size_of::<GpuCanonicalTableWord>();
         self.manifest.temporal = Some(CanonicalGpuTemporalManifest {
             header_offset,
@@ -2124,12 +2227,13 @@ impl CanonicalGpuPlan {
         Ok(())
     }
 
-    fn compile_inner(
+    async fn compile_inner(
         operator: &CanonicalWaveOperator,
         quadratic: Option<&QuadraticWaveOperator>,
         state: &CanonicalWaveState,
         forcing: &CanonicalForcing,
         clock: CanonicalGpuClock,
+        pace: &Pace,
     ) -> Result<Self, CanonicalGpuBuildError> {
         if clock.requires_rebase()
             || state.primary_flux().len() != operator.degrees_of_freedom()
@@ -2176,6 +2280,7 @@ impl CanonicalGpuPlan {
                 values: Vec4::new(value, value, force, force),
             });
         }
+        pace.tick(node_count).await;
         for value in state.complementary_flux() {
             let x = finite_f32(value.x, "complementary state")?;
             let y = finite_f32(value.y, "complementary state")?;
@@ -2183,6 +2288,7 @@ impl CanonicalGpuPlan {
                 values: Vec4::new(x, y, x, y),
             });
         }
+        pace.tick(sample_count).await;
         for value in gap_values.iter().chain(outgoing_values) {
             let value = finite_f32(*value, "auxiliary state")?;
             state_words.push(GpuCanonicalStateWord {
@@ -2194,6 +2300,9 @@ impl CanonicalGpuPlan {
         let mut stiffness_by_node = quadratic
             .is_none()
             .then(|| vec![BTreeMap::<u32, f64>::new(); node_count]);
+        // Seven force words a sample, and the forty-two products a sample adds
+        // into the rows where no scalar operator holds them.
+        let sample_items = if quadratic.is_none() { 49 } else { 7 };
         for (sample_index, sample) in operator.constitutive_samples().iter().enumerate() {
             let tensor = sample.complementary_inverse;
             let nodes = operator.element_nodes()[sample.element as usize];
@@ -2222,6 +2331,7 @@ impl CanonicalGpuPlan {
                     }
                 }
             }
+            pace.tick(sample_items).await;
         }
         for (gap_index, gap) in operator.thin_gap_samples().iter().enumerate() {
             let stiffness = finite_f32(gap.stiffness, "thin-gap stiffness")?;
@@ -2252,15 +2362,19 @@ impl CanonicalGpuPlan {
                     ));
                 }
             }
+            pace.tick(node_count).await;
         }
 
         let mut tables = Vec::new();
-        let force_ranges = pack_entry_slices(&mut tables, &force_by_node)?;
+        let force_ranges = pack_entry_slices(&mut tables, &force_by_node, pace).await?;
+        drop_paced(force_by_node, pace).await;
         let force_count = tables.len();
         let mut source_ranges = vec![(0_u32, 0_u32); node_count];
         for (node, contributions) in source_by_node.into_iter().enumerate() {
             source_ranges[node] = (usize_u32(tables.len())?, usize_u32(contributions.len())?);
+            let items = contributions.len() + 2;
             tables.extend(contributions);
+            pace.tick(items).await;
         }
         let source_count = tables.len() - force_count;
         let drive_offset = tables.len();
@@ -2290,6 +2404,7 @@ impl CanonicalGpuPlan {
                     | (prescribed_windows << PRESCRIBED_RECORD_SHIFT),
             );
         }
+        pace.tick(node_count).await;
         let gap_offset = tables.len();
         for (gap_index, gap) in operator.thin_gap_samples().iter().enumerate() {
             tables.push(GpuCanonicalTableWord {
@@ -2334,9 +2449,11 @@ impl CanonicalGpuPlan {
                         ));
                     }
                 }
+                pace.tick(end - start + 1).await;
             }
         } else {
             for (row, entries) in rows.iter_mut().zip(stiffness_by_node.unwrap()) {
+                let items = entries.len() + 1;
                 for (column, coefficient) in entries {
                     row.push(table_word(
                         column,
@@ -2345,9 +2462,11 @@ impl CanonicalGpuPlan {
                         0.0,
                     ));
                 }
+                pace.tick(items).await;
             }
         }
-        let stiffness_ranges = pack_entry_slices(&mut tables, &rows)?;
+        let stiffness_ranges = pack_entry_slices(&mut tables, &rows, pace).await?;
+        drop_paced(rows, pace).await;
         if tables.is_empty() {
             tables.push(GpuCanonicalTableWord::default());
         }
@@ -2374,7 +2493,9 @@ impl CanonicalGpuPlan {
             operator,
             state.outgoing_midpoint_factor(),
             &prescribed_trace,
-        )?;
+            pace,
+        )
+        .await?;
         if boundary.is_empty() {
             boundary.push(GpuCanonicalTableWord::default());
         }
@@ -2427,6 +2548,7 @@ impl CanonicalGpuPlan {
                 ),
                 stiffness: UVec4::new(stiffness_ranges[node].0, stiffness_ranges[node].1, 0, 0),
             });
+            pace.tick(1).await;
         }
 
         let mut samples = Vec::with_capacity(sample_count);
@@ -2457,6 +2579,7 @@ impl CanonicalGpuPlan {
                     finite_f32(sample.integration_weight, "integration weight")?,
                 ),
             });
+            pace.tick(1).await;
         }
 
         let total_state_words = state_words.len();
@@ -2562,6 +2685,8 @@ impl CanonicalGpuPlan {
                 (control.clock_u32.w >> 16) as f32,
             ),
         });
+        let mut scratch = Vec::new();
+        grow_scratch(&mut scratch, scratch_count, pace).await;
         let bytes = CanonicalGpuByteReport {
             control: size_of::<GpuCanonicalControl>(),
             status: size_of::<GpuCanonicalStatus>(),
@@ -2614,7 +2739,7 @@ impl CanonicalGpuPlan {
             nodes,
             samples,
             tables,
-            scratch: vec![GpuCanonicalScratchWord::default(); scratch_count],
+            scratch,
             boundary,
         })
     }
@@ -2851,6 +2976,34 @@ impl CanonicalGpuTransferPlan {
         outgoing: &CanonicalOutgoingNormalizedTransfer,
         runtime: &CanonicalGpuRuntimeTransfer,
     ) -> Result<Self, CanonicalGpuBuildError> {
+        finish(Self::compile_prepared_paced(
+            source,
+            target,
+            source_forcing,
+            target_forcing,
+            primary,
+            complementary,
+            thin_gap,
+            outgoing,
+            runtime,
+            &Pace::default(),
+        ))
+    }
+
+    /// [`Self::compile_prepared`], stopping between units of its work.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn compile_prepared_paced(
+        source: &CanonicalWaveOperator,
+        target: &CanonicalWaveOperator,
+        source_forcing: &CanonicalForcing,
+        target_forcing: &CanonicalForcing,
+        primary: &CanonicalPrimaryTransferMap,
+        complementary: &CanonicalVectorTransferMap,
+        thin_gap: &CanonicalThinGapHistoryTransferMap,
+        outgoing: &CanonicalOutgoingNormalizedTransfer,
+        runtime: &CanonicalGpuRuntimeTransfer,
+        pace: &Pace,
+    ) -> Result<Self, CanonicalGpuBuildError> {
         let primary_identity = primary.is_identity();
         let primary_targets = if primary_identity {
             Vec::new()
@@ -2969,6 +3122,7 @@ impl CanonicalGpuTransferPlan {
                     target.target_support,
                 ])?,
             ]);
+            pace.tick(4).await;
         }
         // A word for each new element, the word its blocks start at and their
         // number, and then the blocks.
@@ -2981,6 +3135,7 @@ impl CanonicalGpuTransferPlan {
                 words.push(transfer_word(usize_u32(block)?, usize_u32(count)?, 0, 0));
                 block += count * VECTOR_BLOCK_WORDS;
             }
+            pace.tick(elements).await;
             for element in 0..elements {
                 for block in complementary.element_blocks(element) {
                     words.push(transfer_word(block.source_element, 0, 0, 0));
@@ -2988,6 +3143,8 @@ impl CanonicalGpuTransferPlan {
                         words.push(transfer_float_word(weights.try_into().unwrap())?);
                     }
                 }
+                pace.tick(complementary.element_blocks(element).len() * VECTOR_BLOCK_WORDS + 1)
+                    .await;
             }
         }
         let gap_offset = words.len();
@@ -3019,11 +3176,12 @@ impl CanonicalGpuTransferPlan {
                 transfer_float_word([weights[0], weights[1], weights[2], 0.0])?,
                 transfer_float_word([energy_weight, 0.0, 0.0, 0.0])?,
             ]);
+            pace.tick(3).await;
         }
         let outgoing_offset = words.len();
         if outgoing.source_count != 0 && !outgoing.identity {
             for row in outgoing.values.chunks_exact(outgoing.source_count) {
-                pack_transfer_scalars(&mut words, row)?;
+                pack_transfer_scalars(&mut words, row, pace).await?;
             }
         }
         let source_inverse_support_offset = words.len();
@@ -3035,7 +3193,9 @@ impl CanonicalGpuTransferPlan {
                     .iter()
                     .map(|support| support.recip())
                     .collect::<Vec<_>>(),
-            )?;
+                pace,
+            )
+            .await?;
         }
         let source_label_offset = words.len();
         if !primary_identity {
@@ -3059,7 +3219,7 @@ impl CanonicalGpuTransferPlan {
                 for (source_component, share) in &target_component.sources {
                     coefficients[*source_component as usize] += *share;
                 }
-                pack_transfer_scalars(&mut words, &coefficients)?;
+                pack_transfer_scalars(&mut words, &coefficients, pace).await?;
             }
         }
         let prescribed_offset = words.len();
@@ -3148,7 +3308,7 @@ impl CanonicalGpuTransferPlan {
             }
         }
         let source_gap_energy_offset = words.len();
-        pack_transfer_scalars(&mut words, &thin_gap.source_energy_weights())?;
+        pack_transfer_scalars(&mut words, &thin_gap.source_energy_weights(), pace).await?;
         let word_count = words.len();
         words[0] = transfer_word(
             TRANSFER_LAYOUT_VERSION,
@@ -3281,10 +3441,21 @@ impl CanonicalGpuTransferPlan {
 
     /// [`Self::with_integrated_field`] from the two generations' layouts.
     pub fn with_integrated_field_of(
+        self,
+        primary: &CanonicalPrimaryTransferMap,
+        source: &CanonicalGpuGenerationLayout,
+        target: &CanonicalGpuGenerationLayout,
+    ) -> Result<Self, CanonicalGpuBuildError> {
+        finish(self.with_integrated_field_of_paced(primary, source, target, &Pace::default()))
+    }
+
+    /// [`Self::with_integrated_field_of`], stopping between units of its work.
+    pub(crate) async fn with_integrated_field_of_paced(
         mut self,
         primary: &CanonicalPrimaryTransferMap,
         source: &CanonicalGpuGenerationLayout,
         target: &CanonicalGpuGenerationLayout,
+        pace: &Pace,
     ) -> Result<Self, CanonicalGpuBuildError> {
         if source.node_count != self.source_node_count
             || target.node_count != self.target_node_count
@@ -3333,6 +3504,7 @@ impl CanonicalGpuTransferPlan {
                     weight(6)?.to_bits(),
                     0,
                 ));
+                pace.tick(4).await;
             }
         }
         self.source_integrated_count = source.integrated_count;
@@ -3470,6 +3642,16 @@ impl CanonicalGpuGenerationLayout {
         base: &CanonicalWaveOperator,
         temporal: Option<&CanonicalTemporalWaveOperator>,
     ) -> Result<Self, CanonicalGpuBuildError> {
+        finish(Self::of_generation_paced(base, temporal, &Pace::default()))
+    }
+
+    /// [`Self::of_generation`], stopping between units of its work: it reads
+    /// every coefficient and loss sample.
+    pub(crate) async fn of_generation_paced(
+        base: &CanonicalWaveOperator,
+        temporal: Option<&CanonicalTemporalWaveOperator>,
+        pace: &Pace,
+    ) -> Result<Self, CanonicalGpuBuildError> {
         let node_count = base.degrees_of_freedom();
         let sample_count = base.constitutive_samples().len();
         Ok(Self {
@@ -3480,7 +3662,7 @@ impl CanonicalGpuGenerationLayout {
             } else {
                 0
             },
-            runtime: CanonicalRuntimeLayout::of(temporal)?,
+            runtime: CanonicalRuntimeLayout::of_paced(temporal, pace).await?,
         })
     }
 
@@ -3493,6 +3675,15 @@ impl CanonicalGpuGenerationLayout {
 impl CanonicalGpuPlan {
     /// This plan's layout, read back from its packed records.
     pub fn layout(&self) -> Result<CanonicalGpuGenerationLayout, CanonicalGpuBuildError> {
+        finish(self.layout_paced(&Pace::default()))
+    }
+
+    /// [`Self::layout`], stopping between units of its work: it reads every
+    /// coefficient and loss record.
+    pub(crate) async fn layout_paced(
+        &self,
+        pace: &Pace,
+    ) -> Result<CanonicalGpuGenerationLayout, CanonicalGpuBuildError> {
         if self
             .manifest
             .temporal
@@ -3508,7 +3699,7 @@ impl CanonicalGpuPlan {
             sample_count: self.sample_count,
             integrated_count: self.integrated_count,
             runtime: match self.manifest.temporal {
-                Some(_) => packed_runtime_layout(self)?,
+                Some(_) => packed_runtime_layout(self, pace).await?,
                 None => CanonicalRuntimeLayout::default(),
             },
         })
@@ -3522,9 +3713,10 @@ impl CanonicalGpuPlan {
 /// a node with fewer entries than its slice's widest leaves its words empty,
 /// and none is read. Each node still visits its entries in order, so every
 /// sum keeps its bits.
-fn pack_entry_slices(
+async fn pack_entry_slices(
     tables: &mut Vec<GpuCanonicalTableWord>,
     by_node: &[Vec<GpuCanonicalTableWord>],
+    pace: &Pace,
 ) -> Result<Vec<(u32, u32)>, CanonicalGpuBuildError> {
     let mut ranges = Vec::with_capacity(by_node.len());
     for slice in by_node.chunks(ENTRY_SLICE) {
@@ -3537,6 +3729,7 @@ fn pack_entry_slices(
                 tables[base + k * ENTRY_SLICE + lane] = *word;
             }
         }
+        pace.tick(width * ENTRY_SLICE + 1).await;
     }
     Ok(ranges)
 }
@@ -3544,8 +3737,9 @@ fn pack_entry_slices(
 /// The runtime layout a packed plan holds, read back from its temporal
 /// coefficient records: each names its record, its lane, its drive's kind
 /// and its authored phase.
-fn packed_runtime_layout(
+async fn packed_runtime_layout(
     plan: &CanonicalGpuPlan,
+    pace: &Pace,
 ) -> Result<CanonicalRuntimeLayout, CanonicalGpuBuildError> {
     let manifest = plan
         .manifest
@@ -3570,6 +3764,7 @@ fn packed_runtime_layout(
             )?;
             let signature = CanonicalDriveSignature::new(kind, f32::from_bits(record[2].data.z))?;
             layout.set_drive(metadata.x as usize, metadata.y as usize, signature)?;
+            pace.tick(TEMPORAL_COEFFICIENT_WORDS).await;
         }
     }
     // The loss records name the driven loss lanes, as the host's layout does
@@ -3589,6 +3784,7 @@ fn packed_runtime_layout(
                     "a temporal loss names an invalid runtime drive",
                 ),
             )?;
+            pace.tick(TEMPORAL_COEFFICIENT_WORDS).await;
             if kind == CanonicalDriveKind::None {
                 continue;
             }
@@ -3616,14 +3812,18 @@ fn transfer_float_word(
     ))
 }
 
-fn pack_transfer_scalars(
+async fn pack_transfer_scalars(
     words: &mut Vec<GpuCanonicalTransferWord>,
     values: &[f64],
+    pace: &Pace,
 ) -> Result<(), CanonicalGpuBuildError> {
-    for values in values.chunks(4) {
-        let mut packed = [0.0; 4];
-        packed[..values.len()].copy_from_slice(values);
-        words.push(transfer_float_word(packed)?);
+    for slice in values.chunks(SCALAR_SLICE) {
+        for values in slice.chunks(4) {
+            let mut packed = [0.0; 4];
+            packed[..values.len()].copy_from_slice(values);
+            words.push(transfer_float_word(packed)?);
+        }
+        pace.tick(slice.len()).await;
     }
     Ok(())
 }
@@ -3713,10 +3913,11 @@ fn nonlinear_trace_dispatches(trace_count: usize, sweeps: usize) -> usize {
     2 * (1 + NONLINEAR_TRACE_SOLVES * (3 + 2 * sweeps))
 }
 
-fn compile_boundary(
+async fn compile_boundary(
     operator: &CanonicalWaveOperator,
     factor: Option<&CanonicalOutgoingMidpointFactor>,
     prescribed_trace: &[bool],
+    pace: &Pace,
 ) -> Result<CompiledBoundary, CanonicalGpuBuildError> {
     let mut positions = vec![NO_INDEX; operator.degrees_of_freedom()];
     let Some(outgoing) = operator.outgoing_boundary() else {
@@ -3833,20 +4034,19 @@ fn compile_boundary(
                 .sum::<f64>()
         });
         words.push(f64_triplet(loss_coefficient)?);
+        pace.tick(4 * MODE_WORDS).await;
     }
     debug_assert_eq!(
         words.len(),
         mode_offset + outgoing.modes().len() * MODE_WORDS
     );
     let trace_matrix_offset = words.len();
-    pack_scalars(
-        &mut words,
-        outgoing
-            .modes()
-            .iter()
-            .flat_map(|mode| mode.trace().iter().copied()),
-        "outgoing trace matrix",
-    )?;
+    let traces = outgoing
+        .modes()
+        .iter()
+        .map(|mode| mode.trace())
+        .collect::<Vec<_>>();
+    pack_scalars(&mut words, &traces, "outgoing trace matrix", pace).await?;
     // The mass-free trace system: `D + Gamma` per trace row, then `a_k - 1` per
     // mode. Both are divided by, or multiplied into, the stage's own mass on
     // the device, so nothing here has to be rebuilt when a drive moves it. A
@@ -3855,19 +4055,23 @@ fn compile_boundary(
     let solve_offset = words.len();
     pack_scalars(
         &mut words,
-        export
-            .diagonal
-            .iter()
-            .copied()
-            .chain(export.modal_correction.iter().copied()),
+        &[&export.diagonal, &export.modal_correction],
         "outgoing trace system",
-    )?;
-    pack_scalars(
-        &mut words,
-        (0..trace_count)
-            .flat_map(|trace| outgoing.modes().iter().map(move |mode| mode.trace()[trace])),
-        "transposed outgoing trace matrix",
-    )?;
+        pace,
+    )
+    .await?;
+    let mut transposed = ScalarLanes::default();
+    for trace in 0..trace_count {
+        for mode in outgoing.modes() {
+            transposed.push(
+                &mut words,
+                mode.trace()[trace],
+                "transposed outgoing trace matrix",
+            )?;
+        }
+        pace.tick(outgoing.modes().len()).await;
+    }
+    transposed.finish(&mut words);
     // A fixed generation's inverse, where the shader finds it without being
     // told: straight after the transposed matrix. With it the solve is one
     // pass of `trace^2` against the sweep's `2 x sweeps x trace x modes`, and
@@ -3879,11 +4083,7 @@ fn compile_boundary(
                     "the outgoing trace inverse does not match the trace",
                 ));
             }
-            pack_scalars(
-                &mut words,
-                inverse.iter().copied(),
-                "outgoing trace inverse",
-            )?;
+            pack_scalars(&mut words, &[inverse], "outgoing trace inverse", pace).await?;
             true
         }
         None => false,
@@ -4454,26 +4654,74 @@ fn f64_triplet(values: [f64; 3]) -> Result<GpuCanonicalTableWord, CanonicalGpuBu
     )))
 }
 
-fn pack_scalars(
+/// The values of `slices`, end to end, four to a word, the last word padded
+/// with zeros. Stops after every [`SCALAR_SLICE`] values.
+async fn pack_scalars(
     target: &mut Vec<GpuCanonicalTableWord>,
-    values: impl IntoIterator<Item = f64>,
+    slices: &[&[f64]],
     name: &'static str,
+    pace: &Pace,
 ) -> Result<(), CanonicalGpuBuildError> {
-    let mut lanes = [0.0; 4];
-    let mut lane = 0;
-    for value in values {
-        lanes[lane] = finite_f32(value, name)?;
-        lane += 1;
-        if lane == 4 {
-            target.push(float_word(Vec4::from_array(lanes)));
-            lanes = [0.0; 4];
-            lane = 0;
+    let mut lanes = ScalarLanes::default();
+    for slice in slices {
+        for values in slice.chunks(SCALAR_SLICE) {
+            for value in values {
+                lanes.push(target, *value, name)?;
+            }
+            pace.tick(values.len()).await;
         }
     }
-    if lane != 0 {
-        target.push(float_word(Vec4::from_array(lanes)));
-    }
+    lanes.finish(target);
     Ok(())
+}
+
+/// Frees `vectors` a slice of them at a time, with a stop after each: a
+/// generation's per-node tables are 87,000 vectors at 87,000 nodes, and freed
+/// at once they took a few milliseconds.
+async fn drop_paced<T>(vectors: Vec<Vec<T>>, pace: &Pace) {
+    let mut vectors = vectors.into_iter();
+    loop {
+        let mut freed = 0;
+        for vector in vectors.by_ref().take(SERIALIZED_SLICE) {
+            freed += vector.len() + 4;
+        }
+        if freed == 0 {
+            return;
+        }
+        pace.tick(freed).await;
+    }
+}
+
+/// Scalars packed four to a word as they come.
+#[derive(Default)]
+struct ScalarLanes {
+    lanes: [f32; 4],
+    lane: usize,
+}
+
+impl ScalarLanes {
+    fn push(
+        &mut self,
+        target: &mut Vec<GpuCanonicalTableWord>,
+        value: f64,
+        name: &'static str,
+    ) -> Result<(), CanonicalGpuBuildError> {
+        self.lanes[self.lane] = finite_f32(value, name)?;
+        self.lane += 1;
+        if self.lane == 4 {
+            target.push(float_word(Vec4::from_array(self.lanes)));
+            self.lanes = [0.0; 4];
+            self.lane = 0;
+        }
+        Ok(())
+    }
+
+    /// Packs what is left, padded with zeros.
+    fn finish(self, target: &mut Vec<GpuCanonicalTableWord>) {
+        if self.lane != 0 {
+            target.push(float_word(Vec4::from_array(self.lanes)));
+        }
+    }
 }
 
 /// Whether two generations' node records match in everything a live law patch
@@ -5057,19 +5305,85 @@ struct SerializedCanonicalBuffers {
 }
 
 impl From<CanonicalGpuPlan> for CanonicalGpuUpload {
-    fn from(mut plan: CanonicalGpuPlan) -> Self {
+    fn from(plan: CanonicalGpuPlan) -> Self {
+        finish(Self::serialized(plan, &Pace::default()))
+    }
+}
+
+/// `shader_buffer!` of `values`, serialized [`SERIALIZED_SLICE`] words at a
+/// time with a stop after each. The bytes are the same: a storage buffer's
+/// runtime-sized array holds its words back to back, so the slices' bytes, end
+/// to end, are the whole array's.
+async fn paced_shader_buffer<T>(values: Vec<T>, pace: &Pace) -> ShaderBuffer
+where
+    T: ShaderType + ShaderSize + WriteInto,
+{
+    if values.len() <= SERIALIZED_SLICE {
+        return shader_buffer!(values);
+    }
+    let mut bytes = Vec::with_capacity(values.size().get() as usize);
+    for slice in values.chunks(SERIALIZED_SLICE) {
+        let mut wrapper =
+            encase::StorageBuffer::new(Vec::with_capacity(slice.size().get() as usize));
+        wrapper.write(slice).unwrap();
+        bytes.extend_from_slice(&wrapper.into_inner());
+        pace.tick(slice.size().get() as usize / 16).await;
+    }
+    ShaderBuffer {
+        data: Some(bytes),
+        asset_usage: RenderAssetUsages::RENDER_WORLD,
+        ..Default::default()
+    }
+}
+
+/// The words [`paced_shader_buffer`] serializes, and [`grow_scratch`] adds,
+/// between stops.
+const SERIALIZED_SLICE: usize = 1 << 14;
+
+/// Grows `scratch` to `len` words of zeros, [`SERIALIZED_SLICE`] words at a
+/// time with a stop after each: a generation's scratch is 17 MiB or more at
+/// 87,000 nodes.
+async fn grow_scratch(scratch: &mut Vec<GpuCanonicalScratchWord>, len: usize, pace: &Pace) {
+    // Moved by `reserve_exact`, the words already there are copied in one go,
+    // 5 to 8 ms at 87,000 nodes; moved here, a slice at a time.
+    if scratch.capacity() < len {
+        let mut grown = Vec::with_capacity(len);
+        for words in scratch.chunks(SERIALIZED_SLICE) {
+            grown.extend_from_slice(words);
+            pace.tick(words.len()).await;
+        }
+        *scratch = grown;
+    }
+    while scratch.len() < len {
+        let words = (len - scratch.len()).min(SERIALIZED_SLICE);
+        scratch.extend(std::iter::repeat_n(
+            GpuCanonicalScratchWord::default(),
+            words,
+        ));
+        pace.tick(words).await;
+    }
+}
+
+impl CanonicalGpuUpload {
+    /// The plan serialized as `From` serializes it, stopping between units of
+    /// its work: 16 to 66 ms of a generation at 87,000 nodes on the M1 Max.
+    pub(crate) async fn serialized(mut plan: CanonicalGpuPlan, pace: &Pace) -> Self {
         let buffer_bytes = plan.buffer_bytes();
         let widest_dispatch = plan.widest_dispatch();
         let scratch_count = plan.scratch.len() as u32;
         let live_words = live_word_count(plan.control.counts_a.x, plan.integrated_count as u32);
         let buffers = SerializedCanonicalBuffers {
-            state: shader_buffer!(std::mem::take(&mut plan.state)),
-            nodes: shader_buffer!(std::mem::take(&mut plan.nodes)),
-            samples: shader_buffer!(std::mem::take(&mut plan.samples)),
-            tables: shader_buffer!(std::mem::take(&mut plan.tables)),
-            scratch: shader_buffer!(std::mem::take(&mut plan.scratch)),
-            boundary: shader_buffer!(std::mem::take(&mut plan.boundary)),
-            live: shader_buffer!(vec![GpuCanonicalStateWord::default(); live_words as usize]),
+            state: paced_shader_buffer(std::mem::take(&mut plan.state), pace).await,
+            nodes: paced_shader_buffer(std::mem::take(&mut plan.nodes), pace).await,
+            samples: paced_shader_buffer(std::mem::take(&mut plan.samples), pace).await,
+            tables: paced_shader_buffer(std::mem::take(&mut plan.tables), pace).await,
+            scratch: paced_shader_buffer(std::mem::take(&mut plan.scratch), pace).await,
+            boundary: paced_shader_buffer(std::mem::take(&mut plan.boundary), pace).await,
+            live: paced_shader_buffer(
+                vec![GpuCanonicalStateWord::default(); live_words as usize],
+                pace,
+            )
+            .await,
         };
         Self {
             plan,
@@ -5082,6 +5396,37 @@ impl From<CanonicalGpuPlan> for CanonicalGpuUpload {
 }
 
 impl CanonicalGpuUpload {
+    /// A digest of every byte this upload adds: its buffers, its control and
+    /// status serialized, and what describes them.
+    #[cfg(test)]
+    pub(crate) fn digest(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let b = &self.buffers;
+        for buffer in [
+            &b.state,
+            &b.nodes,
+            &b.samples,
+            &b.tables,
+            &b.scratch,
+            &b.boundary,
+            &b.live,
+        ] {
+            buffer.data.hash(&mut hasher);
+        }
+        shader_buffer!(self.plan.control).data.hash(&mut hasher);
+        shader_buffer!(self.plan.status).data.hash(&mut hasher);
+        format!("{:?}", self.plan.manifest).hash(&mut hasher);
+        format!("{:?}", self.buffer_bytes).hash(&mut hasher);
+        (
+            self.widest_dispatch,
+            self.scratch_count,
+            self.plan.temporal_runtime_materials.len(),
+        )
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
     pub fn clock_origin_seconds(&self) -> f64 {
         self.plan.clock_origin_seconds()
     }
@@ -5106,14 +5451,38 @@ pub struct CanonicalGpuTransferUpload {
 }
 
 impl From<CanonicalGpuTransferPlan> for CanonicalGpuTransferUpload {
-    fn from(mut plan: CanonicalGpuTransferPlan) -> Self {
+    fn from(plan: CanonicalGpuTransferPlan) -> Self {
+        finish(Self::serialized(plan, &Pace::default()))
+    }
+}
+
+impl CanonicalGpuTransferUpload {
+    /// The transfer serialized as `From` serializes it, stopping between
+    /// units of its work.
+    pub(crate) async fn serialized(mut plan: CanonicalGpuTransferPlan, pace: &Pace) -> Self {
         let bytes = plan.words.len() * size_of::<GpuCanonicalTransferWord>();
-        let words = shader_buffer!(std::mem::take(&mut plan.words));
+        let words = paced_shader_buffer(std::mem::take(&mut plan.words), pace).await;
         Self { plan, words, bytes }
     }
 }
 
 impl CanonicalGpuTransferUpload {
+    /// A digest of every byte this transfer adds, and what describes them.
+    #[cfg(test)]
+    pub(crate) fn digest(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.words.data.hash(&mut hasher);
+        format!("{:?}", self.plan.manifest).hash(&mut hasher);
+        (
+            self.bytes,
+            self.plan.material_runtime_counts(),
+            self.plan.integrated_counts(),
+        )
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// See [`CanonicalGpuTransferPlan::material_runtime_counts`].
     pub fn material_runtime_counts(&self) -> (usize, usize) {
         self.plan.material_runtime_counts()

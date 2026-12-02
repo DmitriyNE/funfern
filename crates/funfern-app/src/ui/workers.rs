@@ -7,7 +7,7 @@ use super::PreparedGpuUpload;
 use crate::adaptation::{AmrIndicatorError, AmrIndicatorJob};
 use crate::canonical_gpu::{
     CanonicalGpuClock, CanonicalGpuGenerationLayout, CanonicalGpuPlan, CanonicalGpuRuntimeTransfer,
-    CanonicalGpuTransferPlan,
+    CanonicalGpuTransferPlan, CanonicalGpuTransferUpload, CanonicalGpuUpload,
 };
 use crate::topology_runtime::{
     PreparedTopology, TopologyPreparationError, TopologyPreparationJob, TopologyPreparationPhase,
@@ -18,6 +18,7 @@ use crate::topology_runtime::{
     all(target_arch = "wasm32", feature = "browser-threads")
 ))]
 use bevy::platform::time::Instant;
+use funfern_core::pace::{Pace, finish};
 use funfern_core::*;
 #[cfg(all(target_arch = "wasm32", feature = "browser-threads"))]
 use std::sync::atomic::Ordering;
@@ -552,6 +553,29 @@ pub(super) fn compile_gpu_upload(
     running_time: f64,
     runtime_serials: [u32; 4],
 ) -> Result<PreparedGpuUpload, String> {
+    finish(pack_gpu_upload(
+        candidate,
+        active,
+        time_step,
+        running_time,
+        runtime_serials,
+        &Pace::default(),
+    ))
+}
+
+/// [`compile_gpu_upload`], stopping between units of its work
+/// (`funfern_core::pace`). On the M1 Max a pack at 87,000 nodes takes 250 to
+/// 650 ms (2026-12-02): a fixed generation's wall inverts its trace system,
+/// 420 to 510 ms of it at 1,061 to 1,085 trace nodes; a driven one's rows and
+/// laws take most of the rest; serializing it 16 to 66 ms.
+pub(super) async fn pack_gpu_upload(
+    candidate: PreparedTopology,
+    active: Option<Arc<PreparedTopology>>,
+    time_step: f64,
+    running_time: f64,
+    runtime_serials: [u32; 4],
+    pace: &Pace,
+) -> Result<PreparedGpuUpload, String> {
     let clock = if candidate.fresh || active.is_none() {
         super::e2e::fresh_clock(time_step)?
     } else {
@@ -560,10 +584,10 @@ pub(super) fn compile_gpu_upload(
             ..CanonicalGpuClock::initial(time_step).map_err(|error| format!("{error:?}"))?
         }
     };
-    let plan = compile_generation_plan(&candidate, time_step, clock)?;
+    let plan = compile_generation_plan(&candidate, time_step, clock, pace).await?;
     if candidate.fresh || active.is_none() {
         return Ok(PreparedGpuUpload {
-            plan: plan.into(),
+            plan: CanonicalGpuUpload::serialized(plan, pace).await,
             transfer: None,
         });
     }
@@ -572,21 +596,23 @@ pub(super) fn compile_gpu_upload(
         .canonical_transfer
         .as_ref()
         .ok_or_else(|| "Canonical handoff maps are not prepared".to_owned())?;
-    let runtime = CanonicalGpuRuntimeTransfer::from_primary_transfer(
+    let runtime = CanonicalGpuRuntimeTransfer::from_primary_transfer_paced(
         &active.canonical_operator,
         &candidate.canonical_operator,
         &active.canonical_forcing,
         &candidate.canonical_forcing,
         &transfer.primary,
         runtime_serials,
+        pace,
     )
+    .await
     .map_err(|error| format!("{error:?}"))?;
     let runtime = if corrects_component_totals(&candidate, &active) {
         runtime
     } else {
         runtime.without_total_correction()
     };
-    let gpu_transfer = CanonicalGpuTransferPlan::compile_prepared(
+    let gpu_transfer = CanonicalGpuTransferPlan::compile_prepared_paced(
         &active.canonical_operator,
         &candidate.canonical_operator,
         &active.canonical_forcing,
@@ -596,7 +622,9 @@ pub(super) fn compile_gpu_upload(
         &transfer.thin_gap,
         &transfer.outgoing,
         &runtime,
+        pace,
     )
+    .await
     .map_err(|error| format!("{error:?}"))?;
     // Two driven generations also carry a material runtime bank - each drive's
     // carrier phase and each material's Switch trajectory - and the handoff
@@ -610,12 +638,17 @@ pub(super) fn compile_gpu_upload(
     // read. Packing it once more cost as much memory as the candidate's own
     // plan, at the moment the handoff already holds both generations.
     let gpu_transfer = if active.driven() || candidate.driven() {
-        let source = CanonicalGpuGenerationLayout::of_generation(
+        let source = CanonicalGpuGenerationLayout::of_generation_paced(
             &active.canonical_operator,
             active.canonical_temporal_operator.as_deref(),
+            pace,
         )
+        .await
         .map_err(|error| format!("{error:?}"))?;
-        let target = plan.layout().map_err(|error| format!("{error:?}"))?;
+        let target = plan
+            .layout_paced(pace)
+            .await
+            .map_err(|error| format!("{error:?}"))?;
         let gpu_transfer = gpu_transfer
             .with_temporal_material_runtime_of(&source, &target)
             .map_err(|error| format!("{error:?}"))?;
@@ -624,7 +657,8 @@ pub(super) fn compile_gpu_upload(
         // handoff refuses a transfer that does not say which.
         if source.integrated_count() != 0 || target.integrated_count() != 0 {
             gpu_transfer
-                .with_integrated_field_of(&transfer.primary, &source, &target)
+                .with_integrated_field_of_paced(&transfer.primary, &source, &target, pace)
+                .await
                 .map_err(|error| format!("{error:?}"))?
         } else {
             gpu_transfer
@@ -633,16 +667,17 @@ pub(super) fn compile_gpu_upload(
         gpu_transfer
     };
     Ok(PreparedGpuUpload {
-        plan: plan.into(),
-        transfer: Some(gpu_transfer.into()),
+        plan: CanonicalGpuUpload::serialized(plan, pace).await,
+        transfer: Some(CanonicalGpuTransferUpload::serialized(gpu_transfer, pace).await),
     })
 }
 
 /// The device plan for one prepared generation, driven or not.
-fn compile_generation_plan(
+async fn compile_generation_plan(
     prepared: &PreparedTopology,
     time_step: f64,
     clock: CanonicalGpuClock,
+    pace: &Pace,
 ) -> Result<CanonicalGpuPlan, String> {
     match &prepared.canonical_temporal_operator {
         // At rest at the clock's own time: a handoff's candidate starts its
@@ -659,20 +694,31 @@ fn compile_generation_plan(
                 clock.time(),
             )
             .map_err(|error| error.to_string())?;
-            CanonicalGpuPlan::compile_temporal(temporal, &state, &prepared.canonical_forcing, clock)
+            CanonicalGpuPlan::compile_temporal_paced(
+                temporal,
+                &state,
+                &prepared.canonical_forcing,
+                clock,
+                pace,
+            )
+            .await
         }
         // A fixed generation inverts its trace system here, once, so the device
         // applies it in one pass where a driven one has to sweep.
         None => {
-            let state = CanonicalWaveState::zero(&prepared.canonical_operator, time_step)
-                .map_err(|error| error.to_string())?;
-            CanonicalGpuPlan::compile_with_quadratic(
+            let state =
+                CanonicalWaveState::zero_paced(&prepared.canonical_operator, time_step, pace)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            CanonicalGpuPlan::compile_with_quadratic_paced(
                 &prepared.canonical_operator,
                 &prepared.operator,
                 &state,
                 &prepared.canonical_forcing,
                 clock,
+                pace,
             )
+            .await
         }
     }
     .map_err(|error| format!("{error:?}"))
@@ -763,6 +809,145 @@ mod tests {
     use crate::topology_editor::TopologyAcceptance;
     use funfern_core::test_scenes::*;
 
+    /// The gallery scene `name` prepared at `edge` from nothing, and again a
+    /// little finer as a remesh handed off from it: the running generation,
+    /// and the candidate as prepared, before its commit releases the handoff
+    /// maps a pack reads.
+    fn running_and_remeshed(name: &str, edge: f64) -> (Arc<PreparedTopology>, PreparedTopology) {
+        use crate::topology_editor::TopologyEditor;
+        use crate::topology_examples::catalog;
+        use crate::topology_runtime::TopologyRuntime;
+        let example = catalog()
+            .iter()
+            .find(|example| example.name == name)
+            .unwrap();
+        let editor = TopologyEditor::from_document(example.document.clone()).unwrap();
+        let mut runtime = TopologyRuntime::default();
+        let mut prepare = |edge: f64, fresh: bool| {
+            let domain = editor.document.model.accepted.geometry.domain;
+            let options = MeshingOptions {
+                target_edge_length: edge,
+                curve_tolerance: (edge * 0.02).min(5e-4),
+                ..MeshingOptions::default()
+            }
+            .sized_for_area(domain.width() * domain.height());
+            let token = runtime
+                .request(
+                    editor.revision,
+                    &editor.document,
+                    editor.compiled_accepted.clone(),
+                    options,
+                    fresh,
+                )
+                .unwrap();
+            loop {
+                if let Some(result) = runtime.advance(1 << 16) {
+                    result.unwrap();
+                    let prepared = runtime.ready().unwrap().clone();
+                    runtime.commit_ready(token).unwrap();
+                    return prepared;
+                }
+            }
+        };
+        let running = Arc::new(prepare(edge, true));
+        let remeshed = prepare(0.97 * edge, false);
+        (running, remeshed)
+    }
+
+    /// C8.5 left the pack one step where the page has no thread for it, a
+    /// frame of 250 to 650 ms at 87,000 nodes on the M1 Max. Paced, it stops
+    /// at least once for every 4,096 of the nodes and samples it packs, and
+    /// stepped a unit at a time it packs what it packs at once, byte for
+    /// byte: a fixed generation whose wall's trace it inverts, a driven one,
+    /// and one carrying an integrated field, each fresh and handed off.
+    #[test]
+    fn a_pack_stepped_a_unit_at_a_time_packs_what_it_packs_at_once() {
+        use funfern_core::pace::Stepped;
+        for name in ["Double slit", "Parametric pump", "Josephson line"] {
+            let (running, remeshed) = running_and_remeshed(name, 0.06);
+            match name {
+                "Double slit" => assert!(
+                    running.canonical_operator.outgoing_boundary().is_some() && !running.driven()
+                ),
+                "Parametric pump" => assert!(running.driven()),
+                _ => assert!(
+                    CanonicalGpuGenerationLayout::of_generation(
+                        &running.canonical_operator,
+                        running.canonical_temporal_operator.as_deref(),
+                    )
+                    .unwrap()
+                    .integrated_count()
+                        > 0
+                ),
+            }
+            let step = running.recommended_time_step();
+            let handoff_step = remeshed.recommended_time_step().min(step);
+            for (label, candidate, active, time_step, running_time) in [
+                ("fresh", (*running).clone(), None, step, 0.0),
+                (
+                    "handoff",
+                    remeshed.clone(),
+                    Some(running.clone()),
+                    handoff_step,
+                    37.25,
+                ),
+            ] {
+                let sites = candidate.canonical_operator.degrees_of_freedom()
+                    + candidate
+                        .canonical_operator
+                        .complementary_degrees_of_freedom();
+                let at_once = compile_gpu_upload(
+                    candidate.clone(),
+                    active.clone(),
+                    time_step,
+                    running_time,
+                    [1, 2, 3, 4],
+                )
+                .unwrap();
+                let mut stepped = Stepped::new(async move {
+                    let pace = Pace::default();
+                    pack_gpu_upload(
+                        candidate,
+                        active,
+                        time_step,
+                        running_time,
+                        [1, 2, 3, 4],
+                        &pace,
+                    )
+                    .await
+                });
+                let mut units = 1;
+                let stepped = loop {
+                    if let Some(result) = stepped.step() {
+                        break result.unwrap();
+                    }
+                    units += 1;
+                };
+                assert!(
+                    units * 4096 >= sites,
+                    "{name}, {label}: {sites} nodes and samples packed in {units} units"
+                );
+                assert_eq!(
+                    stepped.plan.digest(),
+                    at_once.plan.digest(),
+                    "{name}, {label}"
+                );
+                assert_eq!(
+                    stepped
+                        .transfer
+                        .as_ref()
+                        .map(CanonicalGpuTransferUpload::digest),
+                    at_once
+                        .transfer
+                        .as_ref()
+                        .map(CanonicalGpuTransferUpload::digest),
+                    "{name}, {label}"
+                );
+                assert_eq!(stepped.transfer.is_some(), label == "handoff", "{name}");
+            }
+        }
+    }
+
     /// A handoff describes the running generation from its prepared operators
     /// instead of packing it again. That description has to be the one its
     /// packed plan carries, for every kind of generation the gallery holds:
@@ -794,9 +979,13 @@ mod tests {
                 }
             };
             let step = prepared.recommended_time_step();
-            let plan =
-                compile_generation_plan(&prepared, step, CanonicalGpuClock::initial(step).unwrap())
-                    .unwrap();
+            let plan = finish(compile_generation_plan(
+                &prepared,
+                step,
+                CanonicalGpuClock::initial(step).unwrap(),
+                &Pace::default(),
+            ))
+            .unwrap();
             assert_eq!(
                 CanonicalGpuGenerationLayout::of_generation(
                     &prepared.canonical_operator,
