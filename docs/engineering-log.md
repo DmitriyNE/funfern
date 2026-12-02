@@ -35386,3 +35386,16 @@ the device.
   `{(1, 80): "9.5"}`.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
   nightly after the push, the failure having been the nightly's.
+
+## 2026-12-02 — `experiments/material-laws-spike/` is kept as the spikes' record
+
+- The maintenance item of 2026-09-21 asked what the directory is for. The
+  spikes it holds were concluded long ago; the item was never closed.
+- It holds the harnesses and results of four spikes: the material laws,
+  the boundary auxiliary and boundary scattering spikes (2026-09-19), and the
+  outgoing-wall step (2026-10-10). Seven documents in `docs/spikes/` link
+  into it, each report to its own harness and results.
+- Kept as the record behind those reports, the answer the item allowed. The
+  name, narrower than the contents, stays: renaming would rewrite seven
+  documents' links for nothing.
+- Docs only; no gate beyond the formatter's check.

@@ -1695,10 +1695,15 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   The builders stay the source, since the claim tests build variants of them;
   `FUNFERN_BLESS_EXAMPLES=1` regenerates the files.
 
-- Decide what `experiments/material-laws-spike/` is for. It is 500 KB committed,
+- [x] Decide what `experiments/material-laws-spike/` is for. It is 500 KB committed,
   160 KB of it results JSON, referenced from the spike reports in `docs/spikes/`.
   Keeping it as the record behind those reports is a fine answer; drifting into
-  it is not.
+  it is not. Kept on 2026-12-02 as that record: the spikes it holds are
+  concluded and their reports cite it. It holds four spikes' harnesses and
+  results, not the material laws' alone: those, the boundary auxiliary and
+  boundary scattering spikes', and since 2026-10-10 the outgoing-wall step
+  spike's, each named by its report. The name stays, since seven documents in
+  `docs/spikes/` link to it.
 
 ## Worth checking sometime
 
