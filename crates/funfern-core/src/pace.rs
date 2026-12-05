@@ -78,13 +78,15 @@ pub fn finish<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-/// A paced computation run a unit at a time.
+/// A paced computation run a unit at a time. It is `Send` and `Sync`, as its
+/// computation must be, so that a job holding one can live in the app's
+/// state and move to a worker.
 pub struct Stepped<T> {
-    future: Option<Pin<Box<dyn Future<Output = T> + Send>>>,
+    future: Option<Pin<Box<dyn Future<Output = T> + Send + Sync>>>,
 }
 
 impl<T> Stepped<T> {
-    pub fn new(future: impl Future<Output = T> + Send + 'static) -> Self {
+    pub fn new(future: impl Future<Output = T> + Send + Sync + 'static) -> Self {
         Self {
             future: Some(Box::pin(future)),
         }

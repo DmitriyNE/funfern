@@ -6,7 +6,7 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use crate::pace::{Pace, finish};
+use crate::pace::{Pace, Stepped, finish};
 
 #[cfg(test)]
 use crate::trace_eigen::{
@@ -1356,7 +1356,7 @@ impl CanonicalWaveOperator {
     }
 
     /// The grid filter's reach `1/Λ̃` at each node, from
-    /// [`grid_filter_reach`].
+    /// `grid_filter_reach_paced`.
     pub fn grid_filter_reach(&self) -> &[f64] {
         &self.grid_filter_reach
     }
@@ -4766,6 +4766,8 @@ pub struct CanonicalAssemblyJob {
     interior_columns: Vec<Vec<u32>>,
     outgoing_job: Option<CanonicalOutgoingBoundaryJob>,
     outgoing_boundary: Option<Arc<CanonicalOutgoingBoundary>>,
+    /// The finish, run a unit at a time once the phase reaches it.
+    finishing: Option<Stepped<Result<CanonicalWaveOperator, WaveError>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -4835,6 +4837,7 @@ impl CanonicalAssemblyJob {
             phase: CanonicalAssemblyPhase::Elements(0),
             outgoing_job: None,
             outgoing_boundary,
+            finishing: None,
         })
     }
 
@@ -4956,8 +4959,14 @@ impl CanonicalAssemblyJob {
                     }
                 }
                 CanonicalAssemblyPhase::Finish => {
-                    self.phase = CanonicalAssemblyPhase::Done;
-                    return Some(self.finish());
+                    if self.finishing.is_none() {
+                        self.finishing = Some(self.start_finish());
+                    }
+                    if let Some(result) = self.finishing.as_mut().and_then(Stepped::step) {
+                        self.finishing = None;
+                        self.phase = CanonicalAssemblyPhase::Done;
+                        return Some(result);
+                    }
                 }
                 CanonicalAssemblyPhase::Done => return None,
             }
@@ -5028,19 +5037,63 @@ impl CanonicalAssemblyJob {
         Ok(())
     }
 
-    fn finish(&mut self) -> Result<CanonicalWaveOperator, WaveError> {
-        let (component_labels, component_count) = connected_components(
+    /// The finish, its inputs moved out of the job: connected components,
+    /// the grid filter's reach, the recovery and the operator's copies, one
+    /// step of 15 to 18 ms at 88,000 nodes on the M1 Max until 2026-12-05.
+    fn start_finish(&mut self) -> Stepped<Result<CanonicalWaveOperator, WaveError>> {
+        let finish = CanonicalFinish {
+            mesh: self.mesh.clone(),
+            quadratic: self.quadratic.clone(),
+            model: self.model.clone(),
+            generation: self.generation,
+            primary_contributions: std::mem::take(&mut self.primary_contributions),
+            geometric_support: std::mem::take(&mut self.geometric_support),
+            primary_mass: std::mem::take(&mut self.primary_mass),
+            primary_loss_weighted: std::mem::take(&mut self.primary_loss_weighted),
+            samples: std::mem::take(&mut self.samples),
+            complementary_loss_rate: std::mem::take(&mut self.complementary_loss_rate),
+            outgoing_boundary: self.outgoing_boundary.take(),
+        };
+        Stepped::new(async move {
+            let pace = Pace::default();
+            finish.run(&pace).await
+        })
+    }
+}
+
+/// What the canonical assembly's finish reads, owned, so that it can run a
+/// unit at a time.
+struct CanonicalFinish {
+    mesh: Arc<TriMesh>,
+    quadratic: Arc<QuadraticWaveOperator>,
+    model: OwnedTopologyWaveModel,
+    generation: CanonicalGenerationTag,
+    primary_contributions: Vec<LinearPrimaryContribution>,
+    geometric_support: Vec<f64>,
+    primary_mass: Vec<f64>,
+    primary_loss_weighted: Vec<f64>,
+    samples: Vec<LinearConstitutiveSample>,
+    complementary_loss_rate: Vec<f64>,
+    outgoing_boundary: Option<Arc<CanonicalOutgoingBoundary>>,
+}
+
+impl CanonicalFinish {
+    async fn run(self, pace: &Pace) -> Result<CanonicalWaveOperator, WaveError> {
+        let (component_labels, component_count) = connected_components_paced(
             self.quadratic.degrees_of_freedom(),
             self.quadratic.element_nodes(),
             self.quadratic.thin_gap_samples(),
-        );
+            pace,
+        )
+        .await;
         let primary_loss_rate = self
             .primary_loss_weighted
             .iter()
             .zip(&self.primary_mass)
             .map(|(weighted, mass)| weighted / mass)
             .collect();
-        let grid_filter_reach = grid_filter_reach(
+        pace.tick(self.primary_mass.len()).await;
+        let grid_filter_reach = grid_filter_reach_paced(
             self.quadratic.element_nodes(),
             &self.samples,
             |_| FilterSampleBound {
@@ -5049,40 +5102,50 @@ impl CanonicalAssemblyJob {
             },
             &self.primary_mass,
             &[],
-        )?;
-        let operator = CanonicalWaveOperator {
+            pace,
+        )
+        .await?;
+        let node_points = self.quadratic.node_points().to_vec();
+        let element_nodes = self.quadratic.element_nodes().to_vec();
+        pace.tick(node_points.len() + element_nodes.len() * LOCAL_NODES)
+            .await;
+        let first_order_boundary_damping = self
+            .quadratic
+            .first_order_boundary_damping()
+            .iter()
+            .zip(self.quadratic.dirichlet_signals())
+            .map(|(damping, prescribed)| if prescribed.is_some() { 0.0 } else { *damping })
+            .collect();
+        pace.tick(node_points.len()).await;
+        let recovery = ComplementaryRecovery::new_paced(
+            &self.mesh,
+            self.quadratic.element_nodes(),
+            self.quadratic.degrees_of_freedom(),
+            self.model.as_model(),
+            pace,
+        )
+        .await?;
+        Ok(CanonicalWaveOperator {
             generation: self.generation,
             physics: self.model.physics,
             orientation: orientation(self.model.physics),
-            node_points: self.quadratic.node_points().to_vec(),
-            element_nodes: self.quadratic.element_nodes().to_vec(),
-            primary_contributions: std::mem::take(&mut self.primary_contributions),
-            geometric_support: std::mem::take(&mut self.geometric_support),
-            primary_mass: std::mem::take(&mut self.primary_mass),
+            node_points,
+            element_nodes,
+            primary_contributions: self.primary_contributions,
+            geometric_support: self.geometric_support,
+            primary_mass: self.primary_mass,
             primary_loss_rate,
-            samples: std::mem::take(&mut self.samples),
-            complementary_loss_rate: std::mem::take(&mut self.complementary_loss_rate),
+            samples: self.samples,
+            complementary_loss_rate: self.complementary_loss_rate,
             thin_gap_samples: self.quadratic.thin_gap_samples().to_vec(),
-            first_order_boundary_damping: self
-                .quadratic
-                .first_order_boundary_damping()
-                .iter()
-                .zip(self.quadratic.dirichlet_signals())
-                .map(|(damping, prescribed)| if prescribed.is_some() { 0.0 } else { *damping })
-                .collect(),
-            outgoing_boundary: self.outgoing_boundary.take(),
+            first_order_boundary_damping,
+            outgoing_boundary: self.outgoing_boundary,
             component_labels,
             component_count,
             maximum_time_step: self.quadratic.maximum_time_step(),
             grid_filter_reach,
-            recovery: Arc::new(ComplementaryRecovery::new(
-                &self.mesh,
-                self.quadratic.element_nodes(),
-                self.quadratic.degrees_of_freedom(),
-                self.model.as_model(),
-            )?),
-        };
-        Ok(operator)
+            recovery: Arc::new(recovery),
+        })
     }
 }
 
@@ -5134,12 +5197,16 @@ pub(crate) struct FilterSampleBound {
 /// `‖S^{1/2} H S^{1/2}‖` are at most one with `S = diag(s)`. Each half of
 /// the filter is then a contraction for any strength up to two, wherever
 /// the mesh is fine or coarse and the medium fast or slow.
-pub(crate) fn grid_filter_reach(
+///
+/// It stops between units of its work, a sample counting its row's 49
+/// products.
+pub(crate) async fn grid_filter_reach_paced(
     element_nodes: &[[u32; LOCAL_NODES]],
     samples: &[LinearConstitutiveSample],
-    sample_bound: impl Fn(usize) -> FilterSampleBound,
+    sample_bound: impl Fn(usize) -> FilterSampleBound + Sync,
     minimum_mass: &[f64],
     curvature: &[f64],
+    pace: &Pace,
 ) -> Result<Vec<f64>, WaveError> {
     if samples.len() != element_nodes.len() * QUADRATURE_SAMPLES
         || (!curvature.is_empty() && curvature.len() != minimum_mass.len())
@@ -5185,6 +5252,7 @@ pub(crate) fn grid_filter_reach(
             };
             rows[nodes[row]] += sample.integration_weight * value;
         }
+        pace.tick(LOCAL_NODES * LOCAL_NODES).await;
     }
     let element_largest = element_nodes
         .iter()
@@ -5195,12 +5263,14 @@ pub(crate) fn grid_filter_reach(
                 .fold(0.0_f64, f64::max)
         })
         .collect::<Vec<_>>();
+    pace.tick(element_nodes.len() * LOCAL_NODES).await;
     let mut largest = vec![0.0_f64; rows.len()];
     for (nodes, value) in element_nodes.iter().zip(element_largest) {
         for node in nodes {
             largest[*node as usize] = largest[*node as usize].max(value);
         }
     }
+    pace.tick(element_nodes.len() * LOCAL_NODES).await;
     let reach = largest.into_iter().map(f64::recip).collect::<Vec<_>>();
     if reach
         .iter()
@@ -6489,10 +6559,13 @@ fn project_component_constants(values: &mut [f64], labels: &[u32], count: usize)
     }
 }
 
-fn connected_components(
+/// Each node's connected component, numbered in node order, and their
+/// count. Stops between units of its work.
+async fn connected_components_paced(
     node_count: usize,
     elements: &[[u32; LOCAL_NODES]],
     thin_gaps: &[ThinGapSample],
+    pace: &Pace,
 ) -> (Vec<u32>, usize) {
     let mut parent = (0..node_count).collect::<Vec<_>>();
     for nodes in elements {
@@ -6500,22 +6573,25 @@ fn connected_components(
         for &node in &nodes[1..] {
             union(&mut parent, first, node as usize);
         }
+        pace.tick(LOCAL_NODES).await;
     }
     for gap in thin_gaps {
         union(&mut parent, gap.left_node as usize, gap.right_node as usize);
     }
     let mut roots = Vec::<usize>::new();
-    let labels = (0..node_count)
-        .map(|node| {
-            let root = find(&mut parent, node);
+    let mut labels = Vec::with_capacity(node_count);
+    for node in 0..node_count {
+        let root = find(&mut parent, node);
+        labels.push(
             if let Some(label) = roots.iter().position(|candidate| *candidate == root) {
                 label as u32
             } else {
                 roots.push(root);
                 (roots.len() - 1) as u32
-            }
-        })
-        .collect();
+            },
+        );
+        pace.tick(2).await;
+    }
     (labels, roots.len())
 }
 

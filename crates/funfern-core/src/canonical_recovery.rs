@@ -33,7 +33,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::{
     CanonicalWaveOperator, MaterialFrame, MaterialId, Point2, SymmetricTensor2, TopologyWaveModel,
-    TriMesh, WaveError, canonical_consumer::solve_six,
+    TriMesh, WaveError,
+    canonical_consumer::solve_six,
+    pace::{Pace, finish},
 };
 
 const LOCAL_NODES: usize = 7;
@@ -76,6 +78,24 @@ impl ComplementaryRecovery {
         node_count: usize,
         model: TopologyWaveModel<'_>,
     ) -> Result<Self, WaveError> {
+        finish(Self::new_paced(
+            mesh,
+            element_nodes,
+            node_count,
+            model,
+            &Pace::default(),
+        ))
+    }
+
+    /// [`Self::new`], stopping between units of its work: 5 to 6 ms in one
+    /// step at 87,000 nodes on the M1 Max (2026-12-05).
+    pub async fn new_paced(
+        mesh: &TriMesh,
+        element_nodes: &[[u32; LOCAL_NODES]],
+        node_count: usize,
+        model: TopologyWaveModel<'_>,
+        pace: &Pace,
+    ) -> Result<Self, WaveError> {
         if mesh.triangles.len() != element_nodes.len() {
             return Err(WaveError::InvalidMesh(
                 "the recovery's mesh does not match the canonical elements",
@@ -113,6 +133,7 @@ impl ComplementaryRecovery {
                 }
             };
             element_media.push(index);
+            pace.tick(2).await;
         }
 
         let mut node_offsets = vec![0_u32; node_count + 1];
@@ -127,6 +148,7 @@ impl ComplementaryRecovery {
                 *slot += 1;
             }
         }
+        pace.tick(element_nodes.len()).await;
         for node in 0..node_count {
             node_offsets[node + 1] += node_offsets[node];
         }
@@ -139,6 +161,7 @@ impl ComplementaryRecovery {
                 *slot += 1;
             }
         }
+        pace.tick(element_nodes.len() + node_count).await;
 
         let mut interface = vec![false; node_count];
         let mut edges = HashMap::<(u32, u32), u32>::new();
@@ -153,6 +176,7 @@ impl ComplementaryRecovery {
                     _ => {}
                 }
             }
+            pace.tick(8).await;
         }
         Ok(Self {
             element_media,

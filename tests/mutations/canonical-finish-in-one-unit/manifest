@@ -1,0 +1,4 @@
+about: a canonical operator's finish runs in one unit again, 15 to 18 ms at 87k nodes in a frame of the static-host page's
+test: cargo test --release -p funfern-app --lib -- topology_runtime::tests::an_operators_finish_and_a_driven_mediums_bounds_span_units
+expect: Finishing canonical operator: 1 units over
+needs: cpu

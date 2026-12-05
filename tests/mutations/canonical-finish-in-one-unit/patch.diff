@@ -1,0 +1,15 @@
+--- a/crates/funfern-core/src/canonical_wave.rs
++++ b/crates/funfern-core/src/canonical_wave.rs
+@@ -4962,7 +4962,11 @@
+                     if self.finishing.is_none() {
+                         self.finishing = Some(self.start_finish());
+                     }
+-                    if let Some(result) = self.finishing.as_mut().and_then(Stepped::step) {
++                    if let Some(result) = self.finishing.as_mut().and_then(|stepped| loop {
++                        if let Some(result) = stepped.step() {
++                            break Some(result);
++                        }
++                    }) {
+                         self.finishing = None;
+                         self.phase = CanonicalAssemblyPhase::Done;
+                         return Some(result);

@@ -12,12 +12,14 @@ use std::collections::BTreeSet;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::canonical_wave::{
     CanonicalIntegrator, CanonicalWallStep, FilterSampleBound, FourthOrderForm,
-    apply_outgoing_generator, fourth_order_source, grid_filter_reach, trace_state,
+    apply_outgoing_generator, fourth_order_source, grid_filter_reach_paced, trace_state,
     trapezoid_trace_implicit_half, trapezoid_wall_dissipation,
 };
+use crate::pace::{Pace, Stepped, finish};
 use crate::{
     CanonicalAreaContribution, CanonicalAreaSample, CanonicalForcing, CanonicalIndicatorSnapshot,
     CanonicalIndicatorSupplement, CanonicalPointSample, CanonicalPointStencil,
@@ -2323,7 +2325,7 @@ pub struct CanonicalTemporalWaveOperator {
     has_active_loss: bool,
     /// The short-wave viscosity `τ` of each complementary sample, zero off
     /// the self-oscillating elements and those with an authored short-wave
-    /// loss, and empty without either; see [`short_wave_viscosity`].
+    /// loss, and empty without either; see [`short_wave_viscosity_paced`].
     short_wave: Vec<f64>,
     /// The samples whose `τ` is not zero, so the step visits only those.
     short_wave_samples: Vec<u32>,
@@ -2374,9 +2376,10 @@ impl TemporalLawPhase {
 }
 
 /// Resumable [`CanonicalTemporalWaveOperator::from_base`]: the law samples a
-/// thousand sites per step, primary and then complementary, then the grid
-/// filter's reach, the complementary recovery and the rest a step each.
-/// `from_base` drives it to completion in one call;
+/// thousand sites per step, primary and then complementary, and then hands
+/// them to a [`TemporalTail`] for the grid filter's reach, the complementary
+/// recovery and the bounds, which stops between units of its work.
+/// `from_base` drives both to completion in one call;
 /// [`CanonicalTemporalAssemblyJob`] spreads the same steps across frames, so
 /// both build the same operator. Until C8.5 it was one step: 100 to 120 ms
 /// at 87k nodes, a frame of the static-host page's.
@@ -2391,8 +2394,6 @@ struct TemporalLawWork {
     has_temporal_laws: bool,
     /// Each element's authored short-wave loss α, read from its material.
     element_short_wave: Vec<f64>,
-    grid_filter_reach: Option<Vec<f64>>,
-    recovery: Option<ComplementaryRecovery>,
 }
 
 /// Whether any site's coefficient follows a field law.
@@ -2424,39 +2425,20 @@ impl TemporalLawWork {
             last_record: BTreeMap::new(),
             used_materials: BTreeSet::new(),
             has_temporal_laws: false,
-            grid_filter_reach: None,
-            recovery: None,
         }
     }
 
-    /// One step: `Some` carries the operator or the first error, after which
-    /// the work is spent.
-    fn step(
-        &mut self,
-        mesh: &TriMesh,
-        quadratic: &QuadraticWaveOperator,
-    ) -> Option<Result<CanonicalTemporalWaveOperator, WaveError>> {
-        if self.phase == TemporalLawPhase::Done {
-            return None;
+    /// One step of sampling: whether every site is sampled and the tail is
+    /// due. An error spends the work.
+    fn sample(&mut self, mesh: &TriMesh) -> Result<bool, WaveError> {
+        let sampled = self.unit(mesh);
+        if sampled.is_err() {
+            self.phase = TemporalLawPhase::Done;
         }
-        match self.unit(mesh, quadratic) {
-            Ok(None) => None,
-            Ok(Some(operator)) => {
-                self.phase = TemporalLawPhase::Done;
-                Some(Ok(operator))
-            }
-            Err(error) => {
-                self.phase = TemporalLawPhase::Done;
-                Some(Err(error))
-            }
-        }
+        sampled
     }
 
-    fn unit(
-        &mut self,
-        mesh: &TriMesh,
-        quadratic: &QuadraticWaveOperator,
-    ) -> Result<Option<CanonicalTemporalWaveOperator>, WaveError> {
+    fn unit(&mut self, mesh: &TriMesh) -> Result<bool, WaveError> {
         let base = self.base.clone();
         let authored = self.model.as_model();
         match self.phase {
@@ -2521,60 +2503,101 @@ impl TemporalLawWork {
                     TemporalLawPhase::Reach
                 };
             }
-            TemporalLawPhase::Reach => {
-                let (primary, complementary) = (&self.primary, &self.complementary);
-                self.grid_filter_reach = Some(
-                    if self.has_temporal_laws
-                        || any_field_law(primary, complementary)
-                        || any_restoring(primary)
-                    {
-                        trajectory_grid_filter_reach(&base, primary, complementary)?
-                    } else {
-                        base.grid_filter_reach().to_vec()
-                    },
-                );
-                self.phase = TemporalLawPhase::Recovery;
-            }
-            TemporalLawPhase::Recovery => {
-                self.recovery = Some(ComplementaryRecovery::new(
-                    mesh,
-                    base.element_nodes(),
-                    base.degrees_of_freedom(),
-                    authored,
-                )?);
-                self.phase = TemporalLawPhase::Finish;
-            }
-            TemporalLawPhase::Finish => return self.finish(quadratic).map(Some),
-            TemporalLawPhase::Done => {}
+            TemporalLawPhase::Reach
+            | TemporalLawPhase::Recovery
+            | TemporalLawPhase::Finish
+            | TemporalLawPhase::Done => {}
         }
-        Ok(None)
+        Ok(self.phase == TemporalLawPhase::Reach)
     }
 
-    /// The bounds, the short-wave viscosity and the operator.
-    fn finish(
-        &mut self,
+    /// The sampled sites, moved into the tail that bounds them.
+    fn tail(&mut self) -> TemporalTail {
+        TemporalTail {
+            base: self.base.clone(),
+            model: self.model.clone(),
+            primary: std::mem::replace(&mut self.primary, TemporalSites::with_capacity(0)),
+            complementary: std::mem::replace(
+                &mut self.complementary,
+                TemporalSites::with_capacity(0),
+            ),
+            used_materials: std::mem::take(&mut self.used_materials),
+            element_short_wave: std::mem::take(&mut self.element_short_wave),
+            has_temporal_laws: self.has_temporal_laws,
+        }
+    }
+}
+
+/// What a temporal operator's tail reads, owned, so that it can run a unit
+/// at a time: the sites the work sampled and the base they sit on.
+struct TemporalTail {
+    base: Arc<CanonicalWaveOperator>,
+    model: OwnedTopologyWaveModel,
+    primary: TemporalSites<TemporalPrimarySample>,
+    complementary: TemporalSites<TemporalComplementarySample>,
+    used_materials: BTreeSet<MaterialId>,
+    element_short_wave: Vec<f64>,
+    has_temporal_laws: bool,
+}
+
+/// The stages [`TemporalTail::run`] passes, which its job reports.
+const TAIL_REACH: u8 = 0;
+const TAIL_RECOVERY: u8 = 1;
+const TAIL_FINISH: u8 = 2;
+
+impl TemporalTail {
+    /// The grid filter's reach, the recovery, then the bounds, the short-wave
+    /// viscosity and the operator. Until 2026-12-05 these were a step each,
+    /// 19 to 20, 5 to 6 and 13.6 to 37.5 ms at 87,000 nodes on the M1 Max.
+    async fn run(
+        self,
+        mesh: &TriMesh,
         quadratic: &QuadraticWaveOperator,
+        stage: &AtomicU8,
+        pace: &Pace,
     ) -> Result<CanonicalTemporalWaveOperator, WaveError> {
-        let base = self.base.clone();
-        let primary = std::mem::replace(&mut self.primary, TemporalSites::with_capacity(0));
-        let complementary =
-            std::mem::replace(&mut self.complementary, TemporalSites::with_capacity(0));
-        let used_materials = std::mem::take(&mut self.used_materials);
-        let element_short_wave = std::mem::take(&mut self.element_short_wave);
-        let has_temporal_laws = self.has_temporal_laws;
-        let grid_filter_reach = self
-            .grid_filter_reach
-            .take()
-            .expect("the reach comes first");
-        let recovery = self.recovery.take().expect("the recovery comes first");
-        let authored = self.model.as_model();
+        let TemporalTail {
+            base,
+            model,
+            primary,
+            complementary,
+            used_materials,
+            element_short_wave,
+            has_temporal_laws,
+        } = self;
+        stage.store(TAIL_REACH, Ordering::Relaxed);
+        let grid_filter_reach = if has_temporal_laws
+            || any_field_law(&primary, &complementary)
+            || any_restoring(&primary)
+        {
+            trajectory_grid_filter_reach(&base, &primary, &complementary, pace).await?
+        } else {
+            base.grid_filter_reach().to_vec()
+        };
+        stage.store(TAIL_RECOVERY, Ordering::Relaxed);
+        let recovery = ComplementaryRecovery::new_paced(
+            mesh,
+            base.element_nodes(),
+            base.degrees_of_freedom(),
+            model.as_model(),
+            pace,
+        )
+        .await?;
+        stage.store(TAIL_FINISH, Ordering::Relaxed);
+        let authored = model.as_model();
         let has_field_laws = any_field_law(&primary, &complementary);
         let has_complementary_field_laws = complementary
             .iter()
             .any(|sample| sample.coefficient.law.field != FieldLawValues::Linear);
+        pace.tick(primary.len() + complementary.len()).await;
         let (node_contribution_offsets, node_contributions) = if has_field_laws {
-            nonlinear_admission(&base, &primary, &complementary, authored)?;
-            group_by_node(base.primary_contributions(), base.degrees_of_freedom())
+            nonlinear_admission(&base, &primary, &complementary, authored, pace).await?;
+            group_by_node(
+                base.primary_contributions(),
+                base.degrees_of_freedom(),
+                pace,
+            )
+            .await
         } else {
             (Vec::new(), Vec::new())
         };
@@ -2589,6 +2612,7 @@ impl TemporalLawWork {
             || complementary
                 .iter()
                 .any(|sample| sample.loss.base_rate != 0.0);
+        pace.tick(primary.len() + complementary.len()).await;
         let minimum_primary_factor = primary
             .iter()
             .filter_map(|sample| sample.coefficient.law.tangent_range().map(|range| range.0))
@@ -2597,6 +2621,7 @@ impl TemporalLawWork {
             .iter()
             .filter_map(|sample| sample.coefficient.law.tangent_range().map(|range| range.0))
             .fold(f64::INFINITY, f64::min);
+        pace.tick(primary.len() + complementary.len()).await;
         // A row with no samples leaves the other to set the bound alone.
         let primary_floor = if minimum_primary_factor.is_finite() {
             minimum_primary_factor
@@ -2625,6 +2650,8 @@ impl TemporalLawWork {
             .map(|sample| sample.restoring.curvature_bound())
             .fold(0.0_f64, f64::max)
             / primary_floor_of(minimum_primary_factor);
+        pace.tick(4 * primary.len() + element_short_wave.len())
+            .await;
         let maximum_time_step = if restoring_curvature > 0.0 {
             1.0 / (1.0 / (maximum_time_step * maximum_time_step) + 0.25 * restoring_curvature)
                 .sqrt()
@@ -2637,7 +2664,9 @@ impl TemporalLawWork {
         // weakest factor anywhere. Both bound every instant, so the step
         // takes the longer.
         let maximum_time_step = if has_temporal_laws || has_field_laws || has_restoring {
-            match per_node_eigenvalue_bound(&base, quadratic, &primary, &complementary)? {
+            match per_node_eigenvalue_bound(&base, quadratic, &primary, &complementary, pace)
+                .await?
+            {
                 Some(bound) => maximum_time_step.max(2.0 / bound.sqrt()),
                 None => maximum_time_step,
             }
@@ -2690,31 +2719,32 @@ impl TemporalLawWork {
                 .all(|load| load.normalized_weight == 0.0);
         let conservative_bulk_supported =
             !open && ungapped && undamped_boundary && !has_loss && undriven_boundary;
+        pace.tick(4 * base.degrees_of_freedom()).await;
         let short_wave = if has_active_loss || has_short_wave_loss {
             let rows = if has_field_laws {
-                let masses = trajectory_masses(&base, &primary);
-                Some(trajectory_stiffness_rows(
-                    &base,
-                    quadratic,
-                    &masses,
-                    &complementary,
-                )?)
+                let masses = trajectory_masses(&base, &primary, pace).await;
+                Some(
+                    trajectory_stiffness_rows(&base, quadratic, &masses, &complementary, pace)
+                        .await?,
+                )
             } else {
                 None
             };
-            short_wave_viscosity(
+            short_wave_viscosity_paced(
                 &base,
                 quadratic,
                 &primary,
                 &element_short_wave,
                 maximum_time_step,
                 rows.as_deref(),
-            )?
+                pace,
+            )
+            .await?
         } else {
             Vec::new()
         };
         let active_nodes = if has_active_loss && has_short_wave_loss {
-            active_nodes(&base, &primary)
+            active_nodes(&base, &primary, pace).await
         } else {
             Vec::new()
         };
@@ -2724,6 +2754,7 @@ impl TemporalLawWork {
             .filter(|(_, value)| **value > 0.0)
             .map(|(index, _)| index as u32)
             .collect();
+        pace.tick(short_wave.len()).await;
         Ok(CanonicalTemporalWaveOperator {
             base,
             primary,
@@ -2760,6 +2791,10 @@ pub struct CanonicalTemporalAssemblyJob {
     mesh: Arc<TriMesh>,
     quadratic: Arc<QuadraticWaveOperator>,
     work: TemporalLawWork,
+    /// The reach, the recovery and the bounds, run a unit at a time once the
+    /// laws are sampled, and the stage they have reached.
+    tail: Option<Stepped<Result<CanonicalTemporalWaveOperator, WaveError>>>,
+    stage: Arc<AtomicU8>,
 }
 
 impl CanonicalTemporalAssemblyJob {
@@ -2773,11 +2808,21 @@ impl CanonicalTemporalAssemblyJob {
             mesh,
             quadratic,
             work: TemporalLawWork::new(base, model),
+            tail: None,
+            stage: Arc::new(AtomicU8::new(TAIL_REACH)),
         }
     }
 
     pub fn phase(&self) -> &'static str {
-        self.work.phase.label()
+        if self.tail.is_none() {
+            return self.work.phase.label();
+        }
+        match self.stage.load(Ordering::Relaxed) {
+            TAIL_REACH => TemporalLawPhase::Reach,
+            TAIL_RECOVERY => TemporalLawPhase::Recovery,
+            _ => TemporalLawPhase::Finish,
+        }
+        .label()
     }
 
     /// Runs up to `budget` steps. `Some` carries the operator or the first
@@ -2787,8 +2832,29 @@ impl CanonicalTemporalAssemblyJob {
         budget: usize,
     ) -> Option<Result<CanonicalTemporalWaveOperator, WaveError>> {
         for _ in 0..budget {
-            if let Some(result) = self.work.step(&self.mesh, &self.quadratic) {
-                return Some(result);
+            if let Some(tail) = &mut self.tail {
+                if let Some(result) = tail.step() {
+                    self.tail = None;
+                    self.work.phase = TemporalLawPhase::Done;
+                    return Some(result);
+                }
+                continue;
+            }
+            if self.work.phase == TemporalLawPhase::Done {
+                return None;
+            }
+            match self.work.sample(&self.mesh) {
+                Err(error) => return Some(Err(error)),
+                Ok(false) => {}
+                Ok(true) => {
+                    let tail = self.work.tail();
+                    let (mesh, quadratic) = (self.mesh.clone(), self.quadratic.clone());
+                    let stage = self.stage.clone();
+                    self.tail = Some(Stepped::new(async move {
+                        let pace = Pace::default();
+                        tail.run(&mesh, &quadratic, &stage, &pace).await
+                    }));
+                }
             }
         }
         None
@@ -2834,11 +2900,13 @@ impl CanonicalTemporalWaveOperator {
         model: TopologyWaveModel<'_>,
     ) -> Result<Self, WaveError> {
         let mut work = TemporalLawWork::new(base, model);
-        loop {
-            if let Some(result) = work.step(mesh, quadratic) {
-                return result;
-            }
-        }
+        while !work.sample(mesh)? {}
+        finish(work.tail().run(
+            mesh,
+            quadratic,
+            &AtomicU8::new(TAIL_REACH),
+            &Pace::default(),
+        ))
     }
 
     /// Each complementary sample's short-wave viscosity `τ`, in sample order;
@@ -5743,42 +5811,44 @@ fn add_restoring_force(
 /// contributions reach, and a restoring law adds `Σ m₀ V″_max / m_min` to its
 /// row, as the step bound adds the curvature to the ceiling. The step bound
 /// uses the same minima, node by node (`per_node_eigenvalue_bound`).
-fn trajectory_grid_filter_reach(
+async fn trajectory_grid_filter_reach(
     base: &CanonicalWaveOperator,
     primary: &TemporalSites<TemporalPrimarySample>,
     complementary: &TemporalSites<TemporalComplementarySample>,
+    pace: &Pace,
 ) -> Result<Vec<f64>, WaveError> {
     let lowest = lowest_tangent;
     let TrajectoryMasses {
         minimum: minimum_mass,
         curvature,
         ..
-    } = trajectory_masses(base, primary);
-    let bounds = complementary
-        .iter()
-        .map(|sample| {
-            let law = sample.coefficient.law;
-            let low = lowest(law);
-            let turning = match law.field.tangent_range(law.inverted) {
-                Some((field_low, field_high)) if law.field != FieldLawValues::Linear => {
-                    // `low = f_min t_min`, so `1/t_min = f_min / low`.
-                    (1.0 - field_low / field_high) / low
-                }
-                _ => 0.0,
-            };
-            FilterSampleBound {
-                largest: 1.0 / low,
-                turning,
+    } = trajectory_masses(base, primary, pace).await;
+    let mut bounds = Vec::with_capacity(complementary.len());
+    for sample in complementary.iter() {
+        let law = sample.coefficient.law;
+        let low = lowest(law);
+        let turning = match law.field.tangent_range(law.inverted) {
+            Some((field_low, field_high)) if law.field != FieldLawValues::Linear => {
+                // `low = f_min t_min`, so `1/t_min = f_min / low`.
+                (1.0 - field_low / field_high) / low
             }
-        })
-        .collect::<Vec<_>>();
-    grid_filter_reach(
+            _ => 0.0,
+        };
+        bounds.push(FilterSampleBound {
+            largest: 1.0 / low,
+            turning,
+        });
+        pace.tick(2).await;
+    }
+    grid_filter_reach_paced(
         base.element_nodes(),
         base.constitutive_samples(),
         |sample| bounds[sample],
         &minimum_mass,
         &curvature,
+        pace,
     )
+    .await
 }
 
 /// The lowest factor a coefficient law's tangent reaches over its drive, its
@@ -5798,9 +5868,10 @@ struct TrajectoryMasses {
     curvature: Vec<f64>,
 }
 
-fn trajectory_masses(
+async fn trajectory_masses(
     base: &CanonicalWaveOperator,
     primary: &TemporalSites<TemporalPrimarySample>,
+    pace: &Pace,
 ) -> TrajectoryMasses {
     let mut reference = vec![0.0; base.degrees_of_freedom()];
     let mut minimum = vec![0.0; base.degrees_of_freedom()];
@@ -5811,12 +5882,14 @@ fn trajectory_masses(
         reference[node] += authored;
         minimum[node] += authored * lowest_tangent(sample.coefficient.law);
         restoring[node] += authored * sample.restoring.curvature_bound();
+        pace.tick(2).await;
     }
     let curvature = restoring
         .iter()
         .zip(&minimum)
         .map(|(restoring, mass)| restoring / mass)
         .collect();
+    pace.tick(base.degrees_of_freedom()).await;
     TrajectoryMasses {
         reference,
         minimum,
@@ -5838,14 +5911,15 @@ fn trajectory_masses(
 /// driven sample's `(S − 1) w Cᵀ J C`, added where it lands. A driven region
 /// that stays slower than what surrounds it, even at its drive's lowest,
 /// then leaves the ceiling to the surroundings.
-fn per_node_eigenvalue_bound(
+async fn per_node_eigenvalue_bound(
     base: &CanonicalWaveOperator,
     quadratic: &QuadraticWaveOperator,
     primary: &TemporalSites<TemporalPrimarySample>,
     complementary: &TemporalSites<TemporalComplementarySample>,
+    pace: &Pace,
 ) -> Result<Option<f64>, WaveError> {
-    let masses = trajectory_masses(base, primary);
-    let rows = trajectory_stiffness_rows(base, quadratic, &masses, complementary)?;
+    let masses = trajectory_masses(base, primary, pace).await;
+    let rows = trajectory_stiffness_rows(base, quadratic, &masses, complementary, pace).await?;
     let mut largest = 0.0_f64;
     for (row, stiffness) in rows.iter().enumerate() {
         let bound = stiffness + masses.curvature[row];
@@ -5854,6 +5928,7 @@ fn per_node_eigenvalue_bound(
         }
         largest = largest.max(bound);
     }
+    pace.tick(rows.len()).await;
     Ok((largest > 0.0).then_some(largest))
 }
 
@@ -5861,11 +5936,12 @@ fn per_node_eigenvalue_bound(
 /// [`per_node_eigenvalue_bound`]'s Gershgorin rows, with every sample at the
 /// largest map and every node at the least mass the trajectory reaches. A
 /// row may be infinite where a law names no bound.
-fn trajectory_stiffness_rows(
+async fn trajectory_stiffness_rows(
     base: &CanonicalWaveOperator,
     quadratic: &QuadraticWaveOperator,
     masses: &TrajectoryMasses,
     complementary: &TemporalSites<TemporalComplementarySample>,
+    pace: &Pace,
 ) -> Result<Vec<f64>, WaveError> {
     if quadratic.degrees_of_freedom() != base.degrees_of_freedom() {
         return Err(WaveError::InvalidState);
@@ -5875,18 +5951,30 @@ fn trajectory_stiffness_rows(
         quadratic.columns(),
         quadratic.lumped_mass(),
     );
-    let mut stiffness = std::borrow::Cow::Borrowed(quadratic.stiffness_values());
+    // The assembled values, copied a slice at a time once a driven sample
+    // first changes them: 1.7 million at 88,000 nodes, a 13 MiB copy.
+    let mut driven: Option<Vec<f64>> = None;
     for (index, (sample, temporal)) in base
         .constitutive_samples()
         .iter()
         .zip(complementary.iter())
         .enumerate()
     {
+        pace.tick(1).await;
         let extra = 1.0 / lowest_tangent(temporal.coefficient.law) - 1.0;
         if extra <= 0.0 {
             continue;
         }
-        let values = stiffness.to_mut();
+        if driven.is_none() {
+            let assembled = quadratic.stiffness_values();
+            let mut copy = Vec::with_capacity(assembled.len());
+            for slice in assembled.chunks(1 << 14) {
+                copy.extend_from_slice(slice);
+                pace.tick(slice.len()).await;
+            }
+            driven = Some(copy);
+        }
+        let values = driven.as_mut().expect("copied just above");
         let nodes = base.element_nodes()[index / 6];
         let curls = sample.curls();
         for (row, row_curl) in nodes.iter().zip(curls) {
@@ -5901,16 +5989,20 @@ fn trajectory_stiffness_rows(
                     extra * sample.integration_weight * mapped.dot(*column_curl);
             }
         }
+        // An element's seven rows by seven columns.
+        pace.tick(49).await;
     }
-    Ok((0..lumped.len())
-        .map(|row| {
-            let sum = stiffness[offsets[row] as usize..offsets[row + 1] as usize]
-                .iter()
-                .map(|value| value.abs())
-                .sum::<f64>();
-            sum / lumped[row] * (masses.reference[row] / masses.minimum[row])
-        })
-        .collect())
+    let stiffness = driven
+        .as_deref()
+        .unwrap_or_else(|| quadratic.stiffness_values());
+    let mut rows = Vec::with_capacity(lumped.len());
+    for row in 0..lumped.len() {
+        let entries = &stiffness[offsets[row] as usize..offsets[row + 1] as usize];
+        let sum = entries.iter().map(|value| value.abs()).sum::<f64>();
+        rows.push(sum / lumped[row] * (masses.reference[row] / masses.minimum[row]));
+        pace.tick(entries.len() + 1).await;
+    }
+    Ok(rows)
 }
 
 /// Gate O: a self-oscillating law's short-wave limit.
@@ -5952,13 +6044,16 @@ pub const FIELD_LAW_STEP_SHARE: f64 = 0.9;
 /// complementary map without the field law's tangent, so this overstates the
 /// viscous operator's reach a little and the cap errs safe. Without a field
 /// law `rows` is `None` and `G` is the assembled row, as it always was.
-fn short_wave_viscosity(
+///
+/// It stops between units of its work.
+async fn short_wave_viscosity_paced(
     base: &CanonicalWaveOperator,
     quadratic: &QuadraticWaveOperator,
     primary: &TemporalSites<TemporalPrimarySample>,
     element_short_wave: &[f64],
     maximum_time_step: f64,
     rows: Option<&[f64]>,
+    pace: &Pace,
 ) -> Result<Vec<f64>, WaveError> {
     if quadratic.degrees_of_freedom() != base.degrees_of_freedom() {
         return Err(WaveError::InvalidState);
@@ -5969,6 +6064,7 @@ fn short_wave_viscosity(
             let element = contribution.element as usize;
             gain[element] = gain[element].max(sample.loss.base_rate);
         }
+        pace.tick(1).await;
     }
     let (offsets, stiffness, mass) = (
         quadratic.row_offsets(),
@@ -5987,6 +6083,7 @@ fn short_wave_viscosity(
     let ceiling = 1.0 / maximum_time_step;
     let mut viscosity = vec![0.0; base.constitutive_samples().len()];
     for (index, value) in viscosity.iter_mut().enumerate() {
+        pace.tick(7).await;
         let element = index / 6;
         let authored = element_short_wave.get(element).copied().unwrap_or(0.0);
         if gain[element] <= 0.0 && authored <= 0.0 {
@@ -6007,9 +6104,10 @@ fn short_wave_viscosity(
 
 /// The nodes a van der Pol channel makes active, as the device marks them: a
 /// contribution carrying the law at a positive rate.
-fn active_nodes(
+async fn active_nodes(
     base: &CanonicalWaveOperator,
     primary: &TemporalSites<TemporalPrimarySample>,
+    pace: &Pace,
 ) -> Vec<bool> {
     let mut active = vec![false; base.degrees_of_freedom()];
     for (contribution, sample) in base.primary_contributions().iter().zip(primary.iter()) {
@@ -6019,6 +6117,7 @@ fn active_nodes(
             active[contribution.node as usize] = true;
         }
     }
+    pace.tick(primary.len()).await;
     active
 }
 
@@ -7380,11 +7479,12 @@ fn inverse_error(
 /// A nonlinear primary map at an outgoing trace or an absorbing wall is
 /// admitted: its kick is the discrete-gradient counterpart of the linear one
 /// (`nonlinear_outgoing_kick_with`, `damped_nonlinear_kick`).
-fn nonlinear_admission(
+async fn nonlinear_admission(
     base: &CanonicalWaveOperator,
     _primary: &TemporalSites<TemporalPrimarySample>,
     complementary: &TemporalSites<TemporalComplementarySample>,
     model: TopologyWaveModel<'_>,
+    pace: &Pace,
 ) -> Result<(), WaveError> {
     let name = |material: MaterialId| {
         model
@@ -7392,6 +7492,7 @@ fn nonlinear_admission(
             .map_or_else(String::new, |material| material.name.clone())
     };
     for (sample, temporal) in base.constitutive_samples().iter().zip(complementary.iter()) {
+        pace.tick(1).await;
         let coefficient = temporal.coefficient;
         if coefficient.law.field == FieldLawValues::Linear {
             continue;
@@ -7414,9 +7515,10 @@ fn nonlinear_admission(
 
 /// Contribution indices grouped by node, stable within each node, as CSR
 /// offsets and entries.
-fn group_by_node(
+async fn group_by_node(
     contributions: &[crate::LinearPrimaryContribution],
     node_count: usize,
+    pace: &Pace,
 ) -> (Vec<usize>, Vec<u32>) {
     let mut offsets = vec![0usize; node_count + 1];
     for contribution in contributions {
@@ -7425,6 +7527,7 @@ fn group_by_node(
     for node in 0..node_count {
         offsets[node + 1] += offsets[node];
     }
+    pace.tick(contributions.len() + node_count).await;
     let mut cursor = offsets.clone();
     let mut entries = vec![0u32; contributions.len()];
     for (index, contribution) in contributions.iter().enumerate() {
@@ -7432,6 +7535,7 @@ fn group_by_node(
         entries[*slot] = index as u32;
         *slot += 1;
     }
+    pace.tick(contributions.len()).await;
     (offsets, entries)
 }
 

@@ -35490,3 +35490,46 @@ the device.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
   nightly after the push, whose pages-blocked browser fixtures run the
   stepped pack in wasm.
+
+## 2026-12-05 — A preparation's finish and a driven medium's bounds stop between units of their work
+
+- **Why.** Worth checking sometime (C8.5): without workers, the cooperative
+  runner meets preparation units that never yield. Timed again on the M1 Max
+  at 87,000 to 88,000 nodes (the double slit and the plasma mirror, fresh, a
+  remesh from 0.04 handed off, and a density edit), one unit at a time: the
+  canonical operator's finish 15 to 18 ms in every preparation; a driven
+  medium's filter reach 19 to 20, its recovery 5 to 6 and its time-step
+  bound 13.6 to 37.5; a handoff's extension reach 12, complementary
+  extension 11.6 to 13 and curve tracing about 11; the measurements' last
+  slice about 26 (the far-field stencil 17.4 to 17.9, a probe 8.4 to 8.6);
+  assembling boundary laws 5 to 8 and recovering separated curves about 5.
+  C8.5's legalizing of edges (31) and the outgoing-history check (26 to 30)
+  no longer take that long. This change takes the first four; the next, the
+  handoff's and the measurements'.
+- **Change.** `funfern_core::pace` again. The canonical assembly job moves
+  its finish's inputs into a paced computation and steps it a unit at a
+  time: connected components, the grid filter's reach, the complementary
+  recovery and the operator's copies, each stopping as it goes. The
+  temporal law work samples as before and then hands its sites to a
+  `TemporalTail`: the trajectory reach, the recovery and the bounds (the
+  nonlinear admission, the grouping by node, the per-node eigenvalue bound,
+  the short-wave rows and viscosity), stopping between units; the job keeps
+  the three labels the diagnostics show through the stage the tail has
+  reached. `from_base` runs the same tail to the end at once. The driven
+  stiffness the bounds raise is copied a slice at a time. A `Stepped` is now
+  `Sync` too, as a job holding one must be to sit in the app's state.
+- **Same results.** Every gallery scene's preparations, fresh at 0.2,
+  remeshed to 0.18 and handed off, and after a density edit, hash the same
+  before and after: mesh, operators, temporal operator, forcing, transfers,
+  sources, probes and far field, and the GPU pack of each, 45 of 45 scenes.
+- **Units.** At 87,000 nodes on a host at a load of about 25: the finish 145
+  units, the longest 2.0 to 2.1 ms; the filter reach 145, the longest 3.0
+  to 3.3; the time-step bound 32, the longest 3.9. The recovery no longer
+  shows among units over 2 ms.
+- **Test.** `an_operators_finish_and_a_driven_mediums_bounds_span_units`: a
+  pumped medium at the Fine preset's edge, 33,819 nodes, prepared a unit at
+  a time; the finish spans 59 units, the filter reach 58, the recovery 2,
+  the time-step bound 16, where each was one.
+- **Mutation** `canonical-finish-in-one-unit`: the finish run to its end in
+  one unit, caught by the test.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

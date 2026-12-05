@@ -2551,6 +2551,65 @@ mod tests {
         );
     }
 
+    /// The units a preparation of `document` at `edge` gives each detail it
+    /// reports, prepared one unit a call, and its nodes.
+    fn units_by_detail(
+        document: &TopologyDocument,
+        edge: f64,
+    ) -> (std::collections::BTreeMap<&'static str, usize>, usize) {
+        let mut runtime = TopologyRuntime::default();
+        let token = runtime
+            .request(
+                1,
+                document,
+                document.model.accepted.compile(1).unwrap(),
+                MeshingOptions {
+                    target_edge_length: edge,
+                    ..options()
+                },
+                true,
+            )
+            .unwrap();
+        let mut units = std::collections::BTreeMap::new();
+        let finished = loop {
+            *units.entry(runtime.detail().unwrap()).or_default() += 1;
+            if let Some(result) = runtime.advance(1) {
+                break result;
+            }
+        };
+        assert_eq!(finished.unwrap(), token);
+        let nodes = runtime
+            .commit_ready(token)
+            .unwrap()
+            .canonical_operator
+            .degrees_of_freedom();
+        (units, nodes)
+    }
+
+    /// A canonical operator's finish, and a driven medium's filter reach,
+    /// recovery and bounds, were a unit each: 15 to 18, 19 to 20, 5 to 6 and
+    /// 13.6 to 37.5 ms at 87k nodes, frames of the static-host page's. At
+    /// the Fine preset's edge each now stops between units of its work. A
+    /// detail is read before its unit, so the unit that crosses into the
+    /// next part counts as the last.
+    #[test]
+    fn an_operators_finish_and_a_driven_mediums_bounds_span_units() {
+        let mut document = TopologyEditor::default().document;
+        pumped(&mut document.model.draft.materials[0]);
+        pumped(&mut document.model.accepted.materials[0]);
+        let (units, nodes) = units_by_detail(&document, 0.04);
+        assert!(nodes > 30_000, "{nodes} nodes");
+        for detail in [
+            "Finishing canonical operator",
+            "Bounding the laws' filter reach",
+            "Compiling the laws' recovery",
+            "Bounding the laws' time step",
+        ] {
+            let spanned = units.get(detail).copied().unwrap_or(0);
+            assert!(spanned >= 2, "{detail}: {spanned} units over {nodes} nodes");
+        }
+    }
+
     /// The editor's document prepared from nothing and committed.
     fn prepared(editor: &TopologyEditor) -> Arc<PreparedTopology> {
         let mut runtime = TopologyRuntime::default();
