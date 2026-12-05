@@ -374,6 +374,8 @@ impl CanonicalPrimaryTransferMap {
 enum CanonicalPrimaryTransferPhase {
     Interpolate,
     Reach,
+    Distances,
+    Nearest,
     Index,
     Extend(usize),
     Done,
@@ -383,7 +385,9 @@ impl CanonicalPrimaryTransferPhase {
     const fn label(self) -> &'static str {
         match self {
             Self::Interpolate => "Preparing primary transfer",
-            Self::Reach => "Finding the primary extension's reach",
+            Self::Reach | Self::Distances | Self::Nearest => {
+                "Finding the primary extension's reach"
+            }
             Self::Index => "Indexing primary donors",
             Self::Extend(_) => "Extending primary values",
             Self::Done => "Finished",
@@ -405,6 +409,10 @@ struct CanonicalPrimaryTransferWork {
     /// lie, each with its nearest element and whether a moved wall swept
     /// over it, in node order.
     pending: Vec<(u32, u32, bool)>,
+    /// Each target element's distance in rings from one the interpolation
+    /// covers, and the walk that extends it.
+    distance: Vec<usize>,
+    distances: Option<ElementDistances>,
     walls: Vec<[usize; 2]>,
     donors: Option<RegionCentroidIndex>,
     sight: Option<WallGrid>,
@@ -417,6 +425,8 @@ impl CanonicalPrimaryTransferWork {
             phase: CanonicalPrimaryTransferPhase::Interpolate,
             map: None,
             pending: Vec::new(),
+            distance: Vec::new(),
+            distances: None,
             walls: Vec::new(),
             donors: None,
             sight: None,
@@ -457,7 +467,20 @@ impl CanonicalPrimaryTransferWork {
                         distance[element] = 0;
                     }
                 }
-                self.walls = extend_element_distances(target_mesh, &mut distance, 2);
+                self.distance = distance;
+                self.distances = Some(ElementDistances::new(2));
+                self.phase = CanonicalPrimaryTransferPhase::Distances;
+            }
+            CanonicalPrimaryTransferPhase::Distances => {
+                let walk = self.distances.as_mut().unwrap();
+                if walk.step(target_mesh, &mut self.distance) {
+                    self.walls = self.distances.take().unwrap().walls;
+                    self.phase = CanonicalPrimaryTransferPhase::Nearest;
+                }
+            }
+            CanonicalPrimaryTransferPhase::Nearest => {
+                let samples = &self.map.as_ref().unwrap().samples;
+                let distance = std::mem::take(&mut self.distance);
                 // Each uncovered node takes its nearest element within reach,
                 // the lowest-numbered of equals.
                 let mut nearest = vec![None::<(usize, usize)>; samples.len()];
@@ -954,6 +977,7 @@ enum CanonicalVectorTransferPhase {
     Bins(usize),
     Locate(usize),
     PrepareExtension,
+    ExtensionReach,
     IndexDonors,
     Extend(usize),
     Pack(usize),
@@ -966,7 +990,7 @@ impl CanonicalVectorTransferPhase {
             Self::Validate => "Checking complementary transfer",
             Self::Bins(_) => "Indexing complementary transfer",
             Self::Locate(_) => "Locating complementary samples",
-            Self::PrepareExtension => "Indexing complementary extension",
+            Self::PrepareExtension | Self::ExtensionReach => "Indexing complementary extension",
             Self::IndexDonors => "Indexing complementary donors",
             Self::Extend(_) => "Extending complementary samples",
             Self::Pack(_) => "Packing complementary transfer",
@@ -1136,6 +1160,7 @@ struct CanonicalVectorTransferWork {
     extended: usize,
     exposed: usize,
     distance: Vec<usize>,
+    distances: Option<ElementDistances>,
     walls: Vec<[usize; 2]>,
     swept_ground: Option<SweptGround>,
 }
@@ -1155,6 +1180,7 @@ impl CanonicalVectorTransferWork {
             extended: 0,
             exposed: 0,
             distance: Vec::new(),
+            distances: None,
             walls: Vec::new(),
             swept_ground: None,
         }
@@ -1312,8 +1338,15 @@ impl CanonicalVectorTransferWork {
                         self.distance[sample_index / QUADRATURE_SAMPLES] = 0;
                     }
                 }
-                self.walls = extend_element_distances(target_mesh, &mut self.distance, 2);
-                self.phase = CanonicalVectorTransferPhase::IndexDonors;
+                self.distances = Some(ElementDistances::new(2));
+                self.phase = CanonicalVectorTransferPhase::ExtensionReach;
+            }
+            CanonicalVectorTransferPhase::ExtensionReach => {
+                let walk = self.distances.as_mut().unwrap();
+                if walk.step(target_mesh, &mut self.distance) {
+                    self.walls = self.distances.take().unwrap().walls;
+                    self.phase = CanonicalVectorTransferPhase::IndexDonors;
+                }
             }
             CanonicalVectorTransferPhase::IndexDonors => {
                 let reachable = self.targets.iter().enumerate().any(|(index, entry)| {
@@ -2462,51 +2495,133 @@ fn triangle_centroid(mesh: &TriMesh, vertices: [usize; 3]) -> Point2 {
 /// returns the mesh's walls, the edges only one element owns: the outer
 /// boundary, hole rims and each side of a curve. The two sides of a curve are
 /// separate vertices, so no ring crosses one.
-fn extend_element_distances(
-    mesh: &TriMesh,
-    distance: &mut [usize],
+/// Extends each element's distance in rings from those at zero, up to
+/// `rings`, across shared sides, and finds the sides only one element has,
+/// a slice at a time: the sides filed, their adjacency, each ring and the
+/// walls, [`DISTANCE_SLICE`] a step, in the order one pass takes them. In one
+/// step it was 11.6 to 13 ms at 88,000 nodes on the M1 Max (2026-12-05).
+struct ElementDistances {
     rings: usize,
-) -> Vec<[usize; 2]> {
-    let mut sides = BTreeMap::<(usize, usize), Vec<usize>>::new();
-    for (triangle, element) in mesh.triangles.iter().enumerate() {
-        for [left, right] in [
-            [element.vertices[0], element.vertices[1]],
-            [element.vertices[1], element.vertices[2]],
-            [element.vertices[2], element.vertices[0]],
-        ] {
-            sides
-                .entry((left.min(right), left.max(right)))
-                .or_default()
-                .push(triangle);
+    stage: DistanceStage,
+    sides: BTreeMap<(usize, usize), Vec<usize>>,
+    adjacent: Vec<Vec<usize>>,
+    /// The sides only one element has, in side order.
+    walls: Vec<[usize; 2]>,
+}
+
+/// Where an [`ElementDistances`] is: the next element whose sides it files,
+/// the last side whose adjacency or wall it took, or the ring and element it
+/// extends from.
+#[derive(Clone, Copy)]
+enum DistanceStage {
+    Sides(usize),
+    Adjacent(Option<(usize, usize)>),
+    Rings(usize, usize),
+    Walls(Option<(usize, usize)>),
+    Done,
+}
+
+/// The elements or sides an [`ElementDistances`] takes a step.
+const DISTANCE_SLICE: usize = 4096;
+
+impl ElementDistances {
+    fn new(rings: usize) -> Self {
+        Self {
+            rings,
+            stage: DistanceStage::Sides(0),
+            sides: BTreeMap::new(),
+            adjacent: Vec::new(),
+            walls: Vec::new(),
         }
     }
-    let mut adjacent = vec![Vec::new(); mesh.triangles.len()];
-    for triangles in sides.values() {
-        for &left in triangles {
-            for &right in triangles {
-                if left != right {
-                    adjacent[left].push(right);
+
+    /// One slice of the walk over `mesh`, extending `distance`: whether the
+    /// distances and the walls are done.
+    fn step(&mut self, mesh: &TriMesh, distance: &mut [usize]) -> bool {
+        let count = mesh.triangles.len();
+        let after = |side: Option<(usize, usize)>| {
+            (
+                side.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded),
+                std::ops::Bound::Unbounded,
+            )
+        };
+        match self.stage {
+            DistanceStage::Sides(start) => {
+                let end = (start + DISTANCE_SLICE).min(count);
+                for (triangle, element) in mesh.triangles[start..end].iter().enumerate() {
+                    for [left, right] in [
+                        [element.vertices[0], element.vertices[1]],
+                        [element.vertices[1], element.vertices[2]],
+                        [element.vertices[2], element.vertices[0]],
+                    ] {
+                        self.sides
+                            .entry((left.min(right), left.max(right)))
+                            .or_default()
+                            .push(start + triangle);
+                    }
                 }
+                self.stage = if end < count {
+                    DistanceStage::Sides(end)
+                } else {
+                    self.adjacent = vec![Vec::new(); count];
+                    DistanceStage::Adjacent(None)
+                };
             }
-        }
-    }
-    for ring in 0..rings {
-        for left in 0..mesh.triangles.len() {
-            if distance[left] != ring {
-                continue;
-            }
-            for &right in &adjacent[left] {
-                if distance[right] > ring + 1 {
-                    distance[right] = ring + 1;
+            DistanceStage::Adjacent(last) => {
+                let mut taken = None;
+                for (side, triangles) in self.sides.range(after(last)).take(DISTANCE_SLICE) {
+                    for &left in triangles {
+                        for &right in triangles {
+                            if left != right {
+                                self.adjacent[left].push(right);
+                            }
+                        }
+                    }
+                    taken = Some(*side);
                 }
+                self.stage = match taken {
+                    Some(side) => DistanceStage::Adjacent(Some(side)),
+                    None => DistanceStage::Rings(0, 0),
+                };
             }
+            DistanceStage::Rings(ring, _) if ring >= self.rings => {
+                self.stage = DistanceStage::Walls(None);
+            }
+            DistanceStage::Rings(ring, start) => {
+                let end = (start + DISTANCE_SLICE).min(count);
+                for left in start..end {
+                    if distance[left] != ring {
+                        continue;
+                    }
+                    for &right in &self.adjacent[left] {
+                        if distance[right] > ring + 1 {
+                            distance[right] = ring + 1;
+                        }
+                    }
+                }
+                self.stage = if end < count {
+                    DistanceStage::Rings(ring, end)
+                } else {
+                    DistanceStage::Rings(ring + 1, 0)
+                };
+            }
+            DistanceStage::Walls(last) => {
+                let mut taken = None;
+                for (side, triangles) in self.sides.range(after(last)).take(DISTANCE_SLICE) {
+                    if triangles.len() == 1 {
+                        self.walls.push([side.0, side.1]);
+                    }
+                    taken = Some(*side);
+                }
+                self.stage = match taken {
+                    Some(side) => DistanceStage::Walls(Some(side)),
+                    None => DistanceStage::Done,
+                };
+            }
+            DistanceStage::Done => {}
         }
+        matches!(self.stage, DistanceStage::Done)
     }
-    sides
-        .into_iter()
-        .filter(|(_, triangles)| triangles.len() == 1)
-        .map(|((left, right), _)| [left, right])
-        .collect()
 }
 
 fn barycentric(mesh: &TriMesh, vertices: [usize; 3], point: Point2) -> Option<[f64; 3]> {

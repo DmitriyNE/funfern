@@ -10,6 +10,7 @@ use crate::topology_editor::{
     TopologyBoundaryProbeTarget, TopologyDocument, TopologyProbeDefinition, TopologyProbeTarget,
 };
 use bevy::platform::time::Instant;
+use funfern_core::pace::{Pace, Stepped};
 use funfern_core::*;
 use std::sync::Arc;
 use std::time::Duration;
@@ -428,10 +429,18 @@ pub struct TopologyPreparationJob {
     require_solver_handoff: bool,
     adapted: bool,
     carries_totals: bool,
+    /// The probes and the far field, compiled a unit at a time.
+    measuring: Option<Stepped<Measurements>>,
     done: bool,
     timing: TopologyPreparationTiming,
     meshing: MeshingOptions,
 }
+
+/// A preparation's compiled probes and far field.
+type Measurements = (
+    Vec<CompiledTopologyProbe>,
+    Option<Result<Arc<QuadraticFarFieldStencil>, String>>,
+);
 
 impl TopologyPreparationJob {
     /// Whether this document carries a material law at all. Every document
@@ -718,6 +727,7 @@ impl TopologyPreparationJob {
             require_solver_handoff,
             adapted: false,
             carries_totals: true,
+            measuring: None,
             done: false,
             timing: TopologyPreparationTiming::default(),
             meshing: options,
@@ -798,6 +808,7 @@ impl TopologyPreparationJob {
             require_solver_handoff: true,
             adapted: true,
             carries_totals,
+            measuring: None,
             done: false,
             timing: TopologyPreparationTiming::default(),
         })
@@ -1262,62 +1273,15 @@ impl TopologyPreparationJob {
 
         self.phase = TopologyPreparationPhase::CompilingMeasurements;
         let measurements_started = Instant::now();
+        if self.measuring.is_none() {
+            self.measuring = Some(self.start_measurements());
+        }
+        let measured = self.measuring.as_mut().and_then(Stepped::step);
+        self.timing.measurements_ms += elapsed_ms(measurements_started);
+        let (probes, far_field) = measured?;
+        self.measuring = None;
         let mesh = self.mesh.as_ref().unwrap().clone();
         let operator = self.operator.as_ref().unwrap().clone();
-        // Every stencil below places itself against the *base* coefficients,
-        // the same ones both assemblies were built from. Reading the authored
-        // model instead would refuse a law-carrying material outright - the
-        // probe's own error says the mesh is unusable, which it is not - so a
-        // document with a drive and an enabled probe or source could not be
-        // prepared at all.
-        self.ensure_stripped_model();
-        let probes = compile_probes_reusing(
-            &self.probes,
-            &mesh,
-            &operator,
-            &self.bundle,
-            self.stripped_model(),
-            self.operator_reused
-                .then_some(self.previous.as_deref())
-                .flatten(),
-        );
-        let far_field = self
-            .previous
-            .as_ref()
-            .filter(|previous| {
-                self.operator_reused
-                    && previous.far_field_settings == self.far_field
-                    && previous.point_source.enabled == self.point_source.enabled
-                    && previous.point_source.spatial_eq(self.point_source)
-                    && volume_source_layout_eq(
-                        &previous.bundle.authored.volume_sources,
-                        &self.bundle.authored.volume_sources,
-                    )
-            })
-            .map(|previous| previous.far_field.clone())
-            .unwrap_or_else(|| {
-                self.far_field.enabled.then(|| {
-                    // The authored model, not the stripped one the fixed
-                    // assembly reads: the projection has to see a drive on
-                    // the exterior to refuse it, and the stripped model has
-                    // none by construction.
-                    QuadraticFarFieldStencil::build_topology(
-                        &mesh,
-                        &operator,
-                        &self.bundle.plan,
-                        self.bundle.model(),
-                        FarFieldCompileOptions {
-                            inset: self.far_field.inset,
-                            sample_count: FAR_FIELD_CONTOUR_POINTS,
-                            point_source: Some(self.point_source),
-                            volume_sources: &self.bundle.authored.volume_sources,
-                        },
-                    )
-                    .map(Arc::new)
-                    .map_err(|error| error.to_string())
-                })
-            });
-        self.timing.measurements_ms += elapsed_ms(measurements_started);
         self.done = true;
         self.phase = TopologyPreparationPhase::Ready;
         let stripped_model = self.driven().then(|| {
@@ -1356,6 +1320,87 @@ impl TopologyPreparationJob {
             timing: self.timing,
             meshing: self.meshing,
         }))
+    }
+
+    /// The probes and the far field, their inputs moved into a computation
+    /// that stops between units of its work: one point stencil after another.
+    /// In one slice they took about 26 ms at 88,000 nodes on the M1 Max, the
+    /// far field's 256 contour points 17.4 to 17.9 of it (2026-12-05).
+    fn start_measurements(&mut self) -> Stepped<Measurements> {
+        // Every stencil places itself against the *base* coefficients, the
+        // same ones both assemblies were built from. Reading the authored
+        // model instead would refuse a law-carrying material outright - the
+        // probe's own error says the mesh is unusable, which it is not - so a
+        // document with a drive and an enabled probe or source could not be
+        // prepared at all.
+        self.ensure_stripped_model();
+        let stripped = self
+            .stripped_model
+            .clone()
+            .expect("the stripped model is built just above");
+        let definitions = self.probes.clone();
+        let mesh = self.mesh.as_ref().unwrap().clone();
+        let operator = self.operator.as_ref().unwrap().clone();
+        let bundle = self.bundle.clone();
+        let reused = self
+            .operator_reused
+            .then(|| self.previous.clone())
+            .flatten();
+        let kept_far_field = self
+            .previous
+            .as_ref()
+            .filter(|previous| {
+                self.operator_reused
+                    && previous.far_field_settings == self.far_field
+                    && previous.point_source.enabled == self.point_source.enabled
+                    && previous.point_source.spatial_eq(self.point_source)
+                    && volume_source_layout_eq(
+                        &previous.bundle.authored.volume_sources,
+                        &self.bundle.authored.volume_sources,
+                    )
+            })
+            .map(|previous| previous.far_field.clone());
+        let (settings, point_source) = (self.far_field, self.point_source);
+        Stepped::new(async move {
+            let pace = Pace::default();
+            let probes = compile_probes_reusing(
+                &definitions,
+                &mesh,
+                &operator,
+                &bundle,
+                stripped.as_model(),
+                reused.as_deref(),
+                &pace,
+            )
+            .await;
+            let far_field = match kept_far_field {
+                Some(far_field) => far_field,
+                // The authored model, not the stripped one the fixed
+                // assembly reads: the projection has to see a drive on the
+                // exterior to refuse it, and the stripped model has none by
+                // construction.
+                None if settings.enabled => Some(
+                    QuadraticFarFieldStencil::build_topology_paced(
+                        &mesh,
+                        &operator,
+                        &bundle.plan,
+                        bundle.model(),
+                        FarFieldCompileOptions {
+                            inset: settings.inset,
+                            sample_count: FAR_FIELD_CONTOUR_POINTS,
+                            point_source: Some(point_source),
+                            volume_sources: &bundle.authored.volume_sources,
+                        },
+                        &pace,
+                    )
+                    .await
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string()),
+                ),
+                None => None,
+            };
+            (probes, far_field)
+        })
     }
 
     /// Starts the cooperative volume-source compilation once the operator and,
@@ -1857,65 +1902,54 @@ fn compile_canonical_forcing(
     Ok(forcing)
 }
 
-fn compile_probes(
-    probes: &[TopologyProbeDefinition],
-    mesh: &TriMesh,
-    operator: &QuadraticWaveOperator,
-    bundle: &AcceptedTopology,
-    model: TopologyWaveModel<'_>,
-) -> Vec<CompiledTopologyProbe> {
-    probes
-        .iter()
-        .map(|probe| {
-            let result = if !probe.enabled {
-                TopologyProbeCompilation::Disabled
-            } else {
-                compile_probe(probe, mesh, operator, bundle, model)
-                    .map(Box::new)
-                    .map(TopologyProbeCompilation::Ready)
-                    .unwrap_or_else(TopologyProbeCompilation::Failed)
-            };
-            CompiledTopologyProbe {
-                id: probe.id,
-                result,
-            }
-        })
-        .collect()
-}
-
-fn compile_probes_reusing(
+/// Each probe compiled, or taken as it was from `previous` where nothing it
+/// reads has changed, stopping after each point stencil a probe builds.
+async fn compile_probes_reusing(
     probes: &[TopologyProbeDefinition],
     mesh: &TriMesh,
     operator: &QuadraticWaveOperator,
     bundle: &AcceptedTopology,
     model: TopologyWaveModel<'_>,
     previous: Option<&PreparedTopology>,
+    pace: &Pace,
 ) -> Vec<CompiledTopologyProbe> {
-    probes
-        .iter()
-        .map(|probe| {
-            if let Some(previous) = previous
-                && previous
-                    .probe_definitions
-                    .iter()
-                    .any(|definition| definition == probe)
-                && let Some(compiled) = previous.probes.iter().find(|entry| entry.id == probe.id)
-            {
-                return compiled.clone();
-            }
-            compile_probes(std::slice::from_ref(probe), mesh, operator, bundle, model)
-                .pop()
-                .expect("one probe compiles to one result")
-        })
-        .collect()
+    let mut compiled = Vec::with_capacity(probes.len());
+    for probe in probes {
+        if let Some(previous) = previous
+            && previous
+                .probe_definitions
+                .iter()
+                .any(|definition| definition == probe)
+            && let Some(kept) = previous.probes.iter().find(|entry| entry.id == probe.id)
+        {
+            compiled.push(kept.clone());
+            continue;
+        }
+        let result = if !probe.enabled {
+            TopologyProbeCompilation::Disabled
+        } else {
+            compile_probe(probe, mesh, operator, bundle, model, pace)
+                .await
+                .map(Box::new)
+                .map(TopologyProbeCompilation::Ready)
+                .unwrap_or_else(TopologyProbeCompilation::Failed)
+        };
+        compiled.push(CompiledTopologyProbe {
+            id: probe.id,
+            result,
+        });
+        pace.tick(POINT_STENCIL_ITEMS).await;
+    }
+    compiled
 }
 
-fn compile_probe(
+async fn compile_probe(
     probe: &TopologyProbeDefinition,
     mesh: &TriMesh,
     operator: &QuadraticWaveOperator,
     bundle: &AcceptedTopology,
     model: TopologyWaveModel<'_>,
+    pace: &Pace,
 ) -> Result<TopologyProbeStencil, String> {
     match &probe.target {
         TopologyProbeTarget::Point(point) => {
@@ -1925,9 +1959,10 @@ fn compile_probe(
         }
         TopologyProbeTarget::Segment { start, end, preset } => {
             let count = preset.spatial_points();
-            (0..count)
-                .map(|index| {
-                    let fraction = index as f64 / (count - 1) as f64;
+            let mut points = Vec::with_capacity(count);
+            for index in 0..count {
+                let fraction = index as f64 / (count - 1) as f64;
+                points.push(
                     QuadraticPointStencil::build_topology(
                         mesh,
                         operator,
@@ -1935,10 +1970,11 @@ fn compile_probe(
                         model,
                         start.lerp(*end, fraction),
                     )
-                    .map_err(|error| error.to_string())
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map(TopologyProbeStencil::Segment)
+                    .map_err(|error| error.to_string())?,
+                );
+                pace.tick(POINT_STENCIL_ITEMS).await;
+            }
+            Ok(TopologyProbeStencil::Segment(points))
         }
         TopologyProbeTarget::Boundary(target) => {
             compile_boundary_probe(target, mesh, operator, bundle, model)
@@ -2552,22 +2588,38 @@ mod tests {
     }
 
     /// The units a preparation of `document` at `edge` gives each detail it
-    /// reports, prepared one unit a call, and its nodes.
+    /// reports, prepared one unit a call, and its nodes: from nothing, or
+    /// handed off from a preparation at `from`.
     fn units_by_detail(
         document: &TopologyDocument,
+        from: Option<f64>,
         edge: f64,
     ) -> (std::collections::BTreeMap<&'static str, usize>, usize) {
         let mut runtime = TopologyRuntime::default();
+        let at = |edge: f64| MeshingOptions {
+            target_edge_length: edge,
+            ..options()
+        };
+        if let Some(from) = from {
+            let token = runtime
+                .request(
+                    1,
+                    document,
+                    document.model.accepted.compile(1).unwrap(),
+                    at(from),
+                    true,
+                )
+                .unwrap();
+            prepare(&mut runtime).expect("the scene prepares");
+            runtime.commit_ready(token).unwrap();
+        }
         let token = runtime
             .request(
                 1,
                 document,
                 document.model.accepted.compile(1).unwrap(),
-                MeshingOptions {
-                    target_edge_length: edge,
-                    ..options()
-                },
-                true,
+                at(edge),
+                from.is_none(),
             )
             .unwrap();
         let mut units = std::collections::BTreeMap::new();
@@ -2597,13 +2649,40 @@ mod tests {
         let mut document = TopologyEditor::default().document;
         pumped(&mut document.model.draft.materials[0]);
         pumped(&mut document.model.accepted.materials[0]);
-        let (units, nodes) = units_by_detail(&document, 0.04);
+        let (units, nodes) = units_by_detail(&document, None, 0.04);
         assert!(nodes > 30_000, "{nodes} nodes");
         for detail in [
             "Finishing canonical operator",
             "Bounding the laws' filter reach",
             "Compiling the laws' recovery",
             "Bounding the laws' time step",
+        ] {
+            let spanned = units.get(detail).copied().unwrap_or(0);
+            assert!(spanned >= 2, "{detail}: {spanned} units over {nodes} nodes");
+        }
+    }
+
+    /// A handoff's extension reach, complementary extension and curve
+    /// tracing, and the probes and far field, were a unit each: 11 to 13, 11.6
+    /// to 13, about 11 and about 26 ms at 88k nodes, frames of the
+    /// static-host page's. Each now stops between units of its work. A
+    /// detail is read before its unit, so the unit that crosses into the
+    /// next part counts as the last.
+    #[test]
+    fn a_handoffs_transfers_and_its_measurements_span_units() {
+        let document = crate::topology_examples::catalog()
+            .iter()
+            .find(|example| example.name == "Double slit")
+            .unwrap()
+            .document
+            .clone();
+        let (units, nodes) = units_by_detail(&document, Some(0.06), 0.058);
+        assert!(nodes > 8_192, "{nodes} nodes");
+        for detail in [
+            "Finding the primary extension's reach",
+            "Indexing complementary extension",
+            "Tracing the separated curves",
+            "Compiling probes",
         ] {
             let spanned = units.get(detail).copied().unwrap_or(0);
             assert!(spanned >= 2, "{detail}: {spanned} units over {nodes} nodes");

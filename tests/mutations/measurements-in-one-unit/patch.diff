@@ -1,0 +1,15 @@
+--- a/crates/funfern-app/src/topology_runtime.rs
++++ b/crates/funfern-app/src/topology_runtime.rs
+@@ -1276,7 +1276,11 @@
+         if self.measuring.is_none() {
+             self.measuring = Some(self.start_measurements());
+         }
+-        let measured = self.measuring.as_mut().and_then(Stepped::step);
++        let measured = self.measuring.as_mut().and_then(|stepped| loop {
++            if let Some(measured) = stepped.step() {
++                break Some(measured);
++            }
++        });
+         self.timing.measurements_ms += elapsed_ms(measurements_started);
+         let (probes, far_field) = measured?;
+         self.measuring = None;

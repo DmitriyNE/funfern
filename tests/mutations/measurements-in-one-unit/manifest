@@ -1,0 +1,4 @@
+about: a preparation's probes and far field compile in one unit again, about 26 ms at 88k nodes in a frame of the static-host page's
+test: cargo test --release -p funfern-app --lib -- topology_runtime::tests::a_handoffs_transfers_and_its_measurements_span_units
+expect: Compiling probes: [01] units over
+needs: cpu

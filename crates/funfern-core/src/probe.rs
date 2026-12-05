@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::pace::{Pace, finish};
 use crate::{
     BoundaryLabel, EvaluatedMaterial, PlannedBoundarySource, Point2, PointSource,
     QuadraticWaveOperator, RegionId, TopologyMeshPlan, TopologyWaveModel, TriMesh, VolumeSource,
@@ -1059,6 +1060,11 @@ impl QuadraticBoundaryStencil {
     }
 }
 
+/// What a point stencil a far-field contour or a probe's segment builds counts
+/// on a [`Pace`]: 70 to 130 microseconds of locating and fitting each at
+/// 88,000 nodes on the M1 Max, so a unit holds eight of them.
+pub const POINT_STENCIL_ITEMS: usize = 8192;
+
 impl QuadraticFarFieldStencil {
     /// Compiles a rectangular Huygens contour from the unified topology model.
     /// Every modeled curve must lie strictly inside the contour, leaving one
@@ -1069,6 +1075,28 @@ impl QuadraticFarFieldStencil {
         plan: &TopologyMeshPlan,
         model: TopologyWaveModel<'_>,
         options: FarFieldCompileOptions<'_>,
+    ) -> Result<Self, FarFieldCompileError> {
+        finish(Self::build_topology_paced(
+            mesh,
+            operator,
+            plan,
+            model,
+            options,
+            &Pace::default(),
+        ))
+    }
+
+    /// [`Self::build_topology`], stopping between units of its work: its
+    /// checks over the mesh, the source's reach, and each contour point's
+    /// stencil. In one step it was 17.4 to 17.9 ms of 256 points at 88,000
+    /// nodes on the M1 Max (2026-12-05).
+    pub async fn build_topology_paced(
+        mesh: &TriMesh,
+        operator: &QuadraticWaveOperator,
+        plan: &TopologyMeshPlan,
+        model: TopologyWaveModel<'_>,
+        options: FarFieldCompileOptions<'_>,
+        pace: &Pace,
     ) -> Result<Self, FarFieldCompileError> {
         let FarFieldCompileOptions {
             inset,
@@ -1110,6 +1138,7 @@ impl QuadraticFarFieldStencil {
         {
             return Err(FarFieldCompileError::InvalidInputs);
         }
+        pace.tick(mesh.triangles.len()).await;
         if !inset.is_finite() || inset <= 0.0 || 2.0 * inset >= plan.domain.minimum_extent() {
             return Err(FarFieldCompileError::InvalidInset);
         }
@@ -1182,6 +1211,8 @@ impl QuadraticFarFieldStencil {
             if outside > FAR_FIELD_SOURCE_SHARE_OUTSIDE * total {
                 return Err(FarFieldCompileError::DrivenExterior);
             }
+            pace.tick(mesh.triangles.len() + operator.node_points().len())
+                .await;
         }
 
         if !plan
@@ -1223,18 +1254,17 @@ impl QuadraticFarFieldStencil {
             return Err(FarFieldCompileError::InvalidWaveSpeed);
         }
 
-        let samples = rectangular_far_field_contour(plan.domain, inset, sample_count)
-            .into_iter()
-            .map(|(position, normal)| {
-                let stencil =
-                    QuadraticPointStencil::build_topology(mesh, operator, plan, model, position)
-                        .map_err(FarFieldCompileError::ContourUnavailable)?;
-                if stencil.region != exterior_region {
-                    return Err(FarFieldCompileError::ContourLeavesExterior);
-                }
-                Ok((stencil, position, normal))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut samples = Vec::with_capacity(sample_count);
+        for (position, normal) in rectangular_far_field_contour(plan.domain, inset, sample_count) {
+            let stencil =
+                QuadraticPointStencil::build_topology(mesh, operator, plan, model, position)
+                    .map_err(FarFieldCompileError::ContourUnavailable)?;
+            if stencil.region != exterior_region {
+                return Err(FarFieldCompileError::ContourLeavesExterior);
+            }
+            samples.push((stencil, position, normal));
+            pace.tick(POINT_STENCIL_ITEMS).await;
+        }
         let perimeter = 2.0 * (plan.domain.width() + plan.domain.height() - 4.0 * inset);
         Ok(Self {
             samples,

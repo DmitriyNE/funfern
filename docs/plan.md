@@ -1918,13 +1918,16 @@ is next touched.
   Counting the origin plus the steps times the step would make it exact
   (C8.3, 2026-11-12).
 - Without workers, as the static-host page runs when its worker pool cannot
-  start, the cooperative runner still meets one-shot steps past its 4 ms at
-  87,000 nodes on the M1 Max: legalizing a mesh's edges, 31 ms; compiling
-  the sources, 26; validating the outgoing-history transfer, 26 to 30;
-  bounding a time-driven operator's step, 17, and its grid filter's reach,
-  16; finishing the canonical operator, 16. Each is a frame of its own, once
-  a preparation (C8.5,
-  2026-11-13).
+  start, the cooperative runner still meets units past its 4 ms at 87,000
+  nodes on the M1 Max, timed at a load of 25 to 30: assembling the boundary
+  laws, 5.4 to 9.8 ms in every preparation (the curves' laws in
+  `assemble_topology_boundary_laws` 5.9 to 6.2 of it, the nodes' checks 1.7
+  to 3.1); legalizing a mesh's edges, up to 8.5; recovering separated
+  curves, about 5; a unit of compiling the volume sources, about 4.5. Each
+  is a frame of its own, once a preparation. The rest of C8.5's list, and
+  the finish, the bounds, the transfers and the measurements that had grown
+  past it, stop between units of their work since 2026-12-05 (C8.5,
+  2026-11-13; 2026-12-05).
 - And a preparation there gets 4 ms of each frame, the stationary flux's
   solve 2, or half the frames' wait for the GPU where that is more (up to
   50 ms, 2026-11-15; the shorter of two frames' waits, up to 500 ms,

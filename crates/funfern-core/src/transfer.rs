@@ -418,7 +418,9 @@ impl QuadraticTransferMap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TransferPhase {
     Validate,
+    TargetOwners(usize),
     TargetTraces,
+    SourceOwners(usize),
     SourceTraces,
     SourceSides,
     Points(usize),
@@ -430,13 +432,23 @@ enum TransferPhase {
 /// Source nodes one step files by point.
 const POINTS_PER_STEP: usize = 4096;
 
+/// Triangles one step files by their edges, for a mesh's separated curves.
+/// Filed in one step with the traces they serve, a mesh of 88,000 nodes took
+/// 11 to 12 ms on the M1 Max (2026-12-05).
+const OWNERS_PER_STEP: usize = 4096;
+
+/// Each mesh edge's triangles, with the local midpoint node it holds in each.
+type EdgeOwners = BTreeMap<(usize, usize), Vec<(usize, usize)>>;
+
 impl TransferPhase {
     const fn label(self) -> &'static str {
         match self {
             Self::Validate => "Checking the field transfer",
-            Self::TargetTraces | Self::SourceTraces | Self::SourceSides => {
-                "Tracing the separated curves"
-            }
+            Self::TargetOwners(_)
+            | Self::TargetTraces
+            | Self::SourceOwners(_)
+            | Self::SourceTraces
+            | Self::SourceSides => "Tracing the separated curves",
             Self::Points(_) | Self::Bins(_) => "Indexing the previous mesh",
             Self::Locate(_) => "Locating field samples",
             Self::Done => "Finished",
@@ -445,8 +457,10 @@ impl TransferPhase {
 }
 
 /// Resumable construction of a `QuadraticTransferMap`: validation and the
-/// restriction tables in one step, each mesh's separated curves in a step of
-/// their own, the source nodes by point a few thousand per step, then one
+/// restriction tables in one step, each mesh's edges filed a few thousand
+/// triangles per step and its separated curves traced from them, the source
+/// mesh's once for both its traces, the source nodes by point a few thousand
+/// per step, then one
 /// source triangle per step into the locator grid, then one target node per
 /// step. Validation and the tables were one step until C8.5: 38 to 41 ms on
 /// an 87k-node source, a frame of the static-host page's. `QuadraticTransferMap::build`
@@ -471,6 +485,8 @@ struct QuadraticTransferWork {
     swept_ground: Option<SweptGround>,
     samples: Vec<Option<QuadraticTransferSample>>,
     swept: Vec<u32>,
+    /// The edges of the mesh being traced, filed so far.
+    owners: EdgeOwners,
 }
 
 /// Whether a target node on one side of a separated curve would take a donor
@@ -536,6 +552,7 @@ impl QuadraticTransferWork {
             swept_ground: None,
             samples: Vec::new(),
             swept: Vec::new(),
+            owners: EdgeOwners::new(),
         }
     }
 
@@ -583,18 +600,38 @@ impl QuadraticTransferWork {
                         }
                     }
                 }
-                self.phase = TransferPhase::TargetTraces;
+                self.phase = TransferPhase::TargetOwners(0);
+            }
+            TransferPhase::TargetOwners(start) => {
+                let end = (start + OWNERS_PER_STEP).min(target_mesh.triangles.len());
+                file_edge_owners(&mut self.owners, target_mesh, start, end);
+                self.phase = if end < target_mesh.triangles.len() {
+                    TransferPhase::TargetOwners(end)
+                } else {
+                    TransferPhase::TargetTraces
+                };
             }
             TransferPhase::TargetTraces => {
-                self.target_traces = quadratic_trace_nodes(target_mesh, target_operator)?;
-                self.phase = TransferPhase::SourceTraces;
+                let owners = std::mem::take(&mut self.owners);
+                self.target_traces = quadratic_trace_nodes(target_mesh, target_operator, &owners)?;
+                self.phase = TransferPhase::SourceOwners(0);
+            }
+            TransferPhase::SourceOwners(start) => {
+                let end = (start + OWNERS_PER_STEP).min(source_mesh.triangles.len());
+                file_edge_owners(&mut self.owners, source_mesh, start, end);
+                self.phase = if end < source_mesh.triangles.len() {
+                    TransferPhase::SourceOwners(end)
+                } else {
+                    TransferPhase::SourceTraces
+                };
             }
             TransferPhase::SourceTraces => {
-                self.source_traces = source_trace_triangles(source_mesh)?;
+                self.source_traces = source_trace_triangles(source_mesh, &self.owners)?;
                 self.phase = TransferPhase::SourceSides;
             }
             TransferPhase::SourceSides => {
-                self.source_sides = quadratic_trace_nodes(source_mesh, source_operator)?
+                let owners = std::mem::take(&mut self.owners);
+                self.source_sides = quadratic_trace_nodes(source_mesh, source_operator, &owners)?
                     .into_iter()
                     .map(|preference| preference.boundaries)
                     .collect();
@@ -784,6 +821,7 @@ impl QuadraticTransferJob {
 fn quadratic_trace_nodes(
     mesh: &TriMesh,
     operator: &QuadraticWaveOperator,
+    owners: &EdgeOwners,
 ) -> Result<Vec<TargetTracePreference>, TransferError> {
     let mut traces = vec![TargetTracePreference::default(); operator.degrees_of_freedom()];
     for (vertex_index, vertex) in mesh.vertices.iter().enumerate() {
@@ -795,7 +833,6 @@ fn quadratic_trace_nodes(
             traces[vertex_index].boundaries.insert(boundary);
         }
     }
-    let owners = triangle_edge_owners(mesh);
     for edge in &mesh.boundary_edges {
         let Some(boundary) = BoundaryTraceKey::from_label(edge.label) else {
             continue;
@@ -815,9 +852,11 @@ fn quadratic_trace_nodes(
     Ok(traces)
 }
 
-fn source_trace_triangles(mesh: &TriMesh) -> Result<SourceTraceTriangles, TransferError> {
+fn source_trace_triangles(
+    mesh: &TriMesh,
+    owners: &EdgeOwners,
+) -> Result<SourceTraceTriangles, TransferError> {
     let mut traces = SourceTraceTriangles::default();
-    let owners = triangle_edge_owners(mesh);
     for (triangle_index, triangle) in mesh.triangles.iter().enumerate() {
         let triangle_index =
             u32::try_from(triangle_index).map_err(|_| TransferError::InvalidSource)?;
@@ -1143,9 +1182,11 @@ fn transfer_edge_key(vertices: [usize; 2]) -> (usize, usize) {
     (vertices[0].min(vertices[1]), vertices[0].max(vertices[1]))
 }
 
-fn triangle_edge_owners(mesh: &TriMesh) -> BTreeMap<(usize, usize), Vec<(usize, usize)>> {
-    let mut owners = BTreeMap::<_, Vec<_>>::new();
-    for (triangle_index, triangle) in mesh.triangles.iter().enumerate() {
+/// Files the edges of `mesh`'s triangles `start..end` in `owners`, in
+/// triangle order, so that filing every slice in turn makes the map one pass
+/// would.
+fn file_edge_owners(owners: &mut EdgeOwners, mesh: &TriMesh, start: usize, end: usize) {
+    for (triangle_index, triangle) in mesh.triangles.iter().enumerate().take(end).skip(start) {
         for (vertices, local_midpoint) in [
             ([triangle.vertices[0], triangle.vertices[1]], 3),
             ([triangle.vertices[1], triangle.vertices[2]], 4),
@@ -1157,7 +1198,6 @@ fn triangle_edge_owners(mesh: &TriMesh) -> BTreeMap<(usize, usize), Vec<(usize, 
                 .push((triangle_index, local_midpoint));
         }
     }
-    owners
 }
 
 fn validate_quadratic_pair(

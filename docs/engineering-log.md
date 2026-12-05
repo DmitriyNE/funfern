@@ -35533,3 +35533,53 @@ the device.
 - **Mutation** `canonical-finish-in-one-unit`: the finish run to its end in
   one unit, caught by the test.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-05 — A handoff's transfers and the measurements stop between units of their work
+
+- **Why.** The second half of the list timed earlier today: a handoff's extension
+  reach 12 ms, its complementary extension 11.6 to 13 and its curve
+  tracing about 11, and the measurements' last slice about 26, the far
+  field's 256 contour points 17.4 to 17.9 of it and the double slit's
+  segment probe 8.4 to 8.6, at 88,000 nodes on the M1 Max.
+- **Change.**
+  - Both extensions walk element distances across shared sides from those
+    the interpolation covers, and find the walls. `ElementDistances` takes
+    the walk 4,096 elements or sides a step: the sides filed, their
+    adjacency, each ring and the walls, in the order one pass took them.
+  - The field transfer files each mesh's edges 4,096 triangles a step and
+    traces its separated curves from them; the source mesh's edges are filed
+    once for both its traces, where they were filed twice.
+  - The probes and the far field are a paced computation the preparation
+    holds and steps, its inputs moved into it, stopping after each point
+    stencil a segment probe or the contour builds (eight a unit) and after
+    the far field's checks over the mesh. Whether a kept probe or far field
+    is reused is decided as before, before it starts.
+- **Same results.** As for the first half, every gallery scene's preparations,
+  fresh, remeshed and handed off, and after a density edit, hash the same:
+  mesh, operators, transfers, probes, far field and pack, 45 of 45.
+- **Units.** At 87,000 to 88,000 nodes on a host at a load of about 30, none
+  of these four shows among units over 4 ms. What is left over 4 ms:
+  assembling the boundary laws 5.4 to 9.8 ms in every preparation, of which
+  the curves' laws in `assemble_topology_boundary_laws` take 5.9 to 6.2 and
+  the nodes' checks 1.7 to 3.1, so a split at the checks would not bring it
+  under 5; recovering separated curves about 5; a unit of compiling the
+  volume sources about 4.5; legalizing edges up to 8.5 in one run. Under
+  Worth checking sometime, with these figures. One unit of compiling the
+  outgoing modes read 21.8 ms once at that load, where it reads 3.1 to 3.8
+  otherwise.
+- **Fixture.** `preparation` natively on the M1 Max at a load of about 28:
+  it holds. The cooperative runner's longest slice at 87,000 to 88,000
+  nodes reads 9.3 to 15.1 ms, where it read 26.5 to 31.5 before
+  today's two changes; with the workers 9.2 to 12.0. Its slice bound is tightened from
+  60 to 30 ms.
+- **Test.** `a_handoffs_transfers_and_its_measurements_span_units`: the
+  double slit remeshed from 0.06 to 0.058 and handed off, 16,537 nodes,
+  prepared a unit at a time: the extension reach spans 17 units, the
+  complementary extension 16, the curve tracing 7 and the probes 48, where
+  each was one.
+- **Mutation** `measurements-in-one-unit`: the probes and the far field
+  compiled to the end in one unit, caught by the test.
+- **Docs.** plan.md's Worth checking entry lists what is left; the campaign
+  plan's C8.5 note says the longest steps stop between units.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
+  nightly after the push.

@@ -48,12 +48,15 @@ const LARGE_EDGE: f64 = 0.025;
 /// unyielding steps up to 450.
 const FRAME_BOUND_MS: f64 = 100.0;
 
-/// The most a slice of the cooperative runner's may take. On the M1 Max the
-/// longest read 23 to 31 ms, where the time-driven operator's laws, sampled
-/// in one step before C8.5, took 115 to 446. The worker's quanta are left
-/// out: they only delay its turn to the newest job, and stretched to 49 ms
-/// beside the pack's thread.
-const SLICE_BOUND_MS: f64 = 60.0;
+/// The most a slice of the cooperative runner's may take: the frame's lend
+/// and the unit that crosses it. On the M1 Max the longest read 9.3 to 15.1
+/// ms at a load of about 28 once a preparation's finish, a driven medium's
+/// bounds, a handoff's transfers and the measurements stopped between units
+/// (2026-12-05), where they made it 23 to 31; the time-driven operator's
+/// laws, sampled in one step before C8.5, took 115 to 446. The worker's
+/// quanta are left out: they only delay its turn to the newest job, and
+/// stretched to 49 ms beside the pack's thread.
+const SLICE_BOUND_MS: f64 = 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Runner {
