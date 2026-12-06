@@ -71,6 +71,9 @@ enum TopologyMeshingState {
     Legalize,
     Refine,
     CutSlits { index: usize },
+    SlitPoints { index: usize },
+    SlitSegments { index: usize },
+    SlitFinish { index: usize },
     SplitSlitVertices,
     ApplySlitLineage,
     LegalizeFinal,
@@ -86,6 +89,8 @@ pub struct TopologyMeshingJob {
     builder: MeshBuilder,
     trace_vertices: BTreeMap<TraceVertexId, usize>,
     slit_runs: Vec<(RegionId, Vec<PlannedFaceStep>)>,
+    /// The chain of the slit being recovered, a slice at a time.
+    slit: Option<SlitChain>,
     slit_steps: Vec<PlannedFaceStep>,
     /// The steps through traces a stretch merged where it passed one point
     /// twice, whose sectors are split apart again with the slits'.
@@ -107,6 +112,7 @@ impl TopologyMeshingJob {
             builder,
             trace_vertices: BTreeMap::new(),
             slit_runs: vec![],
+            slit: None,
             slit_steps: vec![],
             merged_steps: vec![],
             legalization_work: 0,
@@ -137,6 +143,7 @@ impl TopologyMeshingJob {
             builder,
             trace_vertices,
             slit_runs,
+            slit: None,
             slit_steps: vec![],
             merged_steps: vec![],
             legalization_work: 0,
@@ -159,6 +166,9 @@ impl TopologyMeshingJob {
             }
             TopologyMeshingState::Refine => "Refining",
             TopologyMeshingState::CutSlits { .. }
+            | TopologyMeshingState::SlitPoints { .. }
+            | TopologyMeshingState::SlitSegments { .. }
+            | TopologyMeshingState::SlitFinish { .. }
             | TopologyMeshingState::SplitSlitVertices
             | TopologyMeshingState::ApplySlitLineage => "Recovering separated curves",
             TopologyMeshingState::VerifyTriangles { .. }
@@ -237,19 +247,40 @@ impl TopologyMeshingJob {
             }
             TopologyMeshingState::CutSlits { index } => {
                 if let Some((region, run)) = self.slit_runs.get(index) {
-                    let separated = run.first().is_some_and(|step| {
-                        matches!(step.boundary.behavior, Some(SpanBehavior::Separated { .. }))
-                    });
-                    if separated {
-                        cut_free_slit(b, *region, run, &mut self.trace_vertices)?;
-                        self.slit_steps.extend(run.iter().copied());
-                    } else {
-                        label_transmitting_slit(b, *region, run, &mut self.trace_vertices)?;
-                    }
-                    TopologyMeshingState::CutSlits { index: index + 1 }
+                    self.slit = Some(prepare_slit_chain(b, *region, run)?);
+                    TopologyMeshingState::SlitPoints { index }
                 } else {
                     TopologyMeshingState::SplitSlitVertices
                 }
+            }
+            TopologyMeshingState::SlitPoints { index } => {
+                let slit = self.slit.as_mut().expect("the chain is prepared first");
+                if slit.place_points(b, &mut self.trace_vertices, SLIT_SAMPLES_PER_STEP)? {
+                    TopologyMeshingState::SlitSegments { index }
+                } else {
+                    TopologyMeshingState::SlitPoints { index }
+                }
+            }
+            TopologyMeshingState::SlitSegments { index } => {
+                let slit = self.slit.as_mut().expect("the chain is prepared first");
+                if slit.recover_segments(b, SLIT_SAMPLES_PER_STEP)? {
+                    TopologyMeshingState::SlitFinish { index }
+                } else {
+                    TopologyMeshingState::SlitSegments { index }
+                }
+            }
+            TopologyMeshingState::SlitFinish { index } => {
+                let slit = self.slit.take().expect("the chain is prepared first");
+                let (region, run) = &self.slit_runs[index];
+                let separated = slit.separated;
+                let recovered = slit.recovered(b);
+                if separated {
+                    cut_free_slit(b, *region, run, recovered, &mut self.trace_vertices)?;
+                    self.slit_steps.extend(run.iter().copied());
+                } else {
+                    label_transmitting_slit(b, *region, recovered, &mut self.trace_vertices)?;
+                }
+                TopologyMeshingState::CutSlits { index: index + 1 }
             }
             TopologyMeshingState::SplitSlitVertices => {
                 let steps = self
@@ -1088,15 +1119,41 @@ struct RecoveredSlit {
     left: Vec<PlannedFaceStep>,
 }
 
-/// Installs one slit's chain into the triangulation: samples it and recovers
-/// every segment as a constrained edge. What happens next depends on whether
-/// the slit separates its two sides.
-fn recover_slit_chain(
+/// The samples a slit's chain places, and the segments between them it
+/// recovers, each step. In one step a slit took 3.3 ms at 88,000 nodes on the
+/// M1 Max for the double slit's 137 samples, with its cut 1.4 more
+/// (2026-12-06).
+const SLIT_SAMPLES_PER_STEP: usize = 32;
+
+/// One slit's chain installed into the triangulation a slice at a time: its
+/// samples placed as constraint points, then every segment between them
+/// recovered as a constrained edge, in the order one pass takes them. What
+/// happens next depends on whether the slit separates its two sides.
+struct SlitChain {
+    separated: bool,
+    curve: CurveId,
+    constraint: usize,
+    /// The left-hand steps in parameter order, for reading a segment's span.
+    left: Vec<PlannedFaceStep>,
+    /// Each sample, with the trace it lies on where it starts a step.
+    samples: Vec<(crate::Sample, Option<TraceVertexId>)>,
+    /// The next sample to place.
+    next: usize,
+    /// The next segment to recover, and the flips tried on it so far.
+    segment: usize,
+    attempts: usize,
+}
+
+/// Samples one slit and opens its constraint, the vertices' grid built for
+/// the points the chain places.
+fn prepare_slit_chain(
     builder: &mut MeshBuilder,
     region: RegionId,
     steps: &[PlannedFaceStep],
-    trace_vertices: &mut BTreeMap<TraceVertexId, usize>,
-) -> Result<RecoveredSlit, MeshError> {
+) -> Result<SlitChain, MeshError> {
+    let separated = steps
+        .first()
+        .is_some_and(|step| matches!(step.boundary.behavior, Some(SpanBehavior::Separated { .. })));
     let mut left = steps
         .iter()
         .filter(|step| {
@@ -1167,54 +1224,98 @@ fn recover_slit_chain(
     builder.constraint_target_regions.push(region);
     builder.internal_chains.push(vec![]);
     builder.begin_constraint_points();
-    for (sample, trace) in samples {
-        let vertex = if let Some(vertex) = trace.and_then(|trace| trace_vertices.get(&trace)) {
-            *vertex
-        } else {
-            match builder.insert_constraint_point(constraint, sample.point) {
-                Ok(vertex) => vertex,
-                Err(error) => {
-                    builder.end_constraint_points();
-                    return Err(error);
-                }
-            }
-        };
-        builder.internal_chains[constraint].push((vertex, sample.t));
-    }
-    builder.end_constraint_points();
-    let mut segment = 0;
-    let mut attempts = 0usize;
-    while segment + 1 < builder.internal_chains[constraint].len() {
-        let pair = [
-            builder.internal_chains[constraint][segment],
-            builder.internal_chains[constraint][segment + 1],
-        ];
-        let requested = [pair[0].0, pair[1].0];
-        // A vertex sitting on the segment leaves no edge to flip - a slit along
-        // a line of symmetry of the domain collects them - so it joins the
-        // chain and the two halves are recovered instead.
-        if let Some((vertex, fraction)) = builder.vertex_inside_segment(requested) {
-            let parameter = pair[0].1 + (pair[1].1 - pair[0].1) * fraction;
-            builder.internal_chains[constraint].insert(segment + 1, (vertex, parameter));
-            continue;
-        }
-        if builder.recover_constraint_edge(requested)? {
-            segment += 1;
-            attempts = 0;
-            continue;
-        }
-        attempts += 1;
-        if attempts > builder.options.max_triangles.saturating_mul(8) {
-            return Err(MeshError::Topology("free-slit recovery work limit reached"));
-        }
-    }
-    let chain = builder.internal_chains[constraint].clone();
-    Ok(RecoveredSlit {
+    Ok(SlitChain {
+        separated,
         curve,
         constraint,
-        chain,
         left,
+        samples,
+        next: 0,
+        segment: 0,
+        attempts: 0,
     })
+}
+
+impl SlitChain {
+    /// Places up to `budget` of the samples: a trace's vertex where it has
+    /// one, a new constraint point where not. Whether every sample is placed,
+    /// and the vertices' grid let go.
+    fn place_points(
+        &mut self,
+        builder: &mut MeshBuilder,
+        trace_vertices: &mut BTreeMap<TraceVertexId, usize>,
+        budget: usize,
+    ) -> Result<bool, MeshError> {
+        let end = (self.next + budget).min(self.samples.len());
+        for &(sample, trace) in &self.samples[self.next..end] {
+            let vertex = if let Some(vertex) = trace.and_then(|trace| trace_vertices.get(&trace)) {
+                *vertex
+            } else {
+                match builder.insert_constraint_point(self.constraint, sample.point) {
+                    Ok(vertex) => vertex,
+                    Err(error) => {
+                        builder.end_constraint_points();
+                        return Err(error);
+                    }
+                }
+            };
+            builder.internal_chains[self.constraint].push((vertex, sample.t));
+        }
+        self.next = end;
+        if self.next < self.samples.len() {
+            return Ok(false);
+        }
+        builder.end_constraint_points();
+        Ok(true)
+    }
+
+    /// Takes up to `budget` turns at recovering the chain's segments. Whether
+    /// every segment is an edge of the triangulation.
+    fn recover_segments(
+        &mut self,
+        builder: &mut MeshBuilder,
+        budget: usize,
+    ) -> Result<bool, MeshError> {
+        let constraint = self.constraint;
+        for _ in 0..budget {
+            if self.segment + 1 >= builder.internal_chains[constraint].len() {
+                return Ok(true);
+            }
+            let pair = [
+                builder.internal_chains[constraint][self.segment],
+                builder.internal_chains[constraint][self.segment + 1],
+            ];
+            let requested = [pair[0].0, pair[1].0];
+            // A vertex sitting on the segment leaves no edge to flip - a slit
+            // along a line of symmetry of the domain collects them - so it
+            // joins the chain and the two halves are recovered instead.
+            if let Some((vertex, fraction)) = builder.vertex_inside_segment(requested) {
+                let parameter = pair[0].1 + (pair[1].1 - pair[0].1) * fraction;
+                builder.internal_chains[constraint].insert(self.segment + 1, (vertex, parameter));
+                continue;
+            }
+            if builder.recover_constraint_edge(requested)? {
+                self.segment += 1;
+                self.attempts = 0;
+                continue;
+            }
+            self.attempts += 1;
+            if self.attempts > builder.options.max_triangles.saturating_mul(8) {
+                return Err(MeshError::Topology("free-slit recovery work limit reached"));
+            }
+        }
+        Ok(self.segment + 1 >= builder.internal_chains[constraint].len())
+    }
+
+    /// The chain as recovered.
+    fn recovered(self, builder: &MeshBuilder) -> RecoveredSlit {
+        RecoveredSlit {
+            curve: self.curve,
+            constraint: self.constraint,
+            chain: builder.internal_chains[self.constraint].clone(),
+            left: self.left,
+        }
+    }
 }
 
 /// A slit whose two sides transmit: a divider that encloses nothing, which the
@@ -1225,12 +1326,12 @@ fn recover_slit_chain(
 fn label_transmitting_slit(
     builder: &mut MeshBuilder,
     region: RegionId,
-    steps: &[PlannedFaceStep],
+    recovered: RecoveredSlit,
     trace_vertices: &mut BTreeMap<TraceVertexId, usize>,
 ) -> Result<(), MeshError> {
     let RecoveredSlit {
         curve, chain, left, ..
-    } = recover_slit_chain(builder, region, steps, trace_vertices)?;
+    } = recovered;
     for pair in chain.windows(2) {
         let parameter = 0.5 * (pair[0].1 + pair[1].1);
         let planned = left
@@ -1321,6 +1422,7 @@ fn cut_free_slit(
     builder: &mut MeshBuilder,
     region: RegionId,
     steps: &[PlannedFaceStep],
+    recovered: RecoveredSlit,
     trace_vertices: &mut BTreeMap<TraceVertexId, usize>,
 ) -> Result<(), MeshError> {
     let RecoveredSlit {
@@ -1328,7 +1430,7 @@ fn cut_free_slit(
         constraint,
         chain,
         left,
-    } = recover_slit_chain(builder, region, steps, trace_vertices)?;
+    } = recovered;
     // Each face takes the span its parameter falls in, on its own side.
     let label = |side: CurveTraceSide, parameter: f64| {
         let planned = left
@@ -3239,6 +3341,65 @@ mod tests {
         TopologyCurve, TopologyGeometry, TopologyVertex, TopologyVertexId, TopologyVertexLocation,
         compile_topology,
     };
+
+    /// A slit's chain is placed and recovered a slice at a time: in one step
+    /// the double slit's 137 samples took 3.3 ms at 88,000 nodes on the M1
+    /// Max, a frame of the static-host page's (2026-12-06). No step adds more
+    /// than [`SLIT_SAMPLES_PER_STEP`] links to a chain longer than that.
+    #[test]
+    fn a_slits_chain_is_recovered_a_slice_at_a_time() {
+        use crate::test_scenes::{add_baffle, plan_of};
+        let mut scene = crate::TopologyScene::default();
+        add_baffle(
+            &mut scene,
+            CurveId(1),
+            vec![
+                Point2::new(-0.65, 0.0),
+                Point2::new(-0.2, 0.0),
+                Point2::new(0.2, 0.0),
+                Point2::new(0.65, 0.0),
+            ],
+            SpanBehavior::Separated {
+                left: crate::FaceBoundaryCondition::Reflecting,
+                right: crate::FaceBoundaryCondition::Reflecting,
+                coupling: crate::InternalBoundaryCoupling::Independent,
+            },
+        );
+        let options = super::super::MeshingOptions {
+            target_edge_length: 0.03,
+            ..super::super::MeshingOptions::default()
+        }
+        .sized_for_area(scene.geometry.domain.width() * scene.geometry.domain.height());
+        let mut job = TopologyMeshingJob::new(plan_of(&scene, 17, options), 17, options);
+        let (mut links, mut most, mut steps) = (0, 0, 0);
+        loop {
+            let chain = |job: &TopologyMeshingJob| {
+                job.slit
+                    .as_ref()
+                    .map(|slit| job.builder.internal_chains[slit.constraint].len())
+            };
+            let before = chain(&job);
+            let slicing = matches!(
+                job.state,
+                TopologyMeshingState::SlitPoints { .. } | TopologyMeshingState::SlitSegments { .. }
+            );
+            let result = job.advance(1);
+            if slicing && let (Some(before), Some(after)) = (before, chain(&job)) {
+                most = most.max(after - before);
+                links = links.max(after);
+                steps += 1;
+            }
+            if let Some(result) = result {
+                result.unwrap();
+                break;
+            }
+        }
+        assert!(links > SLIT_SAMPLES_PER_STEP, "the chain has {links} links");
+        assert!(
+            most <= SLIT_SAMPLES_PER_STEP,
+            "a step added {most} links to a chain of {links}, in {steps} steps"
+        );
+    }
 
     fn spans(start: u64, count: usize, behavior: SpanBehavior) -> Vec<CurveSpan> {
         (0..count)

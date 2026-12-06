@@ -1,0 +1,20 @@
+--- a/crates/funfern-core/src/mesh/topology_plan.rs
++++ b/crates/funfern-core/src/mesh/topology_plan.rs
+@@ -255,7 +255,7 @@
+             }
+             TopologyMeshingState::SlitPoints { index } => {
+                 let slit = self.slit.as_mut().expect("the chain is prepared first");
+-                if slit.place_points(b, &mut self.trace_vertices, SLIT_SAMPLES_PER_STEP)? {
++                if slit.place_points(b, &mut self.trace_vertices, usize::MAX)? {
+                     TopologyMeshingState::SlitSegments { index }
+                 } else {
+                     TopologyMeshingState::SlitPoints { index }
+@@ -263,7 +263,7 @@
+             }
+             TopologyMeshingState::SlitSegments { index } => {
+                 let slit = self.slit.as_mut().expect("the chain is prepared first");
+-                if slit.recover_segments(b, SLIT_SAMPLES_PER_STEP)? {
++                if slit.recover_segments(b, usize::MAX)? {
+                     TopologyMeshingState::SlitFinish { index }
+                 } else {
+                     TopologyMeshingState::SlitSegments { index }

@@ -1918,15 +1918,13 @@ is next touched.
   Counting the origin plus the steps times the step would make it exact
   (C8.3, 2026-11-12).
 - Without workers, as the static-host page runs when its worker pool cannot
-  start, the cooperative runner still meets one unit past its 4 ms at
-  87,000 nodes on the M1 Max: recovering a long separated curve, 5.0 to 5.7
-  ms for the double slit's slit of 137 samples at a load of 5 to 26, of
-  which inserting its points takes 1.1, recovering its segments 1.75, the
-  vertices' grid 0.46 and the cut 1.4. Each slit is a unit of its own, once
-  a preparation. The rest of C8.5's list, and what had grown past it, stop
-  between units of their work or no longer take that long since 2026-12-05
-  and 06; legalizing edges (8.5 ms once at a load of 30) did not come back
-  at a quiet one (C8.5, 2026-11-13; 2026-12-05; 2026-12-06).
+  start, the cooperative runner meets no unit past its 4 ms that we know of
+  at 87,000 nodes on the M1 Max at a quiet load, since 2026-12-06. The
+  longest left are the outgoing boundary's modes, 190 units at 88,000 nodes
+  of 3.1 to 3.8 ms each, and the last over 4, a long separated curve's
+  recovery (5.0 to 5.7 ms for the double slit's 137 samples), now takes 32
+  samples a step. At a load of 25 to 50 units read up to twice as long
+  (C8.5, 2026-11-13; 2026-12-05; 2026-12-06).
 - And a preparation there gets 4 ms of each frame, the stationary flux's
   solve 2, or half the frames' wait for the GPU where that is more (up to
   50 ms, 2026-11-15; the shorter of two frames' waits, up to 500 ms,

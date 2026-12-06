@@ -1,0 +1,4 @@
+about: a slit's chain is placed and recovered in one step again, about 3.3 ms of the double slit's at 88k nodes in a frame of the static-host page's
+test: cargo test --release -p funfern-core --lib -- mesh::topology_plan::tests::a_slits_chain_is_recovered_a_slice_at_a_time
+expect: a step added [0-9]+ links to a chain of
+needs: cpu

@@ -35663,3 +35663,38 @@ the device.
   unit, caught by the test.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
   nightly after the push.
+
+## 2026-12-06 — A slit's chain is placed and recovered a slice at a time
+
+- **Why.** The last unit past 4 ms left earlier today: recovering the
+  double slit's long separated curve, 5.0 to 5.7 ms in one step at 88,000
+  nodes, of which placing its 137 samples took 1.1, recovering the segments
+  between them 1.75, the vertices' grid 0.46 and the cut 1.4.
+- **Change.** The meshing job's `CutSlits` step for a run now prepares the
+  chain (its samples, its constraint, the vertices' grid) and hands it to
+  `SlitPoints`, 32 samples placed a step, then `SlitSegments`, 32 turns of
+  the segment loop a step (a vertex found on a segment joining the chain,
+  an edge recovered, or a flip counted against the work limit), then
+  `SlitFinish`, the cut and the labels of a separated run or the labels of
+  a transmitting one. The builder's calls are the ones one pass made, in its
+  order, the error paths included; the grid stays set across the steps,
+  which nothing else in the builder runs between. `recover_slit_chain` is
+  gone into `SlitChain`; `cut_free_slit` and `label_transmitting_slit` take
+  the recovered chain.
+- **Same results.** Every gallery scene's preparations, fresh, remeshed and
+  handed off, and after a density edit, and their packs hash the same,
+  meshes included, 45 of 45; funfern-core's 86 meshing tests, which hold the
+  grid and the walks to the scans they replaced, pass.
+- **Units.** The double slit's separated curves now take 25 units at 88,000
+  nodes, the longest 2.5 to 3.0 ms on a host at a load of about 50, where
+  they took 5 of up to 5.7 at a load of 5 to 26. The host was too busy for
+  a quiet timing; every unit of that run read about twice its usual.
+- **Test.** `a_slits_chain_is_recovered_a_slice_at_a_time`: an open
+  separated baffle meshed at 0.03, its chain of 45 links placed and
+  recovered in 6 steps, none adding more than 32.
+- **Mutation** `slit-chain-in-one-step`: the chain placed and recovered
+  without a budget, one step adding all 45 links, caught by the test.
+- **Docs.** plan.md's Worth checking entry: no unit past 4 ms known at a
+  quiet load; the outgoing modes, 3.1 to 3.8 ms a unit, are the longest.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
+  nightly after the push.
