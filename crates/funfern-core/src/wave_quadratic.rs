@@ -1064,6 +1064,7 @@ impl CoefficientProvider<'_> {
 
 struct BoundaryAssembly<'a> {
     edge_nodes: &'a BTreeMap<(usize, usize), usize>,
+    edge_regions: &'a BTreeMap<(usize, usize), EdgeRegions>,
     rows: &'a mut [BTreeMap<usize, f64>],
     auxiliary_rows: &'a mut [BTreeMap<usize, f64>],
     auxiliary_active: &'a mut [bool],
@@ -1074,6 +1075,33 @@ struct BoundaryAssembly<'a> {
     second_order_boundary_damping: &'a mut [f64],
     second_order_boundary_length: &'a mut [f64],
     thin_gap_samples: &'a mut Vec<ThinGapSample>,
+}
+
+/// The regions of the triangles numbered along one edge: the first two, in
+/// triangle order, how many there were, and the last.
+#[derive(Clone, Copy, Debug)]
+struct EdgeRegions {
+    first: [RegionId; 2],
+    count: usize,
+    last: RegionId,
+}
+
+/// Files a triangle of `region` along the edge `key`.
+fn file_edge_region(
+    edges: &mut BTreeMap<(usize, usize), EdgeRegions>,
+    key: (usize, usize),
+    region: RegionId,
+) {
+    let filed = edges.entry(key).or_insert(EdgeRegions {
+        first: [region; 2],
+        count: 0,
+        last: region,
+    });
+    if filed.count < 2 {
+        filed.first[filed.count] = region;
+    }
+    filed.count += 1;
+    filed.last = region;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1096,8 +1124,13 @@ fn topology_outer_region(
         .map(|boundary| boundary.region)
 }
 
+/// The regions of the triangles along the edge between `vertices`, in
+/// triangle order, as numbering filed them. Each edge scanned every triangle
+/// for them until 2026-12-06, which made the curves' boundary laws quadratic:
+/// 5.5 to 7.7 ms at 88,000 nodes on the M1 Max.
 fn boundary_adjacent_regions(
     mesh: &TriMesh,
+    edge_regions: &BTreeMap<(usize, usize), EdgeRegions>,
     vertices: [usize; 2],
 ) -> Result<Vec<RegionId>, WaveError> {
     if vertices[0] >= mesh.vertices.len()
@@ -1108,14 +1141,11 @@ fn boundary_adjacent_regions(
             "a topology boundary edge has invalid vertex indices",
         ));
     }
-    let regions = mesh
-        .triangles
-        .iter()
-        .filter(|triangle| {
-            triangle.vertices.contains(&vertices[0]) && triangle.vertices.contains(&vertices[1])
-        })
-        .map(|triangle| triangle.region)
-        .collect::<Vec<_>>();
+    let key = (vertices[0].min(vertices[1]), vertices[0].max(vertices[1]));
+    let regions = edge_regions
+        .get(&key)
+        .filter(|filed| filed.count <= 2)
+        .map_or_else(Vec::new, |filed| filed.first[..filed.count].to_vec());
     if regions.is_empty() || regions.len() > 2 {
         return Err(WaveError::InvalidMesh(
             "a topology boundary edge has invalid adjacency",
@@ -1157,7 +1187,7 @@ fn assemble_topology_boundary_laws(
             .ok_or(WaveError::InvalidMesh(
                 "a mesh boundary has no unique topology-plan source",
             ))?;
-        let adjacent = boundary_adjacent_regions(mesh, edge.vertices)?;
+        let adjacent = boundary_adjacent_regions(mesh, assembly.edge_regions, edge.vertices)?;
         if !separated {
             if planned.behavior != Some(SpanBehavior::Transmitting)
                 || adjacent.len() != 2
@@ -1425,9 +1455,9 @@ struct QuadraticAssemblyWork {
     outer_boundaries: OuterBoundaryConditions,
     node_points: Vec<Point2>,
     edge_nodes: BTreeMap<(usize, usize), usize>,
-    /// The region of the last triangle numbered along each edge: for an
-    /// outer edge, the one triangle it belongs to.
-    edge_regions: BTreeMap<(usize, usize), RegionId>,
+    /// The regions of the triangles numbered along each edge: for an outer
+    /// edge, the one triangle it belongs to.
+    edge_regions: BTreeMap<(usize, usize), EdgeRegions>,
     local_nodes: Vec<[usize; 7]>,
     rows: Vec<BTreeMap<usize, f64>>,
     auxiliary_rows: Vec<BTreeMap<usize, f64>>,
@@ -1576,7 +1606,7 @@ impl QuadraticAssemblyWork {
             } else {
                 (pair[1], pair[0])
             };
-            self.edge_regions.insert(key, mesh.triangles[index].region);
+            file_edge_region(&mut self.edge_regions, key, mesh.triangles[index].region);
             let node_points = &mut self.node_points;
             edge[slot] = *self.edge_nodes.entry(key).or_insert_with(|| {
                 let index = node_points.len();
@@ -1700,9 +1730,9 @@ impl QuadraticAssemblyWork {
             let region = if let Some(plan) = topology {
                 topology_outer_region(plan, side, boundary.parameters)?
             } else {
-                *self.edge_regions.get(&key).ok_or(WaveError::InvalidMesh(
-                    "an outer boundary edge does not belong to a triangle",
-                ))?
+                self.edge_regions.get(&key).map(|filed| filed.last).ok_or(
+                    WaveError::InvalidMesh("an outer boundary edge does not belong to a triangle"),
+                )?
             };
             let node_coefficients = [
                 coefficients.at(region, self.node_points[nodes[0]])?,
@@ -1768,6 +1798,7 @@ impl QuadraticAssemblyWork {
         if let Some(plan) = topology {
             let mut assembly = BoundaryAssembly {
                 edge_nodes: &self.edge_nodes,
+                edge_regions: &self.edge_regions,
                 rows: &mut self.rows,
                 auxiliary_rows: &mut self.auxiliary_rows,
                 auxiliary_active: &mut self.auxiliary_active,
@@ -2561,6 +2592,58 @@ mod tests {
     }
 
     /// A free baffle along `y = 0`, its one span with `behavior`.
+    /// Every edge's neighbouring regions, read off the edges numbering
+    /// files, are the regions a scan of every triangle finds, in triangle
+    /// order: the scan made the curves' boundary laws quadratic, 5.5 to 7.7
+    /// ms at 88,000 nodes (2026-12-06).
+    #[test]
+    fn an_edges_regions_are_filed_as_a_scan_of_the_triangles_finds_them() {
+        for behavior in [
+            SpanBehavior::Transmitting,
+            SpanBehavior::Separated {
+                left: FaceBoundaryCondition::Reflecting,
+                right: FaceBoundaryCondition::Reflecting,
+                coupling: InternalBoundaryCoupling::Independent,
+            },
+        ] {
+            let (_, mesh) = open_baffle_scene(behavior);
+            let mut filed = BTreeMap::new();
+            for triangle in &mesh.triangles {
+                let [a, b, c] = triangle.vertices;
+                for [left, right] in [[a, b], [b, c], [c, a]] {
+                    file_edge_region(
+                        &mut filed,
+                        (left.min(right), left.max(right)),
+                        triangle.region,
+                    );
+                }
+            }
+            let mut curves = 0;
+            for &(left, right) in filed.keys() {
+                let scanned = mesh
+                    .triangles
+                    .iter()
+                    .filter(|triangle| {
+                        triangle.vertices.contains(&left) && triangle.vertices.contains(&right)
+                    })
+                    .map(|triangle| triangle.region)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    boundary_adjacent_regions(&mesh, &filed, [left, right]).unwrap(),
+                    scanned,
+                    "edge {left}-{right}"
+                );
+            }
+            for edge in &mesh.boundary_edges {
+                if matches!(edge.label, BoundaryLabel::Curve { .. }) {
+                    curves += 1;
+                    assert!(boundary_adjacent_regions(&mesh, &filed, edge.vertices).is_ok());
+                }
+            }
+            assert!(curves > 0, "the baffle's edges are curve edges");
+        }
+    }
+
     fn open_baffle_scene(behavior: SpanBehavior) -> (TopologyScene, Meshed) {
         let mut scene = TopologyScene::default();
         add_baffle(

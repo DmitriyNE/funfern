@@ -1,0 +1,15 @@
+--- a/crates/funfern-app/src/topology_runtime.rs
++++ b/crates/funfern-app/src/topology_runtime.rs
+@@ -1153,7 +1153,11 @@
+                 self.forcing = Some(self.start_forcing());
+                 return None;
+             };
+-            let forcing = forcing.step()?;
++            let forcing = loop {
++                if let Some(forcing) = forcing.step() {
++                    break forcing;
++                }
++            };
+             self.forcing = None;
+             match forcing {
+                 Ok(forcing) => self.canonical_forcing = Some(Arc::new(forcing)),

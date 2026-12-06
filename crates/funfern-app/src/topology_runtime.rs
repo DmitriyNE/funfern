@@ -429,6 +429,8 @@ pub struct TopologyPreparationJob {
     require_solver_handoff: bool,
     adapted: bool,
     carries_totals: bool,
+    /// The sources' forcing, compiled a unit at a time.
+    forcing: Option<Stepped<Result<CanonicalForcing, String>>>,
     /// The probes and the far field, compiled a unit at a time.
     measuring: Option<Stepped<Measurements>>,
     done: bool,
@@ -727,6 +729,7 @@ impl TopologyPreparationJob {
             require_solver_handoff,
             adapted: false,
             carries_totals: true,
+            forcing: None,
             measuring: None,
             done: false,
             timing: TopologyPreparationTiming::default(),
@@ -808,6 +811,7 @@ impl TopologyPreparationJob {
             require_solver_handoff: true,
             adapted: true,
             carries_totals,
+            forcing: None,
             measuring: None,
             done: false,
             timing: TopologyPreparationTiming::default(),
@@ -841,6 +845,8 @@ impl TopologyPreparationJob {
             job.phase()
         } else if let Some(job) = &self.canonical_outgoing_job {
             job.phase()
+        } else if self.forcing.is_some() {
+            "Compiling the sources' forcing"
         } else {
             self.phase.label()
         }
@@ -1143,18 +1149,16 @@ impl TopologyPreparationJob {
         }
 
         if self.canonical_forcing.is_none() {
-            let forcing = match compile_canonical_forcing(
-                self.mesh.as_ref().unwrap(),
-                self.operator.as_ref().unwrap(),
-                self.canonical_operator.as_ref().unwrap(),
-                self.volume_sources.as_ref().unwrap(),
-                &self.bundle.authored.volume_sources,
-                self.point_source,
-            ) {
-                Ok(forcing) => forcing,
-                Err(error) => return Some(Err(self.fail(error))),
+            let Some(forcing) = &mut self.forcing else {
+                self.forcing = Some(self.start_forcing());
+                return None;
             };
-            self.canonical_forcing = Some(Arc::new(forcing));
+            let forcing = forcing.step()?;
+            self.forcing = None;
+            match forcing {
+                Ok(forcing) => self.canonical_forcing = Some(Arc::new(forcing)),
+                Err(error) => return Some(Err(self.fail(error))),
+            }
             return None;
         }
 
@@ -1320,6 +1324,32 @@ impl TopologyPreparationJob {
             timing: self.timing,
             meshing: self.meshing,
         }))
+    }
+
+    /// The sources' forcing, its inputs moved into a computation that stops
+    /// between its parts: the boundaries', the point source's and the volume
+    /// sources'. In one unit it took up to 4 ms at 88,000 nodes on the M1 Max
+    /// (2026-12-06).
+    fn start_forcing(&self) -> Stepped<Result<CanonicalForcing, String>> {
+        let mesh = self.mesh.as_ref().unwrap().clone();
+        let quadratic = self.operator.as_ref().unwrap().clone();
+        let canonical = self.canonical_operator.as_ref().unwrap().clone();
+        let volume = self.volume_sources.as_ref().unwrap().clone();
+        let bundle = self.bundle.clone();
+        let point = self.point_source;
+        Stepped::new(async move {
+            let pace = Pace::default();
+            compile_canonical_forcing(
+                &mesh,
+                &quadratic,
+                &canonical,
+                &volume,
+                &bundle.authored.volume_sources,
+                point,
+                &pace,
+            )
+            .await
+        })
     }
 
     /// The probes and the far field, their inputs moved into a computation
@@ -1873,17 +1903,21 @@ fn region_under(mesh: &TriMesh, point: Point2) -> Option<RegionId> {
     })
 }
 
-fn compile_canonical_forcing(
+/// The boundaries' forcing, the point source's and the volume sources', with
+/// a stop after each of the first two whatever the mesh's size.
+async fn compile_canonical_forcing(
     mesh: &TriMesh,
     quadratic: &QuadraticWaveOperator,
     canonical: &CanonicalWaveOperator,
     volume: &CompiledVolumeSources,
     authored_volume: &[VolumeSource],
     point: PointSource,
+    pace: &Pace,
 ) -> Result<CanonicalForcing, String> {
     let mut forcing =
         CanonicalForcing::from_legacy_boundaries(canonical, quadratic, SOURCE_ANCHOR_TIME)
             .map_err(|error| error.to_string())?;
+    pace.tick(funfern_core::pace::UNIT_ITEMS).await;
     let elements = mesh
         .triangles
         .iter()
@@ -1896,6 +1930,7 @@ fn compile_canonical_forcing(
             CanonicalSourceKey::Point,
         )
         .map_err(|error| error.to_string())?;
+    pace.tick(funfern_core::pace::UNIT_ITEMS).await;
     forcing
         .extend_legacy_volume_slots(canonical, volume, authored_volume, SOURCE_ANCHOR_TIME)
         .map_err(|error| error.to_string())?;
@@ -2660,6 +2695,23 @@ mod tests {
             let spanned = units.get(detail).copied().unwrap_or(0);
             assert!(spanned >= 2, "{detail}: {spanned} units over {nodes} nodes");
         }
+    }
+
+    /// The sources' forcing took up to 4 ms in one unit at 88k nodes, a
+    /// frame of the static-host page's. It now stops between its parts, the
+    /// boundaries', the point source's and the volume sources'.
+    #[test]
+    fn the_sources_forcing_stops_between_its_parts() {
+        let document = TopologyEditor::default().document;
+        let (units, nodes) = units_by_detail(&document, None, 0.18);
+        let spanned = units
+            .get("Compiling the sources' forcing")
+            .copied()
+            .unwrap_or(0);
+        assert_eq!(
+            spanned, 3,
+            "the forcing: {spanned} units over {nodes} nodes"
+        );
     }
 
     /// A handoff's extension reach, complementary extension and curve

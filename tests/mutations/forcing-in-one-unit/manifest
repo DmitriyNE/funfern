@@ -1,0 +1,4 @@
+about: the sources' forcing compiles in one unit again, up to 4 ms at 88k nodes in a frame of the static-host page's
+test: cargo test --release -p funfern-app --lib -- topology_runtime::tests::the_sources_forcing_stops_between_its_parts
+expect: the forcing: 1 units over
+needs: cpu

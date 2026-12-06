@@ -35619,3 +35619,47 @@ the device.
   `proptest-regressions/ui/sequences/generations/adapting.txt`.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
   nightly after the push.
+
+## 2026-12-06 — The boundary laws stop scanning every triangle, and the last long units shrink
+
+- **Why.** Worth checking sometime, as left on 2026-12-05: without workers,
+  units past 4 ms at 87,000 to 88,000 nodes. Timed again at a load of
+  about 5, one unit at a time, with each part marked: assembling the
+  boundary laws 5.5 to 7.7 ms in every preparation; recovering the double
+  slit's separated curves 5.5 to 5.7; compiling the sources' forcing up to
+  4.0; one unit of a driven medium's time-step bound 3.9 to 4.0. Legalizing
+  edges, 8.5 ms once at a load of 30, did not come back.
+- **Causes and changes.**
+  - The curves' boundary laws found each curve edge's regions by scanning
+    every triangle, curve edges times triangles. Numbering now files each
+    edge's regions as it files the edge (`EdgeRegions`: the first two in
+    triangle order, their count and the last, which the outer sides read
+    as before), and the laws look them up: the same regions in the same
+    order.
+  - A slit's cut ended by checking the orientation of every triangle of the
+    mesh, where it rewires only the ones at the trace; it checks those, and
+    the mesh's last check still reads every triangle's orientation.
+  - The sources' forcing is a paced computation the preparation holds, with
+    a stop after the boundaries' part and after the point source's,
+    whatever the mesh's size; the diagnostics' detail reads "Compiling the
+    sources' forcing" while it runs.
+  - The bounds' two minimum-factor scans, a law's tangent range a site,
+    stop as they go, and the tail stops after its first scans.
+- **Same results.** Every gallery scene's preparations, fresh, remeshed and
+  handed off, and after a density edit, and their packs hash the same as
+  on 2026-12-05, 45 of 45.
+- **Units.** At a load of 16 to 26: the boundary laws 2.1 to 2.4 ms where
+  they were 5.5 to 7.7; the forcing three units, the longest 2.2 to 2.3;
+  the bounds 76 units, the longest 2.7 to 3.2 (one of 5.8 in another run
+  at a load of 26, which the run before did not show). The slit's unit
+  reads 5.0 to 5.4: its cut is now 1.4 ms, and recovering its chain of 137
+  samples takes the rest, inserting its points 1.1, recovering its segments
+  1.75 and the vertices' grid 0.46. Under Worth checking sometime.
+- **Tests.** `an_edges_regions_are_filed_as_a_scan_of_the_triangles_finds_them`:
+  every edge of two baffle meshes, transmitting and separated, has the
+  regions the scan finds, in its order. `the_sources_forcing_stops_between_its_parts`:
+  the default scene's forcing spans three units.
+- **Mutation** `forcing-in-one-unit`: the forcing run to its end in one
+  unit, caught by the test.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
+  nightly after the push.
