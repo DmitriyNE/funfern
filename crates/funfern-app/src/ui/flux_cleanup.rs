@@ -123,7 +123,7 @@ impl Playground {
                 }
                 if stats.processed_event() == serial && stats.event_rejection() != 0 {
                     self.flux_cleanup_failed(format!(
-                        "the device refused it (failure code {})",
+                        "{CLEANUP_REFUSED} (failure code {})",
                         stats.event_rejection()
                     ));
                     return;
@@ -139,7 +139,7 @@ impl Playground {
                         cleanup.stage = FluxCleanupStage::Landed(step);
                     }
                 } else if canonical.event_result[0] >= serial {
-                    self.flux_cleanup_failed("the device refused it".into());
+                    self.flux_cleanup_failed(CLEANUP_REFUSED.into());
                 }
             }
             FluxCleanupStage::Landed(landed) => {
@@ -309,11 +309,25 @@ impl Playground {
     /// left it, which the run survives, and the diagnostics say so.
     fn flux_cleanup_failed(&mut self, reason: String) {
         self.drop_flux_cleanup();
-        self.adaptation.error = Some(format!(
-            "the stationary flux the last handoff left could not be taken away: {reason}"
-        ));
+        self.adaptation.error = Some(format!("{CLEANUP_FAILED}: {reason}"));
         self.event_log.unseen_error = true;
     }
+}
+
+/// What the diagnostics say of a cleanup that failed, before why.
+const CLEANUP_FAILED: &str = "the stationary flux the last handoff left could not be taken away";
+
+/// Why, where the device refused the cleanup's event.
+const CLEANUP_REFUSED: &str = "the device refused it";
+
+/// Whether `error` reports a cleanup the device refused: for a harness whose
+/// device refuses one on purpose, where the report is the app's right answer.
+#[cfg(test)]
+pub(super) fn reports_a_refused_cleanup(error: &str) -> bool {
+    error
+        .strip_prefix(CLEANUP_FAILED)
+        .and_then(|rest| rest.strip_prefix(": "))
+        .is_some_and(|reason| reason.starts_with(CLEANUP_REFUSED))
 }
 
 #[cfg(test)]

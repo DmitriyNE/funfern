@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 0d3ff78d74dd61fcf5fb15108207aed82c4c5924c4380b316e25db6e778ab9d4 # shrinks to (initial_state, transitions, seen_counter) = ((), [Material { nth: 13, kind: 187 }, Fault, Frame(Some(0)), Frame(Some(0)), Frame(None), Handoff(true), Frame(Some(0)), Frame(Some(0)), Clean(true), Fault, Frame(Some(0)), Frame(Some(0))], None)
+cc e70e6b68ddb611ccf02006aa85b818353db6f659b008fb135177affdc8e95aea # shrinks to (initial_state, transitions, seen_counter) = ((), [Material { nth: 29, kind: 43 }, Frame(Some(0)), Frame(Some(0)), Readbacks(16), Frame(None), Handoff(true), Frame(Some(0)), Clean(true), Frame(Some(0)), Frame(Some(0)), Event(false)], None)

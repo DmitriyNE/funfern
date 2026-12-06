@@ -280,6 +280,10 @@ struct Session {
     worker: Option<Worker>,
     /// What the host had read when the last step ended.
     read: Read,
+    /// Whether the device was told to refuse the stationary flux's event
+    /// the host sent: the host then gives the cleanup up as a defect's and
+    /// says so, which is its right answer to a refusal the harness made.
+    refused_cleanup: bool,
 }
 
 /// What the host had read: the display's generation and its clock's step,
@@ -432,6 +436,7 @@ impl Session {
             told: Vec::new(),
             worker: None,
             read: Read::default(),
+            refused_cleanup: false,
         }
     }
 
@@ -696,6 +701,29 @@ impl Session {
     /// a full readback of its generation would have let it: a part found to
     /// take away, or none. The device serves no full snapshot here, so the
     /// solve never starts by itself.
+    /// Notes that the device, told not to `take` the live event in flight,
+    /// refuses the stationary flux's event the host sent.
+    fn note_refused_cleanup(&mut self, take: bool) {
+        let sent = match self
+            .state
+            .adaptation
+            .cleanup
+            .as_ref()
+            .map(|cleanup| &cleanup.stage)
+        {
+            Some(FluxCleanupStage::Sent(serial)) => *serial,
+            _ => return,
+        };
+        if !take
+            && self
+                .request
+                .live_event_in_flight()
+                .is_some_and(|(serial, _)| serial == sent)
+        {
+            self.refused_cleanup = true;
+        }
+    }
+
     fn solve_cleanup(&mut self, found: bool) {
         let state = &mut self.state;
         let (Some(cleanup), Some(active)) = (&mut state.adaptation.cleanup, state.runtime.active())
@@ -730,13 +758,19 @@ impl Session {
             // "nothing was admitted" could not fail (VER-44 of the 2026-10-20
             // review).
             Act::Handoff(admit) => self.answer(|device, world| device.admit(world, *admit)),
-            Act::Event(take) => self.answer(|device, world| device.process(world, *take)),
+            Act::Event(take) => {
+                self.note_refused_cleanup(*take);
+                self.answer(|device, world| device.process(world, *take));
+            }
             Act::Fault => self.answer(|device, world| device.latch(world)),
             Act::Deliver(nth) => {
                 self.arrive(|world, device| device.deliver_oldest(world, *nth as usize))
             }
             Act::Admit(admit) => self.in_world(|world, device| device.admit(world, *admit)),
-            Act::Process(take) => self.in_world(|world, device| device.process(world, *take)),
+            Act::Process(take) => {
+                self.note_refused_cleanup(*take);
+                self.in_world(|world, device| device.process(world, *take));
+            }
             Act::Latch => self.in_world(|world, device| device.latch(world)),
             Act::Work(slices) => {
                 if let Some(worker) = &mut self.worker {
@@ -1164,7 +1198,11 @@ impl Session {
                     pending.mesh_revision
                 ));
             }
-            if let Some(error) = &state.adaptation.error {
+            // Except the report of a cleanup the device was told to refuse.
+            if let Some(error) = &state.adaptation.error
+                && !(self.refused_cleanup
+                    && super::super::flux_cleanup::reports_a_refused_cleanup(error))
+            {
                 return Some(format!("adaptation reports {error:?}"));
             }
         }
@@ -1381,6 +1419,41 @@ fn a_stationary_flux_found_on_a_failed_run_waits_for_it_to_clear() {
         "the found flux waits for the failure to clear"
     );
     session.quiesce();
+}
+
+/// Found by the adaptive sequences in the nightly of 2026-12-05: a handoff
+/// onto a medium a material edit left linear, its stationary flux found and
+/// sent, and the device told to refuse its event. The host gives the
+/// cleanup up as a defect's and says so, the flux staying as the handoff
+/// left it, and the session comes to rest with that report; the rest check
+/// had taken the report the harness itself caused for one still waiting.
+#[test]
+fn a_stationary_flux_the_device_refuses_is_reported_and_the_session_rests() {
+    let mut session = Session::adapting();
+    session.quiesce();
+    for act in [
+        Act::Material { nth: 29, kind: 43 },
+        Act::Frame(Some(0)),
+        Act::Frame(Some(0)),
+        Act::Readbacks(16),
+        Act::Frame(None),
+        Act::Handoff(true),
+        Act::Frame(Some(0)),
+        Act::Clean(true),
+        Act::Frame(Some(0)),
+        Act::Frame(Some(0)),
+        Act::Event(false),
+    ] {
+        session.step(&act);
+    }
+    assert!(session.refused_cleanup, "the device refused the cleanup");
+    session.quiesce();
+    let error = session.state.adaptation.error.clone().unwrap_or_default();
+    assert!(
+        super::super::flux_cleanup::reports_a_refused_cleanup(&error),
+        "the refusal is reported: {error:?}"
+    );
+    assert!(session.state.adaptation.cleanup.is_none());
 }
 
 /// Found by the runtime sequences: a fault on a candidate just installed made

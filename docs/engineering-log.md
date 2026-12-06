@@ -35583,3 +35583,39 @@ the device.
   plan's C8.5 note says the longest steps stop between units.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
   nightly after the push.
+
+## 2026-12-06 — The adaptive sequences rest on a cleanup the device was told to refuse
+
+- **Why.** The manual nightly on 94429fb (47559729190) failed one job of 80,
+  Invariants: `the_host_and_the_device_agree_while_adaptation_asks` did not
+  come to rest, adaptation reporting "the stationary flux the last handoff
+  left could not be taken away: the device refused it (failure code 4)". The
+  seed fails alike on 94429fb, on ae24cea before the day's two changes and on
+  5b4e97d before the GPU pack's: older than all three, as old as the cleanup
+  (2026-11-10); the search had not reached it. Diagnosed with the user before
+  the fix.
+- **Cause.** The oracle's. The shrunk case makes the subdomain's switchable
+  medium linear, so the handoff lands on a fixed lossless generation with a
+  stationary flux to take away; the harness hands the host a found flux, the
+  host sends its event, and `Event(false)` tells the test device to refuse
+  whatever event is in flight, with failure code 4. The host then does what a
+  refused cleanup asks: gives it up as a defect's, the flux staying as the
+  handoff left it, and lights the diagnostics warning with
+  `adaptation.error`. The adaptive session's rest check took any adaptation
+  error for something still waiting, and with the run paused nothing clears
+  that one, so the teardown could never rest. The case of 2026-11-10 in the
+  same file differs: there the cleanup went to a failed run, and with the
+  user it now waits for the failure to clear.
+- **Change.** The session notes when its device is told to refuse the event
+  whose serial is the cleanup's `Sent` one, and the rest check then takes the
+  report of a refused cleanup for a state at rest; any other adaptation error,
+  or this one with no refusal the harness made, still fails it. The report's
+  words are now two constants of `flux_cleanup`, which the app builds the
+  message from and the check reads (`reports_a_refused_cleanup`).
+- **Test.** `a_stationary_flux_the_device_refuses_is_reported_and_the_session_rests`
+  replays the shrunk case: the device refuses the cleanup, the session comes
+  to rest, the refusal is reported and no cleanup is left. Without the
+  check's exception it fails as the nightly did. The seed is kept in
+  `proptest-regressions/ui/sequences/generations/adapting.txt`.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
+  nightly after the push.
