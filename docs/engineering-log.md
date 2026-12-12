@@ -35838,3 +35838,52 @@ the device.
   longest wait.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
   nightly after the push.
+
+## 2026-12-12 — The outgoing trace system is built and inverted eight rows a sweep
+
+- **Why.** Next of the slow parts. The double slit's pack at 88,000 nodes
+  took 518 to 530 ms natively, for the remesh and the density edit alike,
+  and sampled, about 450 ms of it was `prepare_static`'s trace system at
+  1,061 nodes: on a system that size, the modal corrections' rank-one
+  sweeps 131 to 137 ms, the Cholesky factor's dot product an entry 152 to
+  168, `L^-1` 44 to 59 and `L^-T L^-1` 120 to 123. Each pass read and wrote
+  its whole target once per row it added, or ran one dependent chain of
+  sums at a time. Roundoff in the inverse matters to nobody, so the passes
+  were free to sum in another order.
+- **Change.** `add_combination` adds `COMBINED_ROWS` (eight) weighted rows
+  into a target row in one pass, `add_combinations` one row a pass for a
+  shorter set. The trace system takes its modal corrections eight modes a
+  sweep. `invert_symmetric_positive_paced` factors a panel of eight columns
+  down its length and takes it out of the matrix below and right of it,
+  inverts `L` a block of eight rows at a time, each block finished against
+  itself and then taken out of every row below, and sums `Y^T Y`'s lower
+  triangle eight rows of `Y` a sweep into the factor's storage before
+  mirroring it, so two matrices are held as before. The pivot test is the
+  one it was, against the entry's own diagonal before any update, and a
+  mode's trace must now be the trace's length. Each pass still stops after
+  a row, counting its products.
+- **Results.** On the system of 1,061 nodes: 57 to 61 ms for the build,
+  23 to 24 for the factor, 31 to 32 for `L^-1`, 24 to 26 for `Y^T Y`, about
+  137 ms against 449 to 484, the inverse 6.3e-15 of its largest entry off
+  the original's. The pack 233 to 240 ms (276 the first time) against 518
+  to 530, about half of it now the inverse and the rest spread over a dozen
+  packing steps of 20 ms or less; stepped as the page without workers runs
+  it, 231 to 241 ms in about 18,200 units, the longest 1.9 ms.
+- **Fixture.** `preparation` natively at a load of about 22: the double
+  slit's large remesh and edit packed in 65 and 71 frames without workers
+  (132 and 171 earlier today) and 36 and 29 with them (66 and 50), the new
+  mesh shown after 296 and 197 frames (362 and 317), the acts at rest in
+  4.1 and 3.8 s (4.7 and 3.8). The stationary flux's stage took 90 and 87
+  frames, against 194 and 177 in the run before at a load of about 14: its
+  2 ms floor is lent more where the frames wait longer. The plasma mirror,
+  driven and inverting no trace, packed as before.
+- **Test.** `one_elimination_inverts_what_per_column_solves_did` runs at
+  45 nodes as well as 48, so part panels and part blocks are taken.
+- **Mutation** `combined-rows-short-set-drops-one`: a set of fewer than
+  eight rows drops its first, caught at 45 nodes (0.52841 against
+  0.52884).
+- **Docs.** plan.md's Worth checking entry on the page without workers:
+  frames to the new mesh and to rest, the preparation now the longest
+  wait. The inversion's own comment.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
+  nightly after the push.

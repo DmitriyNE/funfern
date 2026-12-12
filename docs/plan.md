@@ -1934,16 +1934,17 @@ is next touched.
   2026-11-27): on a software adapter's slow frames that lends them many
   times their floors, but at 60 frames a second about the floors. Natively
   on the M1 Max at 88,000 nodes, the double slit's large remesh and density
-  edit show their new mesh after 362 and 317 frames of preparation, pack
-  and upload, against 184 and 104 with the workers, and come to rest 194
-  and 177 frames later, the handoff's stationary flux solved 2 ms a frame
-  under the new mesh running: 4.7 and 3.8 s, against 2.1 and 1.8 with the
-  workers (2026-12-12, where the composition of the outgoing-history bases
-  had made the edit's preparation 630 frames and Jacobi's preconditioning
-  the flux's solve about 1,200, 22.7 and 22.8 s to rest). A budget that
-  grows while the frames stay short would trade smoothness for it; the
-  pack is now the longest wait, 130 to 170 frames, most of it the
-  outgoing trace system's inverse (C8.5, 2026-11-13).
+  edit show their new mesh after 296 and 197 frames of preparation, pack
+  and upload, against 169 and 92 with the workers, and come to rest 90 to
+  194 frames later over two runs, the handoff's stationary flux solved 2 ms
+  a frame under the new mesh running: 4.1 to 4.7 and 3.8 s, against 1.7 to
+  2.3 with the workers (2026-12-12, where the composition of the
+  outgoing-history bases had made the edit's preparation 630 frames,
+  Jacobi's preconditioning the flux's solve about 1,200 and the trace
+  system's inverse the pack 132 and 171, 22.7 and 22.8 s to rest). The
+  preparation, 226 and 121 frames, is now the longest wait; a budget that
+  grows while the frames stay short would trade smoothness for it (C8.5,
+  2026-11-13).
 - A dormant field coarsened below the authored mesh fades half as fast as
   on it. In C9's long adaptive run (480 s of strikes, 2026-11-14), after the
   last strike the mesh coarsened from 2772 to 1890 triangles at 61 to 78 s;

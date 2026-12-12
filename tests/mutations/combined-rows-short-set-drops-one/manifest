@@ -1,0 +1,4 @@
+about: a set of fewer than eight rows combined into a target drops its first, so the trace system's build and its inverse lose part panels where the trace count is not a multiple of eight
+test: cargo test --release -p funfern-core --lib -- canonical_wave::tests::one_elimination_inverts_what_per_column_solves_did
+expect: [-0-9.e]+ against [-0-9.e]+
+needs: cpu

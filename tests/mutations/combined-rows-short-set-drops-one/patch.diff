@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/canonical_wave.rs
++++ b/crates/funfern-core/src/canonical_wave.rs
+@@ -6341,7 +6341,7 @@
+     ) {
+         (Ok(weights), Ok(rows)) => add_combination(target, weights, rows),
+         _ => {
+-            for (weight, row) in weights.iter().zip(rows) {
++            for (weight, row) in weights.iter().zip(rows).skip(1) {
+                 add_combination(target, [*weight], [*row]);
+             }
+         }

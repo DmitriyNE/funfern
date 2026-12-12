@@ -4543,18 +4543,32 @@ impl CanonicalOutgoingMidpointFactor {
             system[row * trace_count + row] =
                 trace_mass[row] + half_duration * factor.diagonal[row];
         }
+        // The modal corrections, `COMBINED_ROWS` modes a sweep of the lower
+        // triangle.
+        let mut corrected = Vec::new();
         for (mode, correction) in boundary.modes.iter().zip(&factor.modal_correction) {
             if *correction == 0.0 {
                 continue;
             }
-            for row in 0..trace_count {
-                let scaled = half_duration * correction * mode.trace[row];
-                let lower = &mut system[row * trace_count..row * trace_count + row + 1];
-                for (entry, trace) in lower.iter_mut().zip(&mode.trace) {
-                    *entry += scaled * trace;
-                }
+            if mode.trace.len() != trace_count {
+                return Err(WaveError::InvalidState);
             }
-            pace.tick(trace_count * (trace_count + 1) / 2).await;
+            corrected.push((half_duration * correction, mode.trace.as_slice()));
+        }
+        for block in corrected.chunks(COMBINED_ROWS) {
+            let traces = block.iter().map(|(_, trace)| *trace).collect::<Vec<_>>();
+            let mut weights = [0.0; COMBINED_ROWS];
+            for row in 0..trace_count {
+                for (weight, (scale, trace)) in weights.iter_mut().zip(block) {
+                    *weight = scale * trace[row];
+                }
+                add_combinations(
+                    &mut system[row * trace_count..row * trace_count + row + 1],
+                    &weights[..block.len()],
+                    &traces,
+                );
+                pace.tick(block.len() * (row + 1)).await;
+            }
         }
         let mut inverse = invert_symmetric_positive_paced(system, trace_count, pace).await?;
         for (row, mass) in trace_mass.iter().enumerate() {
@@ -6298,27 +6312,63 @@ pub(crate) fn pole_energy_transform() -> Result<(Matrix3, Matrix3), WaveError> {
     Ok((transform, inverse))
 }
 
-/// The inverse of a dense column-major-agnostic `count x count` system, by one
-/// elimination rather than one per column.
-///
-/// Solving for each basis vector separately re-factorizes the same matrix
-/// `count` times, which is `O(count^4)`; the trace count grows as the square
-/// root of the mesh, so that is quadratic in the degrees of freedom and it was
-/// the whole cost of packing a generation - 613 ms at 288 trace nodes, against
-/// 19 ms for the packing it was preparing. Eliminating once and carrying the
-/// identity along is the same arithmetic in `O(count^3)`.
-///
-/// Pivoting, the singularity threshold and the finiteness check match
-/// [`solve_dense`], so a system either function rejects is rejected by both.
+/// Rows one pass of [`add_combination`] combines. A rank-one sweep at a time
+/// read and wrote the whole target once per row it added, which bound the
+/// trace system's build and inverse by memory: eight a sweep cut the build at
+/// 1,061 trace nodes from 136 ms to 57 and the inverse's last pass from 123
+/// to 25 (2026-12-12).
+const COMBINED_ROWS: usize = 8;
+
+/// `target[j] += sum_q weights[q] * rows[q][j]` along the target.
+#[inline(always)]
+fn add_combination<const R: usize>(target: &mut [f64], weights: [f64; R], rows: [&[f64]; R]) {
+    let rows: [&[f64]; R] = std::array::from_fn(|q| &rows[q][..target.len()]);
+    for (column, entry) in target.iter_mut().enumerate() {
+        let mut sum = 0.0;
+        for (weight, row) in weights.iter().zip(&rows) {
+            sum += weight * row[column];
+        }
+        *entry += sum;
+    }
+}
+
+/// [`add_combination`] of up to [`COMBINED_ROWS`] rows: one pass for a full
+/// set, one a row for fewer.
+fn add_combinations(target: &mut [f64], weights: &[f64], rows: &[&[f64]]) {
+    match (
+        <[f64; COMBINED_ROWS]>::try_from(weights),
+        <[&[f64]; COMBINED_ROWS]>::try_from(rows),
+    ) {
+        (Ok(weights), Ok(rows)) => add_combination(target, weights, rows),
+        _ => {
+            for (weight, row) in weights.iter().zip(rows) {
+                add_combination(target, [*weight], [*row]);
+            }
+        }
+    }
+}
+
 /// Inverts a symmetric positive-definite matrix through its Cholesky factor,
-/// reading only the lower triangle. Every inner loop runs along a row, which
-/// is what keeps a trace of several hundred nodes to tens of milliseconds: the
-/// pivoted elimination this replaced walked columns of the inverse in its back
-/// substitution and took several times as long for the same answer.
+/// reading only the lower triangle, in three passes that each combine
+/// [`COMBINED_ROWS`] rows into every row they reach:
 ///
-/// It stops after each row of each of its three passes, counting the row's
-/// products, up to `count^2 / 2`: 265 to 325 ms at the 1,061 to 1,085 trace
-/// nodes of the double slit at 88,000 nodes (2026-12-02).
+/// - `L` overwrites the lower triangle a panel of columns at a time, each
+///   panel factored down its length and then taken out of the matrix right
+///   of and below it;
+/// - `Y = L^-1`, a block of rows at a time, each block finished against
+///   itself and then taken out of every row below it;
+/// - `S^-1 = Y^T Y`, its lower triangle summed a block of `Y`'s rows a sweep
+///   into the factor's storage, then mirrored.
+///
+/// The row-by-row passes this replaced (one dot product an entry for `L`,
+/// one row of the inverse from all those below it for `Y^T Y`) took 265 to
+/// 325 ms at the 1,061 to 1,085 trace nodes of the double slit at 88,000
+/// nodes (2026-12-02); these take 80, the inverse 6e-15 of its largest entry
+/// off theirs (2026-12-12). A non-finite entry, or a pivot at or below
+/// `1e-14` of its diagonal entry, refuses the matrix as singular or
+/// indefinite.
+///
+/// It stops after each row of each pass, counting the row's products.
 async fn invert_symmetric_positive_paced(
     mut matrix: Vec<f64>,
     count: usize,
@@ -6327,77 +6377,130 @@ async fn invert_symmetric_positive_paced(
     if matrix.len() != count * count || matrix.iter().any(|value| !value.is_finite()) {
         return Err(WaveError::InvalidState);
     }
-    let dot = |left: &[f64], right: &[f64]| {
-        left.iter()
-            .zip(right)
-            .map(|(left, right)| left * right)
-            .sum::<f64>()
-    };
-    // `L` overwrites the lower triangle, row by row.
-    for row in 0..count {
-        for column in 0..=row {
-            let (above, current) = matrix.split_at_mut(row * count);
-            let prefix = if column == row {
-                dot(&current[..column], &current[..column])
-            } else {
-                dot(
-                    &current[..column],
-                    &above[column * count..column * count + column],
-                )
-            };
-            let value = current[column] - prefix;
-            if column == row {
-                if !value.is_finite() || value <= 1.0e-14 * current[column].abs().max(1.0) {
-                    return Err(WaveError::InvalidState);
+    let diagonal = (0..count)
+        .map(|row| matrix[row * count + row])
+        .collect::<Vec<_>>();
+    // `L`, a panel at a time.
+    let mut panel = vec![vec![0.0; count]; COMBINED_ROWS];
+    let mut first = 0;
+    while first < count {
+        let end = (first + COMBINED_ROWS).min(count);
+        for column in first..end {
+            let mut value = matrix[column * count + column];
+            for previous in first..column {
+                value -= matrix[column * count + previous] * matrix[column * count + previous];
+            }
+            if !value.is_finite() || value <= 1.0e-14 * diagonal[column].abs().max(1.0) {
+                return Err(WaveError::InvalidState);
+            }
+            let pivot = value.sqrt();
+            matrix[column * count + column] = pivot;
+            for row in column + 1..count {
+                let mut value = matrix[row * count + column];
+                for previous in first..column {
+                    value -= matrix[row * count + previous] * matrix[column * count + previous];
                 }
-                current[column] = value.sqrt();
-            } else {
-                current[column] = value / above[column * count + column];
+                matrix[row * count + column] = value / pivot;
+            }
+            pace.tick((count - column) * (column - first + 1)).await;
+        }
+        for (offset, values) in panel.iter_mut().enumerate().take(end - first) {
+            for row in end..count {
+                values[row] = matrix[row * count + first + offset];
             }
         }
-        pace.tick(row * (row + 1) / 2 + 1).await;
+        let sources = panel[..end - first]
+            .iter()
+            .map(|values| &values[end..])
+            .collect::<Vec<_>>();
+        for row in end..count {
+            let weights: [f64; COMBINED_ROWS] =
+                std::array::from_fn(|q| if first + q < end { -panel[q][row] } else { 0.0 });
+            add_combinations(
+                &mut matrix[row * count + end..row * count + row + 1],
+                &weights[..end - first],
+                &sources,
+            );
+            pace.tick((end - first) * (row + 1 - end)).await;
+        }
+        first = end;
     }
-    // `Y = L^-1`, lower triangular, one row from the rows above it.
+    // `Y = L^-1`, a block of rows at a time.
     let mut inverse = vec![0.0; count * count];
     for row in 0..count {
-        let (above, current) = inverse.split_at_mut(row * count);
-        current[row] = 1.0;
-        for index in 0..row {
-            let factor = matrix[row * count + index];
-            if factor != 0.0 {
-                let source = &above[index * count..index * count + index + 1];
-                for (target, value) in current[..=index].iter_mut().zip(source) {
+        inverse[row * count + row] = 1.0;
+    }
+    let mut first = 0;
+    while first < count {
+        let end = (first + COMBINED_ROWS).min(count);
+        for row in first..end {
+            let (above, current) = inverse.split_at_mut(row * count);
+            let current = &mut current[..count];
+            for previous in first..row {
+                let factor = matrix[row * count + previous];
+                let source = &above[previous * count..previous * count + previous + 1];
+                for (target, value) in current[..=previous].iter_mut().zip(source) {
                     *target -= factor * value;
                 }
             }
-        }
-        let diagonal = matrix[row * count + row];
-        for value in &mut current[..=row] {
-            *value /= diagonal;
-        }
-        pace.tick(row * (row + 1) / 2 + 1).await;
-    }
-    // `S^-1 = L^-T Y`, one row from the rows below it.
-    for row in (0..count).rev() {
-        let (current, below) = inverse.split_at_mut((row + 1) * count);
-        let current = &mut current[row * count..];
-        for index in row + 1..count {
-            let factor = matrix[index * count + row];
-            if factor != 0.0 {
-                let source = &below[(index - row - 1) * count..(index - row) * count];
-                for (target, value) in current.iter_mut().zip(source) {
-                    *target -= factor * value;
-                }
+            let pivot = matrix[row * count + row];
+            for value in &mut current[..=row] {
+                *value /= pivot;
             }
+            pace.tick((row + 1 - first) * (row + 1)).await;
         }
-        let diagonal = matrix[row * count + row];
-        for value in current.iter_mut() {
-            *value /= diagonal;
+        let (finished, rest) = inverse.split_at_mut(end * count);
+        let sources = (first..end)
+            .map(|row| &finished[row * count..row * count + end])
+            .collect::<Vec<_>>();
+        for (offset, target) in rest.chunks_mut(count).enumerate() {
+            let row = end + offset;
+            let weights: [f64; COMBINED_ROWS] = std::array::from_fn(|q| {
+                if first + q < end {
+                    -matrix[row * count + first + q]
+                } else {
+                    0.0
+                }
+            });
+            add_combinations(&mut target[..end], &weights[..end - first], &sources);
+            pace.tick((end - first) * end).await;
         }
-        pace.tick((count - row) * count).await;
+        first = end;
     }
-    finite_values(&inverse)?;
-    Ok(inverse)
+    // `S^-1 = Y^T Y` into the factor's storage, lower triangle then mirror.
+    let mut gram = matrix;
+    gram.fill(0.0);
+    let mut first = 0;
+    while first < count {
+        let end = (first + COMBINED_ROWS).min(count);
+        let sources = (first..end)
+            .map(|row| &inverse[row * count..(row + 1) * count])
+            .collect::<Vec<_>>();
+        for row in 0..end {
+            let weights: [f64; COMBINED_ROWS] = std::array::from_fn(|q| {
+                if first + q < end {
+                    inverse[(first + q) * count + row]
+                } else {
+                    0.0
+                }
+            });
+            add_combinations(
+                &mut gram[row * count..row * count + row + 1],
+                &weights[..end - first],
+                &sources,
+            );
+            pace.tick((end - first) * (row + 1)).await;
+        }
+        first = end;
+    }
+    for row in 0..count {
+        for column in 0..row {
+            gram[column * count + row] = gram[row * count + column];
+        }
+        pace.tick(row).await;
+    }
+    finite_values(&gram)?;
+    Ok(gram)
 }
 
 /// [`invert_symmetric_positive_paced`] at once.
@@ -6641,54 +6744,56 @@ mod tests {
 
     /// The one inversion has to give what the per-column solves gave, on a
     /// system with the shape `prepare_static` builds: a dominant diagonal plus
-    /// a few rank-one modal corrections, sized like a real trace.
+    /// a few rank-one modal corrections, sized like a real trace, in whole
+    /// panels of [`COMBINED_ROWS`] and with a part one left over.
     #[test]
     fn one_elimination_inverts_what_per_column_solves_did() {
-        let count = 48;
-        let mut system = vec![0.0; count * count];
-        for row in 0..count {
-            system[row * count + row] = 1.0 + 0.37 * (row as f64 + 1.0);
-        }
-        for mode in 0..3 {
-            let trace = (0..count)
-                .map(|index| ((index * (mode + 2)) as f64 * 0.19).sin())
-                .collect::<Vec<_>>();
-            let correction = 0.21 * (mode as f64 + 1.0);
+        for count in [45, 48] {
+            let mut system = vec![0.0; count * count];
             for row in 0..count {
-                for column in 0..count {
-                    system[row * count + column] += correction * trace[row] * trace[column];
+                system[row * count + row] = 1.0 + 0.37 * (row as f64 + 1.0);
+            }
+            for mode in 0..3 {
+                let trace = (0..count)
+                    .map(|index| ((index * (mode + 2)) as f64 * 0.19).sin())
+                    .collect::<Vec<_>>();
+                let correction = 0.21 * (mode as f64 + 1.0);
+                for row in 0..count {
+                    for column in 0..count {
+                        system[row * count + column] += correction * trace[row] * trace[column];
+                    }
                 }
             }
-        }
 
-        let mut per_column = vec![0.0; count * count];
-        for column in 0..count {
-            let mut basis = vec![0.0; count];
-            basis[column] = 1.0;
-            let solved = solve_dense(system.clone(), basis, count).unwrap();
-            for (row, value) in solved.into_iter().enumerate() {
-                per_column[row * count + column] = value;
-            }
-        }
-        let once = invert_symmetric_positive(system.clone(), count).unwrap();
-        for (left, right) in once.iter().zip(&per_column) {
-            assert!(
-                (left - right).abs() < 1.0e-12 * left.abs().max(1.0),
-                "{left} against {right}"
-            );
-        }
-
-        // And it is an inverse, not merely the same answer as before.
-        for row in 0..count {
+            let mut per_column = vec![0.0; count * count];
             for column in 0..count {
-                let entry = (0..count)
-                    .map(|index| system[row * count + index] * once[index * count + column])
-                    .sum::<f64>();
-                let expected = f64::from(row == column);
+                let mut basis = vec![0.0; count];
+                basis[column] = 1.0;
+                let solved = solve_dense(system.clone(), basis, count).unwrap();
+                for (row, value) in solved.into_iter().enumerate() {
+                    per_column[row * count + column] = value;
+                }
+            }
+            let once = invert_symmetric_positive(system.clone(), count).unwrap();
+            for (left, right) in once.iter().zip(&per_column) {
                 assert!(
-                    (entry - expected).abs() < 1.0e-10,
-                    "{row},{column}: {entry}"
+                    (left - right).abs() < 1.0e-12 * left.abs().max(1.0),
+                    "{left} against {right}"
                 );
+            }
+
+            // And it is an inverse, not merely the same answer as before.
+            for row in 0..count {
+                for column in 0..count {
+                    let entry = (0..count)
+                        .map(|index| system[row * count + index] * once[index * count + column])
+                        .sum::<f64>();
+                    let expected = f64::from(row == column);
+                    assert!(
+                        (entry - expected).abs() < 1.0e-10,
+                        "{row},{column}: {entry}"
+                    );
+                }
             }
         }
     }
