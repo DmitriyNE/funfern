@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/multigrid.rs
++++ b/crates/funfern-core/src/multigrid.rs
+@@ -43,7 +43,7 @@
+ /// The entries all grids may hold, against the finest grid's.
+ const COMPLEXITY: usize = 3;
+ 
+-const MAX_GRIDS: usize = 16;
++const MAX_GRIDS: usize = 1;
+ 
+ /// Power steps for the radius of `D^-1 A`, which sets the prolongation's
+ /// damping.

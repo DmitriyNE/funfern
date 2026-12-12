@@ -1881,13 +1881,15 @@ is next touched.
   simulated time under the wall-clock gap would make the two adapt alike,
   later in wall time on the slow one (2026-11-09).
 - The cleanup's solve for a handoff's stationary flux is preconditioned by
-  its diagonal, which does nothing for anisotropy: on the box at axis ratio
-  1e4 it took 2.73 times the node count at edge 0.05 and 3.30 at 0.025
-  (87,451 nodes, 12 minutes on the worker), rising as the mesh refines. It
-  is allowed four times; a finer mesh at such a ratio may pass that, and
-  the diagnostics would say the stationary flux could not be taken away. A
-  preconditioner that follows the medium's frame would cut the count and
-  the time (C8.1, 2026-11-10).
+  a smoothed-aggregation V-cycle, which lumps nodes by the strength of
+  their couplings and so misreads a medium rotated off the mesh's lines: on
+  the box at axis ratio 1e4 turned 0.5 rad it takes about a third of the
+  node count, 6,919 iterations and 12.9 s on 22,134 nodes, where an
+  isotropic medium takes 20 at any size (2026-12-12; Jacobi's diagonal took
+  2.73 to 3.30 times the node count, 12 minutes on the worker at 87,451
+  nodes, C8.1, 2026-11-10). It is allowed four times. Aggregation along the
+  medium's frame, or a strength test that reads the tensor, would cut the
+  count.
 - A plan whose widest pass needs more than the 65,535 workgroups a
   dimension holds is refused: the scratch clear's, about 15 words a node,
   passes it near 0.96M nodes. An 8 × 8 domain at the Fine edge reaches
@@ -1933,14 +1935,15 @@ is next touched.
   times their floors, but at 60 frames a second about the floors. Natively
   on the M1 Max at 88,000 nodes, the double slit's large remesh and density
   edit show their new mesh after 362 and 317 frames of preparation, pack
-  and upload, against 184 and 104 with the workers, and come to rest about
-  1,200 frames later, the handoff's stationary flux solved 2 ms a frame
-  under the new mesh running: 22.7 and 22.8 s, against 6.6 and 6.2 with the
+  and upload, against 184 and 104 with the workers, and come to rest 194
+  and 177 frames later, the handoff's stationary flux solved 2 ms a frame
+  under the new mesh running: 4.7 and 3.8 s, against 2.1 and 1.8 with the
   workers (2026-12-12, where the composition of the outgoing-history bases
-  had made the edit's preparation 630 frames). A budget that grows while
-  the frames stay short would trade smoothness for it, and a stronger
-  preconditioner than Jacobi's would shorten the flux's solve, now most of
-  the frames to rest with the workers or without (C8.5, 2026-11-13).
+  had made the edit's preparation 630 frames and Jacobi's preconditioning
+  the flux's solve about 1,200, 22.7 and 22.8 s to rest). A budget that
+  grows while the frames stay short would trade smoothness for it; the
+  pack is now the longest wait, 130 to 170 frames, most of it the
+  outgoing trace system's inverse (C8.5, 2026-11-13).
 - A dormant field coarsened below the authored mesh fades half as fast as
   on it. In C9's long adaptive run (480 s of strikes, 2026-11-14), after the
   last strike the mesh coarsened from 2772 to 1890 triangles at 61 to 78 s;

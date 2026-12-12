@@ -215,8 +215,9 @@ impl Playground {
         if let Some(job) = &mut self.adaptation.cleanup_job {
             let started = Instant::now();
             let mut result = None;
+            // A unit at a time: none past 1.8 ms natively at 86,000 nodes.
             while result.is_none() && started.elapsed() < lent {
-                result = job.advance(64);
+                result = job.advance(1);
             }
             if result.is_some() {
                 self.adaptation.cleanup_job = None;

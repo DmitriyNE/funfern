@@ -1,0 +1,4 @@
+about: the flux solve's hierarchy keeps only the fine grid, so its cycle is a symmetric Gauss-Seidel sweep and the solve takes hundreds of iterations
+test: cargo test --release -p funfern-core --lib -- canonical_stationary::tests::the_cycle_keeps_the_solve_to_tens_of_iterations
+expect: [0-9]+ iterations on grids of
+needs: cpu

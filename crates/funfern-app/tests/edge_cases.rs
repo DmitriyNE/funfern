@@ -1119,14 +1119,21 @@ fn cleanup_of_a_potentials_flux(
 /// narrow channel. Both took more than the twenty times the node count's
 /// root and 1,000 that were allowed, the box at axis ratio 64 about 4,300
 /// iterations on 5,485 nodes, and failed past them as a non-finite state
-/// (C8.1, 2026-11-10).
+/// (C8.1, 2026-11-10). Under the multigrid cycle they take 467 and 30, but
+/// the box at axis ratio 1e4 on 15,349 nodes still takes 4,704, past the
+/// root's 3,480 (2026-12-12).
 #[test]
 fn the_cleanup_converges_on_anisotropic_media_and_graded_meshes() {
-    for (name, document) in [
-        ("axis ratio 64", anisotropic(64.0)),
-        ("a channel 3e-4 wide", holes(vec![channel(3.0e-4)]).unwrap()),
+    for (name, document, edge) in [
+        ("axis ratio 64", anisotropic(64.0), 0.1),
+        (
+            "a channel 3e-4 wide",
+            holes(vec![channel(3.0e-4)]).unwrap(),
+            0.1,
+        ),
+        ("axis ratio 1e4", anisotropic(1.0e4), 0.06),
     ] {
-        let (_, _, prepared) = prepare_at(&document, 0.1).unwrap();
+        let (_, _, prepared) = prepare_at(&document, edge).unwrap();
         let (share, iterations, limit) = cleanup_of_a_potentials_flux(&prepared)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         eprintln!("{name}: {share:.2e} stationary in {iterations} of {limit} iterations");

@@ -1443,20 +1443,27 @@ impl CanonicalWaveOperator {
     /// constant potential exactly in floating point.
     pub fn compatible_flux(&self, potential: &[f64]) -> Result<Vec<Point2>, WaveError> {
         self.validate_primary(potential)?;
-        let mut flux = Vec::with_capacity(self.samples.len());
-        for (sample_index, sample) in self.samples.iter().enumerate() {
-            let nodes = self.element_nodes[sample_index / QUADRATURE_SAMPLES];
-            let reference = potential[nodes[0] as usize];
-            let mut curl = Point2::default();
-            for local in 1..LOCAL_NODES {
-                curl = curl + sample.curls[local] * (potential[nodes[local] as usize] - reference);
-            }
-            flux.push(curl * self.orientation);
-        }
+        let flux = (0..self.samples.len())
+            .map(|sample| self.compatible_flux_at(potential, sample))
+            .collect::<Vec<_>>();
         if flux.iter().any(|value| !value.finite()) {
             return Err(WaveError::InvalidState);
         }
         Ok(flux)
+    }
+
+    /// One sample's compatible flux, of a `potential` as long as the
+    /// primary field, which [`Self::compatible_flux`] checks and this does
+    /// not.
+    pub(crate) fn compatible_flux_at(&self, potential: &[f64], sample_index: usize) -> Point2 {
+        let sample = &self.samples[sample_index];
+        let nodes = self.element_nodes[sample_index / QUADRATURE_SAMPLES];
+        let reference = potential[nodes[0] as usize];
+        let mut curl = Point2::default();
+        for local in 1..LOCAL_NODES {
+            curl = curl + sample.curls[local] * (potential[nodes[local] as usize] - reference);
+        }
+        curl * self.orientation
     }
 
     /// `K psi` through the direct vector path. This is the Stage 2 parity

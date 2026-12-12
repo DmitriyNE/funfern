@@ -474,7 +474,7 @@ fn run_amr_worker(
                         job.advance(64).map(BackgroundAmrResult::Adaptation)
                     }
                     BackgroundAmrJob::Stationary(job) => {
-                        job.advance(64).map(BackgroundAmrResult::Stationary)
+                        job.advance(1).map(BackgroundAmrResult::Stationary)
                     }
                 };
                 if result.is_some() || started.elapsed() >= BackgroundAmrWorker::QUANTUM {

@@ -14,11 +14,15 @@
 //!
 //! [`CanonicalWaveOperator::stationary_complementary_component`] is the
 //! oracle: it solves the same system in one call, unpreconditioned, to
-//! `2e-12`. This job takes the same operator, `C^T W J C`, through
-//! Jacobi-preconditioned conjugate gradients in slices of one element each.
+//! `2e-12`. This job assembles the same operator, `C^T W J C`, from its
+//! element matrices and takes it through conjugate gradients preconditioned
+//! by a smoothed-aggregation V-cycle ([`crate::multigrid`]), in paced units.
 
-use crate::{CanonicalWaveOperator, Point2, SymmetricTensor2, WaveError};
+use crate::multigrid::{Multigrid, SparseRows};
+use crate::pace::{Pace, Stepped, UNIT_ITEMS};
+use crate::{CanonicalWaveOperator, LinearConstitutiveSample, Point2, SymmetricTensor2, WaveError};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 /// Where the solve stops: the residual of the potential's equation against
 /// the flux's own force. Measured on the default box at the smallest element
@@ -59,43 +63,54 @@ pub struct CanonicalStationaryFlux {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    /// The preconditioner and the flux's force, element by element.
-    Gather(usize),
-    Start,
-    /// `C^T W J C p`, element by element.
-    Apply(usize),
-    Update,
+    /// The element matrices, the system they sum to, and the flux's force.
+    Gather,
+    /// The multigrid hierarchy over the system.
+    Coarsen,
+    Solve,
     Finish,
     Done,
 }
 
 impl Phase {
+    const ALL: [Self; 5] = [
+        Self::Gather,
+        Self::Coarsen,
+        Self::Solve,
+        Self::Finish,
+        Self::Done,
+    ];
+
     const fn label(self) -> &'static str {
         match self {
-            Self::Gather(_) => "Gathering the flux's force",
-            Self::Start | Self::Apply(_) | Self::Update => "Solving for the flux's potential",
+            Self::Gather => "Gathering the flux's force",
+            Self::Coarsen => "Coarsening the flux's system",
+            Self::Solve => "Solving for the flux's potential",
             Self::Finish => "Separating the stationary flux",
             Self::Done => "Finished",
         }
     }
 }
 
-/// Finds the stationary part of a complementary flux on `operator`, one
-/// element or one vector update per work unit.
+/// Where the solve stands, as the job reads it between units.
+#[derive(Debug, Default)]
+struct Progress {
+    phase: AtomicU8,
+    iterations: AtomicUsize,
+}
+
+impl Progress {
+    fn enter(&self, phase: Phase) {
+        self.phase.store(phase as u8, Ordering::Relaxed);
+    }
+}
+
+/// Finds the stationary part of a complementary flux on `operator`, a paced
+/// unit at a time.
 pub struct CanonicalStationaryFluxJob {
-    operator: Arc<CanonicalWaveOperator>,
-    flux: Vec<Point2>,
-    phase: Phase,
-    diagonal: Vec<f64>,
-    potential: Vec<f64>,
-    residual: Vec<f64>,
-    preconditioned: Vec<f64>,
-    direction: Vec<f64>,
-    product: Vec<f64>,
-    residual_dot: f64,
-    force_norm: f64,
+    solve: Stepped<Result<CanonicalStationaryFlux, WaveError>>,
+    progress: Arc<Progress>,
     tolerance: f64,
-    iterations: usize,
     limit: usize,
 }
 
@@ -107,19 +122,20 @@ impl CanonicalStationaryFluxJob {
             return Err(WaveError::InvalidState);
         }
         let nodes = operator.degrees_of_freedom();
-        // Conjugate gradients take some square root of the condition number,
-        // which grows as the mesh's node count does: 1,665 iterations on
-        // 136,131 nodes. Twenty of that root and a floor are far past it on
-        // an isotropic medium and an even mesh, but not on an anisotropic
-        // one or a graded one: the box at axis ratio 64 took 4,233 on 5,485
-        // nodes, at 1e4 45,279 on 21,931, and a channel 3e-4 wide past the
-        // root's 2,980 (C8.1, 2026-11-10). Past a few hundred, the count
-        // runs to a few times the node count, where conjugate gradients in
-        // exact arithmetic would have finished: at the tolerance anisotropy
-        // tightens to, the box at axis ratio 1e4 took 2.73 times it at edge
-        // 0.05 and 3.30 at 0.025, 87,451 nodes. Four times it bounds every
-        // mesh measured; a finer one at that ratio may pass it, as Jacobi
-        // preconditioning does nothing for anisotropy.
+        // Under Jacobi's diagonal, conjugate gradients took some square root
+        // of the condition number, which grows as the mesh's node count
+        // does: 1,665 iterations on 136,131 nodes. Twenty of that root and a
+        // floor were far past it on an isotropic medium and an even mesh,
+        // but not on an anisotropic one or a graded one: the box at axis
+        // ratio 64 took 4,233 on 5,485 nodes, at 1e4 45,279 on 21,931, and a
+        // channel 3e-4 wide past the root's 2,980 (C8.1, 2026-11-10). At the
+        // tolerance anisotropy tightens to, the box at axis ratio 1e4 took
+        // 2.73 times the node count at edge 0.05 and 3.30 at 0.025, 87,451
+        // nodes, and four times it bounded every mesh measured. The
+        // multigrid cycle takes tens on an isotropic medium at any size, but
+        // aggregation by the strength of a coupling misreads a medium
+        // rotated off the mesh's lines, and the box at 1e4 still took a
+        // third of its node count (2026-12-12): the limit stays.
         let limit = (20 * (nodes as f64).sqrt().ceil() as usize + 1_000).max(4 * nodes);
         // A medium's axis ratio is the root of its tensor's eigenvalue ratio.
         let axis_ratio = operator
@@ -128,26 +144,25 @@ impl CanonicalStationaryFluxJob {
             .map(|sample| eigenvalue_ratio(sample.complementary_inverse))
             .fold(1.0, f64::max)
             .sqrt();
+        let tolerance = STATIONARY_FLUX_TOLERANCE / axis_ratio.min(TIGHTENED_TO_AXIS_RATIO).sqrt();
+        let progress = Arc::new(Progress::default());
+        let solve = Stepped::new({
+            let progress = Arc::clone(&progress);
+            async move {
+                let pace = Pace::default();
+                stationary_part(&operator, &flux, tolerance, limit, &progress, &pace).await
+            }
+        });
         Ok(Self {
-            operator,
-            flux,
-            phase: Phase::Gather(0),
-            diagonal: vec![0.0; nodes],
-            potential: vec![0.0; nodes],
-            residual: vec![0.0; nodes],
-            preconditioned: vec![0.0; nodes],
-            direction: vec![0.0; nodes],
-            product: vec![0.0; nodes],
-            residual_dot: 0.0,
-            force_norm: 0.0,
-            tolerance: STATIONARY_FLUX_TOLERANCE / axis_ratio.min(TIGHTENED_TO_AXIS_RATIO).sqrt(),
-            iterations: 0,
+            solve,
+            progress,
+            tolerance,
             limit,
         })
     }
 
     pub fn phase(&self) -> &'static str {
-        self.phase.label()
+        Phase::ALL[usize::from(self.progress.phase.load(Ordering::Relaxed))].label()
     }
 
     /// The residual the solve stops at, against the flux's force.
@@ -162,198 +177,194 @@ impl CanonicalStationaryFluxJob {
 
     /// The iterations the solve has taken.
     pub fn iterations(&self) -> usize {
-        self.iterations
+        self.progress.iterations.load(Ordering::Relaxed)
     }
 
+    /// Runs up to `budget` of the solve's units, one at least, each about
+    /// [`crate::pace::UNIT_ITEMS`] products: 0.2 to 0.35 ms on average on
+    /// the M1 Max at 85,826 nodes, none past 1.8 (2026-12-12). Its result
+    /// once, when it ends, and nothing after.
     pub fn advance(&mut self, budget: usize) -> Option<Result<CanonicalStationaryFlux, WaveError>> {
         for _ in 0..budget.max(1) {
-            match self.step() {
-                Ok(Some(found)) => return Some(Ok(found)),
-                Ok(None) => {}
-                Err(error) => {
-                    self.phase = Phase::Done;
-                    return Some(Err(error));
-                }
+            if let Some(found) = self.solve.step() {
+                self.progress.enter(Phase::Done);
+                return Some(found);
             }
-            if self.phase == Phase::Done {
+            if self.solve.spent() {
                 return None;
             }
         }
         None
     }
-
-    fn step(&mut self) -> Result<Option<CanonicalStationaryFlux>, WaveError> {
-        let elements = self.operator.element_nodes().len();
-        match self.phase {
-            Phase::Gather(element) if element == elements => self.phase = Phase::Start,
-            Phase::Gather(element) => {
-                self.gather(element);
-                self.phase = Phase::Gather(element + 1);
-            }
-            Phase::Start => {
-                project_component_means(
-                    &mut self.residual,
-                    self.operator.component_labels(),
-                    self.operator.component_count(),
-                );
-                self.force_norm = dot(&self.residual, &self.residual).sqrt();
-                if !self.force_norm.is_finite() {
-                    return Err(WaveError::InvalidState);
-                }
-                if self.force_norm == 0.0 {
-                    self.phase = Phase::Finish;
-                    return Ok(None);
-                }
-                self.precondition();
-                self.direction.clone_from(&self.preconditioned);
-                self.residual_dot = dot(&self.residual, &self.preconditioned);
-                self.product.fill(0.0);
-                self.phase = Phase::Apply(0);
-            }
-            Phase::Apply(element) if element == elements => self.phase = Phase::Update,
-            Phase::Apply(element) => {
-                self.apply(element);
-                self.phase = Phase::Apply(element + 1);
-            }
-            Phase::Update => self.update()?,
-            Phase::Finish => return self.finish().map(Some),
-            Phase::Done => {}
-        }
-        Ok(None)
-    }
-
-    /// One element's share of the Jacobi preconditioner and of the flux's
-    /// force, as [`CanonicalWaveOperator::force`] gathers it.
-    fn gather(&mut self, element: usize) {
-        let operator = &self.operator;
-        let orientation = operator.orientation();
-        let nodes = operator.element_nodes()[element];
-        for index in element * SAMPLES..(element + 1) * SAMPLES {
-            let sample = &operator.constitutive_samples()[index];
-            let field = sample.complementary_inverse.apply(self.flux[index]);
-            for (local, node) in nodes.iter().enumerate() {
-                let curl = sample.curls()[local];
-                self.diagonal[*node as usize] +=
-                    sample.integration_weight * curl.dot(sample.complementary_inverse.apply(curl));
-                self.residual[*node as usize] +=
-                    orientation * sample.integration_weight * curl.dot(field);
-            }
-        }
-    }
-
-    /// One element's share of `C^T W J C` applied to the search direction:
-    /// the compatible flux in its difference form, then the force, as the
-    /// operator's own two calls form them.
-    fn apply(&mut self, element: usize) {
-        let operator = &self.operator;
-        let orientation = operator.orientation();
-        let nodes = operator.element_nodes()[element];
-        let reference = self.direction[nodes[0] as usize];
-        for index in element * SAMPLES..(element + 1) * SAMPLES {
-            let sample = &operator.constitutive_samples()[index];
-            let mut curl = Point2::default();
-            for (local, node) in nodes.iter().enumerate().skip(1) {
-                curl = curl + sample.curls()[local] * (self.direction[*node as usize] - reference);
-            }
-            let field = sample.complementary_inverse.apply(curl * orientation);
-            for (local, node) in nodes.iter().enumerate() {
-                self.product[*node as usize] +=
-                    orientation * sample.integration_weight * sample.curls()[local].dot(field);
-            }
-        }
-    }
-
-    fn update(&mut self) -> Result<(), WaveError> {
-        let curvature = dot(&self.direction, &self.product);
-        if !curvature.is_finite() || curvature <= 0.0 {
-            return Err(WaveError::InvalidState);
-        }
-        let step = self.residual_dot / curvature;
-        for node in 0..self.potential.len() {
-            self.potential[node] += step * self.direction[node];
-            self.residual[node] -= step * self.product[node];
-        }
-        project_component_means(
-            &mut self.residual,
-            self.operator.component_labels(),
-            self.operator.component_count(),
-        );
-        self.iterations += 1;
-        let remaining = dot(&self.residual, &self.residual).sqrt();
-        if !remaining.is_finite() {
-            return Err(WaveError::InvalidState);
-        }
-        if remaining <= self.tolerance * self.force_norm {
-            self.phase = Phase::Finish;
-            return Ok(());
-        }
-        if self.iterations >= self.limit {
-            return Err(WaveError::NotConverged {
-                solve: "solve for the flux's potential",
-                limit: self.limit,
-            });
-        }
-        self.precondition();
-        let next = dot(&self.residual, &self.preconditioned);
-        let ratio = next / self.residual_dot;
-        self.residual_dot = next;
-        for node in 0..self.direction.len() {
-            self.direction[node] = self.preconditioned[node] + ratio * self.direction[node];
-        }
-        self.product.fill(0.0);
-        self.phase = Phase::Apply(0);
-        Ok(())
-    }
-
-    fn precondition(&mut self) {
-        for ((value, residual), diagonal) in self
-            .preconditioned
-            .iter_mut()
-            .zip(&self.residual)
-            .zip(&self.diagonal)
-        {
-            *value = if *diagonal > 0.0 {
-                residual / diagonal
-            } else {
-                0.0
-            };
-        }
-    }
-
-    fn finish(&mut self) -> Result<CanonicalStationaryFlux, WaveError> {
-        let compatible = self.operator.compatible_flux(&self.potential)?;
-        let stationary = self
-            .flux
-            .iter()
-            .zip(compatible)
-            .map(|(flux, compatible)| *flux - compatible)
-            .collect::<Vec<_>>();
-        let energy_of = |flux: &[Point2]| {
-            self.operator
-                .constitutive_samples()
-                .iter()
-                .zip(flux)
-                .map(|(sample, value)| {
-                    0.5 * sample.integration_weight
-                        * value.dot(sample.complementary_inverse.apply(*value))
-                })
-                .sum::<f64>()
-        };
-        let found = CanonicalStationaryFlux {
-            energy: energy_of(&stationary),
-            flux_energy: energy_of(&self.flux),
-            stationary,
-            iterations: self.iterations,
-        };
-        self.phase = Phase::Done;
-        if !found.energy.is_finite() || !found.flux_energy.is_finite() {
-            return Err(WaveError::InvalidState);
-        }
-        Ok(found)
-    }
 }
 
 const SAMPLES: usize = 6;
+const LOCAL_NODES: usize = 7;
+
+async fn stationary_part(
+    operator: &CanonicalWaveOperator,
+    flux: &[Point2],
+    tolerance: f64,
+    limit: usize,
+    progress: &Progress,
+    pace: &Pace,
+) -> Result<CanonicalStationaryFlux, WaveError> {
+    let (matrix, mut residual) = gathered(operator, flux, pace).await;
+    let labels = operator.component_labels();
+    let components = operator.component_count();
+    project_component_means(&mut residual, labels, components);
+    let force_norm = dot(&residual, &residual).sqrt();
+    if !force_norm.is_finite() {
+        return Err(WaveError::InvalidState);
+    }
+    let nodes = residual.len();
+    let mut potential = vec![0.0; nodes];
+    let mut iterations = 0;
+    if force_norm > 0.0 {
+        progress.enter(Phase::Coarsen);
+        let mut multigrid = Multigrid::new(matrix, pace).await;
+        progress.enter(Phase::Solve);
+        let mut preconditioned = vec![0.0; nodes];
+        multigrid
+            .precondition(&residual, &mut preconditioned, pace)
+            .await;
+        project_component_means(&mut preconditioned, labels, components);
+        let mut direction = preconditioned.clone();
+        let mut residual_dot = dot(&residual, &preconditioned);
+        let mut product = vec![0.0; nodes];
+        loop {
+            multigrid
+                .matrix()
+                .apply(&direction, &mut product, pace)
+                .await;
+            let curvature = dot(&direction, &product);
+            if !curvature.is_finite() || curvature <= 0.0 {
+                return Err(WaveError::InvalidState);
+            }
+            let step = residual_dot / curvature;
+            for (((potential, residual), direction), product) in potential
+                .iter_mut()
+                .zip(&mut residual)
+                .zip(&direction)
+                .zip(&product)
+            {
+                *potential += step * direction;
+                *residual -= step * product;
+            }
+            project_component_means(&mut residual, labels, components);
+            iterations += 1;
+            progress.iterations.store(iterations, Ordering::Relaxed);
+            let remaining = dot(&residual, &residual).sqrt();
+            if !remaining.is_finite() {
+                return Err(WaveError::InvalidState);
+            }
+            if remaining <= tolerance * force_norm {
+                break;
+            }
+            if iterations >= limit {
+                return Err(WaveError::NotConverged {
+                    solve: "solve for the flux's potential",
+                    limit,
+                });
+            }
+            pace.tick(4 * nodes).await;
+            multigrid
+                .precondition(&residual, &mut preconditioned, pace)
+                .await;
+            project_component_means(&mut preconditioned, labels, components);
+            let next = dot(&residual, &preconditioned);
+            let ratio = next / residual_dot;
+            residual_dot = next;
+            for (direction, preconditioned) in direction.iter_mut().zip(&preconditioned) {
+                *direction = preconditioned + ratio * *direction;
+            }
+            pace.tick(3 * nodes).await;
+        }
+    }
+    progress.enter(Phase::Finish);
+    pace.tick(UNIT_ITEMS).await;
+    separated(operator, flux, &potential, iterations, pace).await
+}
+
+/// The system's matrix, `C^T W J C` summed from each element's, and the
+/// flux's force, as [`CanonicalWaveOperator::force`] gathers it.
+async fn gathered(
+    operator: &CanonicalWaveOperator,
+    flux: &[Point2],
+    pace: &Pace,
+) -> (SparseRows, Vec<f64>) {
+    let orientation = operator.orientation();
+    let elements = operator.element_nodes();
+    let samples = operator.constitutive_samples();
+    let mut force = vec![0.0; operator.degrees_of_freedom()];
+    let mut matrices = Vec::with_capacity(elements.len());
+    for (element, nodes) in elements.iter().enumerate() {
+        let mut matrix = [[0.0; LOCAL_NODES]; LOCAL_NODES];
+        for index in element * SAMPLES..(element + 1) * SAMPLES {
+            let sample = &samples[index];
+            let curls = sample.curls();
+            let field = sample.complementary_inverse.apply(flux[index]);
+            for (local, node) in nodes.iter().enumerate() {
+                force[*node as usize] +=
+                    orientation * sample.integration_weight * curls[local].dot(field);
+                // The orientation enters twice and squares away.
+                let image = sample.complementary_inverse.apply(curls[local]);
+                for other in 0..=local {
+                    matrix[local][other] += sample.integration_weight * curls[other].dot(image);
+                }
+            }
+        }
+        for local in 1..LOCAL_NODES {
+            let (above, below) = matrix.split_at_mut(local);
+            for (row, value) in above.iter_mut().zip(below[0]) {
+                row[local] = value;
+            }
+        }
+        matrices.push(matrix);
+        pace.tick(SAMPLES * LOCAL_NODES * LOCAL_NODES).await;
+    }
+    let matrix = SparseRows::assembled(force.len(), elements, &matrices, pace).await;
+    (matrix, force)
+}
+
+/// The flux less the potential's, and the two energies, an element's
+/// samples at a time.
+async fn separated(
+    operator: &CanonicalWaveOperator,
+    flux: &[Point2],
+    potential: &[f64],
+    iterations: usize,
+    pace: &Pace,
+) -> Result<CanonicalStationaryFlux, WaveError> {
+    let energy_of = |sample: &LinearConstitutiveSample, value: Point2| {
+        0.5 * sample.integration_weight * value.dot(sample.complementary_inverse.apply(value))
+    };
+    let samples = operator.constitutive_samples();
+    let mut stationary = Vec::with_capacity(flux.len());
+    let (mut energy, mut flux_energy) = (0.0, 0.0);
+    for (index, (sample, value)) in samples.iter().zip(flux).enumerate() {
+        let part = *value - operator.compatible_flux_at(potential, index);
+        if !part.finite() {
+            return Err(WaveError::InvalidState);
+        }
+        energy += energy_of(sample, part);
+        flux_energy += energy_of(sample, *value);
+        stationary.push(part);
+        if index % SAMPLES == SAMPLES - 1 {
+            pace.tick(SAMPLES * 2 * LOCAL_NODES).await;
+        }
+    }
+    let found = CanonicalStationaryFlux {
+        energy,
+        flux_energy,
+        stationary,
+        iterations,
+    };
+    if !found.energy.is_finite() || !found.flux_energy.is_finite() {
+        return Err(WaveError::InvalidState);
+    }
+    Ok(found)
+}
 
 /// A symmetric positive tensor's largest eigenvalue over its smallest, as
 /// the largest's square over the determinant, which has no cancellation:
@@ -388,6 +399,7 @@ fn project_component_means(values: &mut [f64], labels: &[u32], count: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pace::finish;
     use crate::test_scenes::*;
     use crate::{MeshingOptions, OuterBoundaryCondition, TopologyWaveModel};
 
@@ -518,6 +530,44 @@ mod tests {
             .sum::<f64>()
             .sqrt();
         assert!(pushed < 1.0e-9 * scale, "the part found pushes {pushed:e}");
+    }
+
+    /// On the default box at 32,914 nodes the hierarchy coarsens to 3,961,
+    /// 402 and 45 unknowns, and the solve takes 18 iterations, where Jacobi
+    /// took hundreds and a cycle without coarse grids does; it finds the
+    /// oracle's part to 4e-14 of it, alike in one call and a unit at a time
+    /// (2026-12-12).
+    #[test]
+    fn the_cycle_keeps_the_solve_to_tens_of_iterations() {
+        let operator = operator(0.04);
+        let pace = Pace::default();
+        let flux = smooth(&operator);
+        let grids = finish(Multigrid::new(
+            finish(gathered(&operator, &flux, &pace)).0,
+            &pace,
+        ))
+        .sizes();
+        let whole = solved(&operator, flux.clone(), usize::MAX);
+        assert!(
+            whole.iterations <= 30,
+            "{} iterations on grids of {grids:?} unknowns",
+            whole.iterations
+        );
+        assert!(grids.len() >= 3, "grids of {grids:?} unknowns");
+        let sliced = solved(&operator, flux.clone(), 1);
+        assert_eq!(whole, sliced, "the units changed the answer");
+        let exact = operator.stationary_complementary_component(&flux).unwrap();
+        let gap = whole
+            .stationary
+            .iter()
+            .zip(&exact)
+            .map(|(found, exact)| *found - *exact)
+            .collect::<Vec<_>>();
+        let left = energy(&operator, &gap) / energy(&operator, &exact);
+        assert!(
+            left < 1.0e-10,
+            "the job is {left:e} of the oracle's part off it"
+        );
     }
 
     #[test]

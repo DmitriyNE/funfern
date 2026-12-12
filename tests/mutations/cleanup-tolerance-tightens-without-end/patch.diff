@@ -1,11 +1,11 @@
 --- a/crates/funfern-core/src/canonical_stationary.rs
 +++ b/crates/funfern-core/src/canonical_stationary.rs
-@@ -140,7 +140,7 @@
-             product: vec![0.0; nodes],
-             residual_dot: 0.0,
-             force_norm: 0.0,
--            tolerance: STATIONARY_FLUX_TOLERANCE / axis_ratio.min(TIGHTENED_TO_AXIS_RATIO).sqrt(),
-+            tolerance: STATIONARY_FLUX_TOLERANCE / axis_ratio.sqrt(),
-             iterations: 0,
-             limit,
-         })
+@@ -144,7 +144,7 @@
+             .map(|sample| eigenvalue_ratio(sample.complementary_inverse))
+             .fold(1.0, f64::max)
+             .sqrt();
+-        let tolerance = STATIONARY_FLUX_TOLERANCE / axis_ratio.min(TIGHTENED_TO_AXIS_RATIO).sqrt();
++        let tolerance = STATIONARY_FLUX_TOLERANCE / axis_ratio.sqrt();
+         let progress = Arc::new(Progress::default());
+         let solve = Stepped::new({
+             let progress = Arc::clone(&progress);

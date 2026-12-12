@@ -35755,3 +35755,86 @@ the device.
   the flux's solve now most of the latter. The campaign plan's C8.5 note.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
   nightly after the push.
+
+## 2026-12-12 — The stationary flux's solve is preconditioned by a smoothed-aggregation V-cycle
+
+- **Why.** Asked to look at the other slow parts after the composition.
+  With the preparation shorter, the handoff's stationary flux was most of
+  each act's way to rest: the double slit's remesh to 0.025 and density
+  edit there, 88,087 nodes, came to rest about 1,200 frames after the new
+  mesh showed without workers (22.7 and 22.8 s for the act) and in 6.6 and
+  6.2 s with them. On a remesh of the default box to 85,826 nodes the
+  solve took 1,548 Jacobi-preconditioned iterations of 2.6 ms, 4.07 s on
+  the worker. Element matrices formed once made an iteration 1.7 times
+  faster and SSOR halved the count at twice the cost an iteration; neither
+  touched the count's growth with the mesh. A smoothed-aggregation
+  prototype took 20 iterations.
+- **Change.** `multigrid.rs`: `SparseRows`, compressed rows assembled from
+  element matrices in the elements' order, with products and transposes a
+  row at a time; `Multigrid`, a smoothed-aggregation hierarchy. Couplings
+  past 0.08 of the root of the two diagonals' product are strong, three
+  passes lump nodes into aggregates, one damped Jacobi step (4/3 over the
+  power-estimated radius of `D^-1 A`) smooths their indicators into the
+  prolongation, and the coarse matrix is `P^T A P`, down to 400 rows,
+  factored densely with a shift of 1e-10 of the mean diagonal for the
+  constants. A coarsening that keeps more than 85% of its rows stops, as
+  does one past three times the fine matrix's entries, and a coarsest grid
+  past 1,000 rows is swept rather than factored: the 1.6 GB dense matrix a
+  strength of 0.25 built in the prototype cannot recur.
+  `CanonicalStationaryFluxJob` gathers each element's matrix with the
+  force, assembles `C^T W J C`, builds the hierarchy and runs conjugate
+  gradients under one V-cycle an iteration, a forward Gauss-Seidel sweep
+  before the coarse correction and a backward one after, so the
+  preconditioner is symmetric. Every step is a paced unit of about 2^16
+  products in a `Stepped` future; the phase and the iteration count are
+  atomics the job reads between units. The stopping rule, the tolerance's
+  tightening with the axis ratio and the limit stay. The operator's
+  `compatible_flux_at` gives one sample's compatible flux, which
+  `compatible_flux` maps over and the job's separation paces an element at
+  a time. The cooperative runner and the worker advance the job a unit at
+  a time.
+- **Results.** The remesh of the default box to 85,826 nodes: grids of
+  10,286, 1,039 and 105 unknowns, 20 iterations, 0.29 to 0.30 s, the
+  stationary share 1.380e-8 of the flux's energy as Jacobi found it, its
+  force 5.2e-7 of the flux's. Against the oracle on 10,982 nodes the job's
+  part is 2.8e-8 of the oracle's off. The box turned 0.5 rad on 22,134
+  nodes: axis ratio 64 in 518 iterations and 0.99 s (Jacobi 13,040 and
+  9.2 s), 1e4 in 6,919 and 12.9 s (28,231 and 20.4 s); aggregation by a
+  coupling's strength misreads a medium rotated off the mesh's lines. The
+  edge cases at edge 0.1: axis ratio 64 in 467 iterations (4,233), the
+  channel 3e-4 wide in 30 (past 2,980), axis ratio 1e4 in 1,927.
+- **Units.** On the 85,826 nodes, in three fresh processes, the longest
+  unit 1.6 to 1.8 ms, the assembly's end into the first coarsening; the
+  separation, a compatible flux and two energies over every sample, was
+  one unit of about 4 ms before it was paced.
+- **Time.** The `preparation` fixture natively at a load of about 14:
+  without workers the large remesh and the edit came to rest 194 and 177
+  frames after the new mesh, 4.7 and 3.8 s for the act (1,179 and 1,227
+  frames, 22.7 and 22.8 s); with the workers 44 and 52 frames, 2.1 and
+  1.8 s (345 and 294 frames, 6.6 and 6.2 s). The longest frame interval in
+  the solve's stage without workers 45.5 ms, against the fixture's 100.
+- **Tests.** `multigrid`: element matrices sum onto their nodes in order;
+  products and transposes against dense arithmetic; the dense factor
+  solves its matrix to its shift; a 128 by 128 Laplacian, singular along
+  the constants, solved to 1e-8 in 9 iterations on grids of 16,384, 2,752
+  and 330 unknowns, capped at 15; couplings too weak to lump keep the fine
+  grid and a symmetric sweep. `the_cycle_keeps_the_solve_to_tens_of_iterations`:
+  the default box at 32,914 nodes coarsens to three grids or more, solves
+  in 18 iterations against a cap of 30, matches the oracle to 4e-14, and
+  gives the same result in one call and a unit at a time.
+  `the_cleanup_converges_on_anisotropic_media_and_graded_meshes` adds the
+  box at axis ratio 1e4 on 15,349 nodes, 4,704 iterations, past the node
+  root's 3,480: the limit's floor of four times the node count is still
+  what lets it finish.
+- **Mutations.** `multigrid-keeps-only-the-fine-grid` (new): the
+  hierarchy stops at the fine grid, 399 iterations, caught by the cap.
+  `cleanup-capped-at-the-nodes-root`, `cleanup-tolerance-ignores-the-axis-ratio`
+  and `cleanup-tolerance-tightens-without-end` re-cut onto the new code,
+  the first now caught by the 1e4 case at 3,480, as the cases at edge 0.1
+  no longer reach the cap. All four detected, and
+  `flux-cleanup-adds-the-stationary-part`.
+- **Docs.** plan.md's Worth checking: the cleanup's count on a rotated
+  anisotropic medium, and frames to rest without workers, the pack now the
+  longest wait.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
+  nightly after the push.
