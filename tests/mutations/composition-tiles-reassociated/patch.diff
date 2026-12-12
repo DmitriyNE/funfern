@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/canonical_transfer.rs
++++ b/crates/funfern-core/src/canonical_transfer.rs
+@@ -2655,7 +2655,7 @@
+             std::array::from_fn(|index| row(projected, trace, targets.start + index));
+         let carried: [&[f64]; COMPOSED_TILE] =
+             std::array::from_fn(|index| row(carried, trace, sources.start + index));
+-        for node in 0..trace {
++        for node in (0..trace).rev() {
+             let target_weights = projected.map(|row| row[node]);
+             let source_weights = carried.map(|row| row[node]);
+             for (sums, target_weight) in overlaps.iter_mut().zip(target_weights) {

@@ -1,0 +1,4 @@
+about: the composition's full tiles sum the trace backwards, the same overlaps to roundoff but not the matrix a pair at a time made, which the preparation digests held to the bit
+test: cargo test --release -p funfern-core --lib -- canonical_transfer::tests::the_tiled_composition_is_the_pairwise_one_to_the_bit
+expect: values differ from the pairwise ones in their bits
+needs: cpu

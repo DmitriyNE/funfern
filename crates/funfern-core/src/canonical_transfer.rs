@@ -2196,7 +2196,21 @@ pub(crate) fn hand_fields(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CanonicalOutgoingNormalizedTransferPhase {
     Validate,
-    Pair(usize),
+    /// Each source trace node's damping, the modes' squares summed mode by
+    /// mode, then the density it gives.
+    SourceDamping(usize),
+    /// Each target trace node's damping, then the projection it gives.
+    TargetDamping(usize),
+    /// A source mode's row carried onto the target trace, mode by mode.
+    Carry(usize),
+    /// A target mode's row through the target's projection, mode by mode.
+    Project(usize),
+    /// The pairs of a block of [`COMPOSED_TILE`] target modes, from this
+    /// target mode, with source modes from this one.
+    Tiles {
+        target: usize,
+        source: usize,
+    },
     ValidateValues(usize),
     Done,
 }
@@ -2205,12 +2219,25 @@ impl CanonicalOutgoingNormalizedTransferPhase {
     const fn label(self) -> &'static str {
         match self {
             Self::Validate => "Checking outgoing-history transfer",
-            Self::Pair(_) => "Composing outgoing-history bases",
+            Self::SourceDamping(_)
+            | Self::TargetDamping(_)
+            | Self::Carry(_)
+            | Self::Project(_)
+            | Self::Tiles { .. } => "Composing outgoing-history bases",
             Self::ValidateValues(_) => "Validating outgoing-history transfer",
             Self::Done => "Finished",
         }
     }
 }
+
+/// The modes on either side a tile of the composition pairs: its sixteen
+/// sums run side by side, each over the target trace in its own order.
+const COMPOSED_TILE: usize = 4;
+
+/// About the products a step of the composition takes, a block of target
+/// modes against as many source modes as the trace allows: some 0.1 ms
+/// natively.
+const COMPOSED_PRODUCTS_PER_STEP: usize = 1 << 19;
 
 struct CanonicalOutgoingNormalizedTransferWork {
     phase: CanonicalOutgoingNormalizedTransferPhase,
@@ -2223,7 +2250,16 @@ struct CanonicalOutgoingNormalizedTransferWork {
     /// its length over its damping.
     target_projection: Vec<f64>,
     pole_transform: [[f64; 3]; 3],
+    /// Each source mode's pole-current density interpolated onto the target
+    /// trace, a row of the target's trace length per source mode.
+    carried: Vec<f64>,
+    /// Each target mode's trace row through the target's projection, a row
+    /// per target mode.
+    projected: Vec<f64>,
     values: Vec<f64>,
+    /// About the products a step of the tiles takes:
+    /// [`COMPOSED_PRODUCTS_PER_STEP`], or a test's tile a step.
+    products_per_step: usize,
 }
 
 impl CanonicalOutgoingNormalizedTransferWork {
@@ -2235,7 +2271,10 @@ impl CanonicalOutgoingNormalizedTransferWork {
             source_density: Vec::new(),
             target_projection: Vec::new(),
             pole_transform: [[0.0; 3]; 3],
+            carried: Vec::new(),
+            projected: Vec::new(),
             values: Vec::new(),
+            products_per_step: COMPOSED_PRODUCTS_PER_STEP,
         }
     }
 
@@ -2265,8 +2304,20 @@ impl CanonicalOutgoingNormalizedTransferWork {
                         values: Vec::new(),
                     }));
                 };
+                // The rows the composition carries and projects lie end to
+                // end, a trace's length each.
                 if map.source_trace_count != source.trace_nodes().len()
                     || map.targets.len() != target.trace_nodes().len()
+                    || source.trace_lengths().len() != map.source_trace_count
+                    || target.trace_lengths().len() != map.targets.len()
+                    || source
+                        .modes()
+                        .iter()
+                        .any(|mode| mode.trace().len() != map.source_trace_count)
+                    || target
+                        .modes()
+                        .iter()
+                        .any(|mode| mode.trace().len() != map.targets.len())
                 {
                     return Err(WaveError::InvalidState);
                 }
@@ -2297,87 +2348,171 @@ impl CanonicalOutgoingNormalizedTransferWork {
                 // the trace map and `project_physical_memory`, composed: a
                 // source row over each node's length, interpolated, then
                 // projected through each target node's length over its damping.
-                let damping = |boundary: &CanonicalOutgoingBoundary, trace: usize| {
-                    boundary
-                        .modes()
-                        .iter()
-                        .map(|mode| mode.trace()[trace].powi(2))
-                        .sum::<f64>()
-                };
-                self.source_density = source
-                    .trace_lengths()
-                    .iter()
-                    .enumerate()
-                    .map(|(trace, length)| {
-                        if damping(source, trace) > 0.0 && *length > 0.0 {
-                            1.0 / length
-                        } else {
-                            0.0
-                        }
-                    })
-                    .collect();
-                self.target_projection = target
-                    .trace_lengths()
-                    .iter()
-                    .enumerate()
-                    .map(|(trace, length)| {
-                        let damping = damping(target, trace);
-                        if damping > 0.0 && *length > 0.0 {
-                            length / damping
-                        } else {
-                            0.0
-                        }
-                    })
-                    .collect();
-                self.phase = CanonicalOutgoingNormalizedTransferPhase::Pair(0);
+                // The dampings sum here first, a mode a step.
+                self.source_density = vec![0.0; map.source_trace_count];
+                self.target_projection = vec![0.0; map.targets.len()];
+                self.carried = Vec::with_capacity(source.modes().len() * map.targets.len());
+                self.projected = Vec::with_capacity(target.modes().len() * map.targets.len());
+                self.phase = CanonicalOutgoingNormalizedTransferPhase::SourceDamping(0);
             }
-            CanonicalOutgoingNormalizedTransferPhase::Pair(pair) => {
+            CanonicalOutgoingNormalizedTransferPhase::SourceDamping(mode) => {
                 let source = source_operator
                     .outgoing_boundary()
                     .ok_or(WaveError::InvalidState)?;
+                if let Some(source_mode) = source.modes().get(mode) {
+                    for (damping, trace) in self.source_density.iter_mut().zip(source_mode.trace())
+                    {
+                        *damping += trace.powi(2);
+                    }
+                    self.phase = CanonicalOutgoingNormalizedTransferPhase::SourceDamping(mode + 1);
+                } else {
+                    for (density, length) in
+                        self.source_density.iter_mut().zip(source.trace_lengths())
+                    {
+                        *density = if *density > 0.0 && *length > 0.0 {
+                            1.0 / length
+                        } else {
+                            0.0
+                        };
+                    }
+                    self.phase = CanonicalOutgoingNormalizedTransferPhase::TargetDamping(0);
+                }
+            }
+            CanonicalOutgoingNormalizedTransferPhase::TargetDamping(mode) => {
                 let target = target_operator
                     .outgoing_boundary()
                     .ok_or(WaveError::InvalidState)?;
-                let pair_count = source.modes().len() * target.modes().len();
-                if pair == pair_count {
+                if let Some(target_mode) = target.modes().get(mode) {
+                    for (damping, trace) in
+                        self.target_projection.iter_mut().zip(target_mode.trace())
+                    {
+                        *damping += trace.powi(2);
+                    }
+                    self.phase = CanonicalOutgoingNormalizedTransferPhase::TargetDamping(mode + 1);
+                } else {
+                    for (projection, length) in self
+                        .target_projection
+                        .iter_mut()
+                        .zip(target.trace_lengths())
+                    {
+                        let damping = *projection;
+                        *projection = if damping > 0.0 && *length > 0.0 {
+                            length / damping
+                        } else {
+                            0.0
+                        };
+                    }
+                    self.phase = CanonicalOutgoingNormalizedTransferPhase::Carry(0);
+                }
+            }
+            CanonicalOutgoingNormalizedTransferPhase::Carry(mode) => {
+                let source = source_operator
+                    .outgoing_boundary()
+                    .ok_or(WaveError::InvalidState)?;
+                let Some(source_mode) = source.modes().get(mode) else {
+                    self.phase = CanonicalOutgoingNormalizedTransferPhase::Project(0);
+                    return Ok(None);
+                };
+                self.carried.extend(map.targets.iter().map(|mapping| {
+                    match mapping {
+                        TraceTarget::Map(donors) => donors
+                            .iter()
+                            .map(|(source_trace, weight)| {
+                                weight
+                                    * source_mode.trace()[*source_trace]
+                                    * self.source_density[*source_trace]
+                            })
+                            .sum::<f64>(),
+                        TraceTarget::New => 0.0,
+                    }
+                }));
+                self.phase = CanonicalOutgoingNormalizedTransferPhase::Carry(mode + 1);
+            }
+            CanonicalOutgoingNormalizedTransferPhase::Project(mode) => {
+                let target = target_operator
+                    .outgoing_boundary()
+                    .ok_or(WaveError::InvalidState)?;
+                let Some(target_mode) = target.modes().get(mode) else {
+                    self.phase = CanonicalOutgoingNormalizedTransferPhase::Tiles {
+                        target: 0,
+                        source: 0,
+                    };
+                    return Ok(None);
+                };
+                self.projected.extend(
+                    target_mode
+                        .trace()
+                        .iter()
+                        .zip(&self.target_projection)
+                        .map(|(trace, projection)| trace * projection),
+                );
+                self.phase = CanonicalOutgoingNormalizedTransferPhase::Project(mode + 1);
+            }
+            CanonicalOutgoingNormalizedTransferPhase::Tiles { target, source } => {
+                let source_boundary = source_operator
+                    .outgoing_boundary()
+                    .ok_or(WaveError::InvalidState)?;
+                let target_boundary = target_operator
+                    .outgoing_boundary()
+                    .ok_or(WaveError::InvalidState)?;
+                let (source_modes, target_modes) =
+                    (source_boundary.modes(), target_boundary.modes());
+                if target >= target_modes.len() || source_modes.is_empty() {
+                    self.carried = Vec::new();
+                    self.projected = Vec::new();
                     self.phase = CanonicalOutgoingNormalizedTransferPhase::ValidateValues(0);
                     return Ok(None);
                 }
-                let source_modes = source.modes().len();
-                let target_mode = &target.modes()[pair / source_modes];
-                let source_mode = &source.modes()[pair % source_modes];
-                if let (Some(target_offset), Some(source_offset)) = (
-                    target_mode.auxiliary_offset(),
-                    source_mode.auxiliary_offset(),
-                ) {
-                    let mut overlap = 0.0;
-                    for (target_trace, mapping) in map.targets.iter().enumerate() {
-                        let target_weight = target_mode.trace()[target_trace]
-                            * self.target_projection[target_trace];
-                        let source_weight = match mapping {
-                            TraceTarget::Map(donors) => donors
-                                .iter()
-                                .map(|(source_trace, weight)| {
-                                    weight
-                                        * source_mode.trace()[*source_trace]
-                                        * self.source_density[*source_trace]
-                                })
-                                .sum::<f64>(),
-                            TraceTarget::New => 0.0,
-                        };
-                        overlap += target_weight * source_weight;
-                    }
-                    let spatial = overlap * (source_mode.decay / target_mode.decay).sqrt();
-                    for target_row in 0..3 {
-                        for source_column in 0..3 {
-                            self.values[(target_offset + target_row) * self.source_count
-                                + source_offset
-                                + source_column] +=
-                                spatial * self.pole_transform[target_row][source_column];
+                let trace = map.targets.len();
+                let reach = (self.products_per_step / (COMPOSED_TILE * trace.max(1)))
+                    .max(COMPOSED_TILE)
+                    / COMPOSED_TILE
+                    * COMPOSED_TILE;
+                let targets = target..(target + COMPOSED_TILE).min(target_modes.len());
+                let end = (source + reach).min(source_modes.len());
+                for first in (source..end).step_by(COMPOSED_TILE) {
+                    let sources = first..(first + COMPOSED_TILE).min(end);
+                    let overlaps = composed_overlaps(
+                        &self.projected,
+                        &self.carried,
+                        trace,
+                        targets.clone(),
+                        sources.clone(),
+                    );
+                    for (target_index, overlaps) in targets.clone().zip(overlaps) {
+                        let target_mode = &target_modes[target_index];
+                        for (source_index, overlap) in sources.clone().zip(overlaps) {
+                            let source_mode = &source_modes[source_index];
+                            let (Some(target_offset), Some(source_offset)) = (
+                                target_mode.auxiliary_offset(),
+                                source_mode.auxiliary_offset(),
+                            ) else {
+                                continue;
+                            };
+                            let spatial = overlap * (source_mode.decay / target_mode.decay).sqrt();
+                            for target_row in 0..3 {
+                                for source_column in 0..3 {
+                                    self.values[(target_offset + target_row)
+                                        * self.source_count
+                                        + source_offset
+                                        + source_column] +=
+                                        spatial * self.pole_transform[target_row][source_column];
+                                }
+                            }
                         }
                     }
                 }
-                self.phase = CanonicalOutgoingNormalizedTransferPhase::Pair(pair + 1);
+                self.phase = if end < source_modes.len() {
+                    CanonicalOutgoingNormalizedTransferPhase::Tiles {
+                        target,
+                        source: end,
+                    }
+                } else {
+                    CanonicalOutgoingNormalizedTransferPhase::Tiles {
+                        target: targets.end,
+                        source: 0,
+                    }
+                };
             }
             CanonicalOutgoingNormalizedTransferPhase::ValidateValues(start) => {
                 const VALIDATION_BLOCK: usize = 4096;
@@ -2404,6 +2539,144 @@ impl CanonicalOutgoingNormalizedTransferWork {
         }
         Ok(None)
     }
+}
+
+/// The values the composition makes as it made them before its rows were
+/// carried and projected once and its pairs summed in tiles: the dampings
+/// summed a node at a time, then a mode pair at a time over the trace map.
+/// The oracle of [`CanonicalOutgoingNormalizedTransferWork`], to the bit.
+#[cfg(test)]
+fn pairwise_normalized_values(
+    map: &CanonicalOutgoingHistoryTransferMap,
+    source_operator: &CanonicalWaveOperator,
+    target_operator: &CanonicalWaveOperator,
+) -> Vec<f64> {
+    let source = source_operator.outgoing_boundary().unwrap();
+    let target = target_operator.outgoing_boundary().unwrap();
+    let (source_count, target_count) = (source.auxiliary_count(), target.auxiliary_count());
+    let (energy, inverse_energy) = crate::canonical_wave::pole_energy_transform().unwrap();
+    let pole_transform: [[f64; 3]; 3] = std::array::from_fn(|row| {
+        std::array::from_fn(|column| {
+            (0..3)
+                .map(|index| energy[row][index] * inverse_energy[index][column])
+                .sum()
+        })
+    });
+    let damping = |boundary: &CanonicalOutgoingBoundary, trace: usize| {
+        boundary
+            .modes()
+            .iter()
+            .map(|mode| mode.trace()[trace].powi(2))
+            .sum::<f64>()
+    };
+    let source_density = source
+        .trace_lengths()
+        .iter()
+        .enumerate()
+        .map(|(trace, length)| {
+            if damping(source, trace) > 0.0 && *length > 0.0 {
+                1.0 / length
+            } else {
+                0.0
+            }
+        })
+        .collect::<Vec<_>>();
+    let target_projection = target
+        .trace_lengths()
+        .iter()
+        .enumerate()
+        .map(|(trace, length)| {
+            let damping = damping(target, trace);
+            if damping > 0.0 && *length > 0.0 {
+                length / damping
+            } else {
+                0.0
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut values = vec![0.0; source_count * target_count];
+    for target_mode in target.modes() {
+        for source_mode in source.modes() {
+            let (Some(target_offset), Some(source_offset)) = (
+                target_mode.auxiliary_offset(),
+                source_mode.auxiliary_offset(),
+            ) else {
+                continue;
+            };
+            let mut overlap = 0.0;
+            for (target_trace, mapping) in map.targets.iter().enumerate() {
+                let target_weight =
+                    target_mode.trace()[target_trace] * target_projection[target_trace];
+                let source_weight = match mapping {
+                    TraceTarget::Map(donors) => donors
+                        .iter()
+                        .map(|(source_trace, weight)| {
+                            weight
+                                * source_mode.trace()[*source_trace]
+                                * source_density[*source_trace]
+                        })
+                        .sum::<f64>(),
+                    TraceTarget::New => 0.0,
+                };
+                overlap += target_weight * source_weight;
+            }
+            let spatial = overlap * (source_mode.decay / target_mode.decay).sqrt();
+            for target_row in 0..3 {
+                for source_column in 0..3 {
+                    values[(target_offset + target_row) * source_count
+                        + source_offset
+                        + source_column] += spatial * pole_transform[target_row][source_column];
+                }
+            }
+        }
+    }
+    values
+}
+
+/// The overlaps of the projected target rows `targets` with the carried
+/// source rows `sources`, rows of `trace` values, at most a
+/// [`COMPOSED_TILE`] of each: `overlaps[target][source]`. Each is the sum
+/// over the trace in its order from zero, as a pair at a time took it, so
+/// the values are the same to the bit; a full tile runs its sixteen sums
+/// side by side.
+fn composed_overlaps(
+    projected: &[f64],
+    carried: &[f64],
+    trace: usize,
+    targets: std::ops::Range<usize>,
+    sources: std::ops::Range<usize>,
+) -> [[f64; COMPOSED_TILE]; COMPOSED_TILE] {
+    fn row(rows: &[f64], trace: usize, index: usize) -> &[f64] {
+        &rows[index * trace..(index + 1) * trace]
+    }
+    let mut overlaps = [[0.0; COMPOSED_TILE]; COMPOSED_TILE];
+    if targets.len() == COMPOSED_TILE && sources.len() == COMPOSED_TILE {
+        let projected: [&[f64]; COMPOSED_TILE] =
+            std::array::from_fn(|index| row(projected, trace, targets.start + index));
+        let carried: [&[f64]; COMPOSED_TILE] =
+            std::array::from_fn(|index| row(carried, trace, sources.start + index));
+        for node in 0..trace {
+            let target_weights = projected.map(|row| row[node]);
+            let source_weights = carried.map(|row| row[node]);
+            for (sums, target_weight) in overlaps.iter_mut().zip(target_weights) {
+                for (sum, source_weight) in sums.iter_mut().zip(source_weights) {
+                    *sum += target_weight * source_weight;
+                }
+            }
+        }
+    } else {
+        for (sums, target) in overlaps.iter_mut().zip(targets) {
+            for (sum, source) in sums.iter_mut().zip(sources.clone()) {
+                for (target_weight, source_weight) in row(projected, trace, target)
+                    .iter()
+                    .zip(row(carried, trace, source))
+                {
+                    *sum += target_weight * source_weight;
+                }
+            }
+        }
+    }
+    overlaps
 }
 
 /// Resumable composition of physical outgoing-trace correspondence with the
@@ -4503,6 +4776,74 @@ mod tests {
             assert!(projection.physical_residual_norm < 1.0e-6 * projection.physical_norm);
             assert!(matrix_error < 1.0e-13, "{matrix_error:e}");
         }
+    }
+
+    /// The composition carries each source mode's row onto the target trace
+    /// and projects each target mode's once, then sums tiles of mode pairs
+    /// side by side. Each pair's sum runs over the trace in the order a pair
+    /// at a time took it, so the matrix is that one's to the bit: a remesh of
+    /// the default scene's walls from 0.07 onto 0.05, interpolated, and a
+    /// density edit at 0.05, with mode counts that leave part tiles, in steps
+    /// of the products budget and of a tile each.
+    #[test]
+    fn the_tiled_composition_is_the_pairwise_one_to_the_bit() {
+        let scene = TopologyScene::default();
+        let mut denser = scene.clone();
+        denser.materials[0].mass_density = crate::ScalarField::constant(1.7);
+        let coarse = compile_at_edge(&scene, 0.07);
+        let fine = compile_at_edge(&scene, 0.05);
+        let dense = compile_at_edge(&denser, 0.05);
+        let mut part_tiles = false;
+        for (name, source, target) in [("remesh", &coarse, &fine), ("edit", &fine, &dense)] {
+            let interpolation =
+                QuadraticTransferMap::build(&source.0, &source.1, &target.0, &target.1).unwrap();
+            let map =
+                CanonicalOutgoingHistoryTransferMap::prepare(&interpolation, &source.2, &target.2)
+                    .unwrap();
+            let pairwise = pairwise_normalized_values(&map, &source.2, &target.2);
+            assert!(pairwise.iter().any(|value| *value != 0.0), "{name}");
+            let modes = [&source.2, &target.2]
+                .map(|operator| operator.outgoing_boundary().unwrap().modes().len());
+            part_tiles |= modes.iter().any(|count| count % COMPOSED_TILE != 0);
+            // In steps of the products budget, and of a tile each.
+            let mut tile_steps = CanonicalOutgoingNormalizedTransferWork::new();
+            tile_steps.products_per_step = 1;
+            for (mut work, least_steps) in [
+                (CanonicalOutgoingNormalizedTransferWork::new(), 1),
+                (
+                    tile_steps,
+                    modes[0].div_ceil(COMPOSED_TILE) * modes[1].div_ceil(COMPOSED_TILE),
+                ),
+            ] {
+                let mut tile_phases = 0;
+                let composed = loop {
+                    tile_phases += usize::from(matches!(
+                        work.phase,
+                        CanonicalOutgoingNormalizedTransferPhase::Tiles { .. }
+                    ));
+                    if let Some(composed) = work.step(&map, &source.2, &target.2).unwrap() {
+                        break composed;
+                    }
+                };
+                assert!(
+                    tile_phases > least_steps,
+                    "{name}: {tile_phases} steps of tiles"
+                );
+                assert!(!composed.identity, "{name}");
+                assert_eq!(composed.values.len(), pairwise.len(), "{name}");
+                let differing = composed
+                    .values
+                    .iter()
+                    .zip(&pairwise)
+                    .filter(|(composed, pairwise)| composed.to_bits() != pairwise.to_bits())
+                    .count();
+                assert_eq!(
+                    differing, 0,
+                    "{name}: {differing} values differ from the pairwise ones in their bits"
+                );
+            }
+        }
+        assert!(part_tiles, "every mode count a whole number of tiles");
     }
 
     /// An edit holds the flux the wall's memory puts through the trace and

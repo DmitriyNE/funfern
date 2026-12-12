@@ -1923,16 +1923,24 @@ is next touched.
   longest left are the outgoing boundary's modes, 190 units at 88,000 nodes
   of 3.1 to 3.8 ms each, and the last over 4, a long separated curve's
   recovery (5.0 to 5.7 ms for the double slit's 137 samples), now takes 32
-  samples a step. At a load of 25 to 50 units read up to twice as long
-  (C8.5, 2026-11-13; 2026-12-05; 2026-12-06).
+  samples a step, as the outgoing-history transfer's check (5.2 to 7.5)
+  now sums its dampings a mode a step. At a load of 25 to 50 units read up
+  to twice as long (C8.5, 2026-11-13; 2026-12-05; 2026-12-06; 2026-12-12).
 - And a preparation there gets 4 ms of each frame, the stationary flux's
   solve 2, or half the frames' wait for the GPU where that is more (up to
   50 ms, 2026-11-15; the shorter of two frames' waits, up to 500 ms,
   2026-11-27): on a software adapter's slow frames that lends them many
-  times their floors, but at 60 frames a second about the floors, so the
-  double slit's large remesh took 39 to 55 s on the M1 Max against 9 to 17
-  with the workers. A budget that grows while the frames stay short would
-  trade smoothness for it (C8.5, 2026-11-13).
+  times their floors, but at 60 frames a second about the floors. Natively
+  on the M1 Max at 88,000 nodes, the double slit's large remesh and density
+  edit show their new mesh after 362 and 317 frames of preparation, pack
+  and upload, against 184 and 104 with the workers, and come to rest about
+  1,200 frames later, the handoff's stationary flux solved 2 ms a frame
+  under the new mesh running: 22.7 and 22.8 s, against 6.6 and 6.2 with the
+  workers (2026-12-12, where the composition of the outgoing-history bases
+  had made the edit's preparation 630 frames). A budget that grows while
+  the frames stay short would trade smoothness for it, and a stronger
+  preconditioner than Jacobi's would shorten the flux's solve, now most of
+  the frames to rest with the workers or without (C8.5, 2026-11-13).
 - A dormant field coarsened below the authored mesh fades half as fast as
   on it. In C9's long adaptive run (480 s of strikes, 2026-11-14), after the
   last strike the mesh coarsened from 2772 to 1890 triangles at 61 to 78 s;

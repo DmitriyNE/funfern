@@ -35698,3 +35698,60 @@ the device.
   quiet load; the outgoing modes, 3.1 to 3.8 ms a unit, are the longest.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
   nightly after the push.
+
+## 2026-12-12 — The outgoing-history composition carries each mode's row once and sums its pairs in tiles
+
+- **Why.** Asked whether the page without workers could prepare faster.
+  Timed natively in the 4 ms slices that page runs, the double slit's
+  remesh from 0.04 to 0.025 (88,000 nodes) prepared in 3.06 s and a density
+  edit there in 2.40, of which composing the outgoing-history bases took
+  2.14 and 2.06: the matrix the device's handoff applies to the walls'
+  memory, three values each way for each pair of modes, 1,061 target modes
+  by 645 source modes for the remesh and 1,061 square for the edit. A step
+  took one pair, 684,345 and 1,125,721 of them, and
+  for each walked the whole target trace, interpolating the source mode's
+  row through each node's donors again.
+- **Change.** `CanonicalOutgoingNormalizedTransferWork` now sums each
+  trace node's damping a mode a step (`SourceDamping`, `TargetDamping`),
+  carries each source mode's density onto the target trace once (`Carry`)
+  and projects each target mode's row once (`Project`), then `Tiles`:
+  a block of four target modes against as many source modes as about 2^19
+  products allow, four by four, the sixteen sums of a tile side by side
+  (`composed_overlaps`). Each pair's sum runs over the trace in the order a
+  pair at a time took it, from zero, and every product and damping is the
+  expression it was, so the matrix is the same to the bit. The check step
+  now also requires each mode's row and the trace lengths to be the
+  trace's length, which the rows laid end to end rely on.
+- **Same results.** Every gallery scene's preparations, fresh, remeshed
+  and handed off, and after a density edit, and their packs hash the same
+  as before the change, 45 of 45.
+- **Time.** The composition 85 ms for the remesh and 145 for the edit,
+  its longest unit 0.22 ms; the check step, 5.2 to 7.5 ms on 2026-12-06,
+  no longer among the units over 2. The preparations 1.04 and 0.50 s, in
+  250 and 119 slices where they took 755 and 594. The `preparation`
+  fixture natively at a load of about 7: without workers the large remesh
+  prepared in 225 frames (519 on 2026-12-05) and the edit in 129 (630),
+  the new mesh shown after 362 and 317 frames of preparation, pack and
+  upload (656 and 787); with the workers the edit's preparation 0.55 s
+  (2.8). Each act still took 22.7 and 22.8 s to rest without workers, about
+  1,200 frames of them the handoff's stationary flux, solved 2 ms a frame
+  with the new mesh running, and 6.6 and 6.2 s with them.
+- **Fixture.** The run before, at a load of about 22, failed the edit
+  without workers on one frame of 466 ms in the stationary flux's stage,
+  whose code this leaves alone; its frames there averaged 14.4 ms where the
+  passing run's took 7.9. The cooperative lend is half the shorter of two
+  frames' waits, up to 500 ms, so frames starved that far apart lend past
+  the fixture's 100 ms bound. Watched.
+- **Test.** `the_tiled_composition_is_the_pairwise_one_to_the_bit`: the
+  default scene's walls remeshed from 0.07 onto 0.05 and a density edit at
+  0.05, with mode counts that leave part tiles, composed in steps of the
+  products budget and of one tile each, against the pairwise composition
+  kept as the oracle (`pairwise_normalized_values`), every value's bits.
+- **Mutation** `composition-tiles-reassociated`: the full tiles sum the
+  trace backwards, 348,528 values changed in their last bits, caught by
+  the test.
+- **Docs.** plan.md's Worth checking entries on the page without workers:
+  the check step's units, and frames to the new mesh and to rest by stage,
+  the flux's solve now most of the latter. The campaign plan's C8.5 note.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
+  nightly after the push.
