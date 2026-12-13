@@ -1,0 +1,219 @@
+diff --git a/crates/funfern-core/src/canonical_stationary.rs b/crates/funfern-core/src/canonical_stationary.rs
+index 693c9ac..5115feb 100644
+--- a/crates/funfern-core/src/canonical_stationary.rs
++++ b/crates/funfern-core/src/canonical_stationary.rs
+@@ -403,6 +403,201 @@ mod tests {
+     use crate::test_scenes::*;
+     use crate::{MeshingOptions, OuterBoundaryCondition, TopologyWaveModel};
+ 
++    /// STUDY (temporary): the job on a handoff's flux, unit by unit.
++    #[test]
++    #[ignore]
++    fn study_stationary_solve() {
++        use crate::CanonicalVectorTransferMap;
++        use std::time::Instant;
++        let coarse_edge: f64 = std::env::var("STUDY_COARSE").map_or(0.04, |v| v.parse().unwrap());
++        let fine_edge: f64 = std::env::var("STUDY_FINE").map_or(0.025, |v| v.parse().unwrap());
++        let mut scene = initial();
++        if let Ok(ratio) = std::env::var("STUDY_RATIO") {
++            scene.materials[0].axis_ratio = crate::ScalarField::constant(ratio.parse().unwrap());
++            scene.regions[0].frame = crate::MaterialFrame {
++                origin: Point2::new(0.0, 0.0),
++                angle_radians: 0.5,
++                attachment: crate::MaterialFrameAttachment::World,
++            };
++        }
++        let build = |edge: f64| {
++            let domain = scene.geometry.domain;
++            let mesh = meshed(
++                &scene,
++                7,
++                MeshingOptions {
++                    target_edge_length: edge,
++                    ..MeshingOptions::default()
++                }
++                .sized_for_area(domain.width() * domain.height()),
++            )
++            .unwrap();
++            let scalar =
++                assembled(&mesh, &scene, OuterBoundaryCondition::FirstOrderOutgoing).unwrap();
++            let operator = Arc::new(
++                CanonicalWaveOperator::compile(
++                    &mesh,
++                    &scalar,
++                    TopologyWaveModel::from_topology_scene(&scene),
++                    7,
++                )
++                .unwrap(),
++            );
++            (mesh, operator)
++        };
++        let (coarse_mesh, coarse) = build(coarse_edge);
++        let (fine_mesh, fine) = build(fine_edge);
++        let potential = coarse
++            .node_points()
++            .iter()
++            .map(|p| (3.0 * p.x).sin() + 0.4 * p.y * p.y + (2.0 * p.y).cos() * p.x)
++            .collect::<Vec<_>>();
++        let carried =
++            CanonicalVectorTransferMap::prepare(&coarse_mesh, &coarse, &fine_mesh, &fine).unwrap();
++        let flux = carried
++            .transfer(&coarse.compatible_flux(&potential).unwrap())
++            .unwrap()
++            .0;
++        eprintln!(
++            "STUDY {} nodes, {} elements",
++            fine.degrees_of_freedom(),
++            fine.element_nodes().len()
++        );
++        for round in 0..2 {
++            let started = Instant::now();
++            let mut job = CanonicalStationaryFluxJob::new(fine.clone(), flux.clone()).unwrap();
++            let mut phases: std::collections::BTreeMap<&'static str, (f64, usize, f64)> =
++                Default::default();
++            let mut units: Vec<(f64, usize, &'static str, usize)> = Vec::new();
++            let found = loop {
++                let label = job.phase();
++                let unit = Instant::now();
++                let result = job.advance(1);
++                let ms = unit.elapsed().as_secs_f64() * 1e3;
++                units.push((ms, units.len(), label, job.iterations()));
++                if result.is_some() {
++                    units.sort_by(|a, b| b.0.total_cmp(&a.0));
++                    eprintln!(
++                        "STUDY longest units {:?}",
++                        units
++                            .iter()
++                            .take(10)
++                            .map(|(ms, index, label, iteration)| format!(
++                                "{ms:.1} ms #{index} {} it {iteration}",
++                                &label[..8]
++                            ))
++                            .collect::<Vec<_>>()
++                    );
++                }
++                let entry = phases.entry(label).or_default();
++                entry.0 += ms;
++                entry.1 += 1;
++                entry.2 = entry.2.max(ms);
++                if let Some(result) = result {
++                    break result.unwrap();
++                }
++            };
++            let total = started.elapsed().as_secs_f64() * 1e3;
++            let force = |values: &[Point2]| {
++                let mut f = fine.force(values).unwrap();
++                project_component_means(&mut f, fine.component_labels(), fine.component_count());
++                dot(&f, &f).sqrt()
++            };
++            eprintln!(
++                "STUDY round {round}: {total:.0} ms, {} iterations of {}, stationary {:.3e} of the energy, its force {:.2e} of the flux's, tolerance {:e}",
++                found.iterations,
++                job.limit(),
++                found.energy / found.flux_energy,
++                force(&found.stationary) / force(&flux),
++                job.tolerance()
++            );
++            for (phase, (ms, units, longest)) in &phases {
++                eprintln!(
++                    "STUDY   {phase:36} {ms:8.1} ms in {units:6} units, longest {longest:.2} ms"
++                );
++            }
++        }
++        let mut multigrid = crate::pace::finish(Multigrid::new(
++            crate::pace::finish(gathered(&fine, &flux, &Pace::default())).0,
++            &Pace::default(),
++        ));
++        eprintln!("STUDY grids {:?}", multigrid.sizes());
++        if let Ok(dir) = std::env::var("STUDY_EXPORT") {
++            use std::fmt::Write as _;
++            let (matrix, mut force) = crate::pace::finish(gathered(&fine, &flux, &Pace::default()));
++            let labels = fine.component_labels();
++            project_component_means(&mut force, labels, fine.component_count());
++            std::fs::create_dir_all(&dir).unwrap();
++            let entries: usize = (0..matrix.rows()).map(|row| matrix.row(row).0.len()).sum();
++            let mut text = format!(
++                "%%MatrixMarket matrix coordinate real general\n{} {} {}\n",
++                matrix.rows(),
++                matrix.rows(),
++                entries
++            );
++            for row in 0..matrix.rows() {
++                let (columns, values) = matrix.row(row);
++                for (column, value) in columns.iter().zip(values) {
++                    writeln!(text, "{} {} {:e}", row + 1, column + 1, value).unwrap();
++                }
++            }
++            std::fs::write(format!("{dir}/A.mtx"), text).unwrap();
++            let lines = |values: Vec<String>| values.join("\n") + "\n";
++            std::fs::write(
++                format!("{dir}/b.txt"),
++                lines(force.iter().map(|value| format!("{value:e}")).collect()),
++            )
++            .unwrap();
++            std::fs::write(
++                format!("{dir}/xy.txt"),
++                lines(
++                    fine.node_points()
++                        .iter()
++                        .map(|p| format!("{:e} {:e}", p.x, p.y))
++                        .collect(),
++                ),
++            )
++            .unwrap();
++            std::fs::write(
++                format!("{dir}/labels.txt"),
++                lines(labels.iter().map(|label| label.to_string()).collect()),
++            )
++            .unwrap();
++            let job = CanonicalStationaryFluxJob::new(fine.clone(), flux.clone()).unwrap();
++            std::fs::write(
++                format!("{dir}/meta.json"),
++                format!(
++                    "{{\"nodes\": {}, \"elements\": {}, \"components\": {}, \"tolerance\": {:e}, \"limit\": {}}}\n",
++                    matrix.rows(),
++                    fine.element_nodes().len(),
++                    fine.component_count(),
++                    job.tolerance(),
++                    job.limit()
++                ),
++            )
++            .unwrap();
++            eprintln!("STUDY exported to {dir}");
++        }
++        let _ = &mut multigrid;
++        if std::env::var("STUDY_ORACLE").is_ok() {
++            let started = Instant::now();
++            let exact = fine.stationary_complementary_component(&flux).unwrap();
++            let found = solved(&fine, flux.clone(), usize::MAX);
++            let gap = found
++                .stationary
++                .iter()
++                .zip(&exact)
++                .map(|(a, b)| *a - *b)
++                .collect::<Vec<_>>();
++            eprintln!(
++                "STUDY oracle in {:.0} ms: stationary {:.3e} of the energy; the job is {:.2e} of it off",
++                started.elapsed().as_secs_f64() * 1e3,
++                energy(&fine, &exact) / energy(&fine, &flux),
++                energy(&fine, &gap) / energy(&fine, &exact)
++            );
++        }
++    }
++
+     fn operator(edge: f64) -> Arc<CanonicalWaveOperator> {
+         let scene = initial();
+         let mesh = meshed(
+diff --git a/crates/funfern-core/src/multigrid.rs b/crates/funfern-core/src/multigrid.rs
+index c87596a..7089f0c 100644
+--- a/crates/funfern-core/src/multigrid.rs
++++ b/crates/funfern-core/src/multigrid.rs
+@@ -115,7 +115,7 @@ impl SparseRows {
+         self.values.len()
+     }
+ 
+-    fn row(&self, row: usize) -> (&[u32], &[f64]) {
++    pub(crate) fn row(&self, row: usize) -> (&[u32], &[f64]) {
+         let range = self.starts[row]..self.starts[row + 1];
+         (&self.columns[range.clone()], &self.values[range])
+     }

@@ -35990,3 +35990,39 @@ the device.
 - **Docs.** plan.md's 2026-10-11 entry on the mesher's scan, which left
   `region_at`'s polygon test at 15 per cent, notes it binned.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-13 — Root-node multigrid for the flux cleanup: checked in PyAMG, not built
+
+- **Why.** plan.md's Maintenance item: before building an energy-minimizing
+  hierarchy for the stationary flux's solve on rotated anisotropic media,
+  see whether PyAMG's root-node solver beats smoothed aggregation, as
+  d7bfc25 builds it, several times over on the cleanup's own systems.
+- **Check.** `experiments/flux-multigrid/`: `export.diff` adds the cleanup's
+  anisotropy study to `canonical_stationary.rs` with an export of the
+  solve's system; `amg_study.py` runs the solve's own conjugate gradients,
+  component means taken out, through each PyAMG hierarchy; `run.sh` does
+  both and restores the tree. Six systems, the default box with its medium
+  turned 0.5 rad: 22,134 nodes at axis ratios 1, 2.4, 64 and 1e4, and the
+  85,826 of a remesh at 64 and 1e4, where the solve itself took 554
+  iterations and 15,815, 119 s. PyAMG's copy of the cycle took 20, 35, 546
+  and 7,249 iterations on the 22k systems against the solve's 19, 33, 518
+  and 6,919, on the same first coarse grids.
+- **Results.** Root-node with the evolution measure and its prolongation
+  energy-minimized by eight steps at degree 3, against that copy, in
+  fine-matrix products: 3.1 and 3.7 times less work at 64 and 1e4 on 22k
+  (141 and 1,553 iterations against 546 and 7,249), 2.8 and 3.6 on 86k (170
+  and 3,853 against 588 and 17,126), 1.1 and 1.6 on the isotropic medium
+  and at 2.4, for five to twelve times the setup: on 86k end to end, setup
+  counted, 3.9 s against 6.0 at 64 and 52 against 156 at 1e4. Most of it
+  is the evolution measure and the longer energy minimization; root-node's
+  own form is worth 1.05 to 1.16 times. Every run is in `results.txt`.
+- **Outcome.** Not built, the user's call: about three times less work at
+  the high ratios, 3,853 iterations still at 1e4 on 85,826 nodes, and on
+  the isotropic medium and the gallery's one anisotropic ratio, 2.4, a
+  setup that outweighs what it saves, so it could join only behind a switch
+  on the media's axis ratio.
+- **Docs.** plan.md: the Maintenance item closed with the result, and the
+  Worth checking entry on the cleanup's rotated anisotropy takes it and the
+  solve's counts on 85,826 nodes. `experiments/flux-multigrid/README.md`
+  holds the method, the tables and how to run it.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

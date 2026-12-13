@@ -1,0 +1,103 @@
+PyAMG on the flux cleanup's systems, 2026-12-13, M1 Max, Python 3.13,
+PyAMG 5.4.1, NumPy 2.5.5, SciPy 1.18.1; amg_study.py on the exported systems.
+Funfern's own solve (export logs): 22k-iso 19 it, 22k-2.4 33, 22k-64 518,
+22k-1e4 6,919; 86k-64 554 (4,283 ms), 86k-1e4 15,815 (118,773 ms).
+
+### 22k-iso and 22k-2.4, every setup
+== 22k-iso: 22134 nodes, 263640 entries, tolerance 1e-06, asymmetry 0.0e+00, |A 1| 1.5e-16
+  sa (funfern)                         20 it, work      74 (cycle 2.71 + matvec), operator 1.37, setup   0.05 s, solve   0.06 s, grids [22134, 2627, 270]
+  sa, energy P                         19 it, work      63 (cycle 2.30 + matvec), operator 1.16, setup   0.07 s, solve   0.05 s, grids [22134, 2627, 262]
+  sa, evolution, energy P              23 it, work      75 (cycle 2.27 + matvec), operator 1.14, setup   0.12 s, solve   0.06 s, grids [22134, 1969, 220]
+  rootnode, defaults                   34 it, work     104 (cycle 2.06 + matvec), operator 1.03, setup   0.05 s, solve   0.06 s, grids [22134, 520, 27]
+  rootnode, symmetric 0.08             19 it, work      63 (cycle 2.30 + matvec), operator 1.16, setup   0.07 s, solve   0.05 s, grids [22134, 2627, 251]
+  rootnode, evolution                  23 it, work      75 (cycle 2.27 + matvec), operator 1.14, setup   0.12 s, solve   0.05 s, grids [22134, 1973, 215]
+  rootnode, evolution, strong P        19 it, work      66 (cycle 2.48 + matvec), operator 1.25, setup   0.23 s, solve   0.05 s, grids [22134, 1969, 194]
+  sa, evolution, jacobi P              24 it, work      83 (cycle 2.45 + matvec), operator 1.24, setup   0.09 s, solve   0.06 s, grids [22134, 1969, 239]
+  sa, evolution, strong P              21 it, work      75 (cycle 2.56 + matvec), operator 1.31, setup   0.24 s, solve   0.06 s, grids [22134, 1966, 251]
+  rootnode, evolution, P 16 x 2        19 it, work      66 (cycle 2.48 + matvec), operator 1.25, setup   0.34 s, solve   0.05 s, grids [22134, 1970, 196]
+  rootnode, evolution, P 8 x 3         18 it, work      69 (cycle 2.82 + matvec), operator 1.43, setup   0.35 s, solve   0.06 s, grids [22134, 1969, 213]
+  rootnode, evolution, P 32 x 3        17 it, work      65 (cycle 2.82 + matvec), operator 1.43, setup   0.79 s, solve   0.06 s, grids [22134, 1969, 217]
+  rootnode, evolution k 4, strong P     17 it, work      57 (cycle 2.33 + matvec), operator 1.17, setup   0.29 s, solve   0.04 s, grids [22134, 1883, 156]
+  rootnode, evolution eps 2, strong P     15 it, work      58 (cycle 2.88 + matvec), operator 1.45, setup   0.27 s, solve   0.05 s, grids [22134, 4283, 944, 197]
+  rootnode, evolution eps 8, strong P     23 it, work      78 (cycle 2.41 + matvec), operator 1.21, setup   0.24 s, solve   0.06 s, grids [22134, 1343, 81]
+  rootnode, evolution, strong P, 2 sweeps     12 it, work      42 (cycle 2.48 + matvec), operator 1.25, setup   0.23 s, solve   0.05 s, grids [22134, 1969, 194]
+== 22k-2.4: 22134 nodes, 263640 entries, tolerance 6.45e-07, asymmetry 0.0e+00, |A 1| 1.7e-16
+  sa (funfern)                         35 it, work     119 (cycle 2.40 + matvec), operator 1.22, setup   0.04 s, solve   0.08 s, grids [22134, 1738, 206]
+  sa, energy P                         31 it, work     101 (cycle 2.26 + matvec), operator 1.14, setup   0.07 s, solve   0.07 s, grids [22134, 1738, 198]
+  sa, evolution, energy P              27 it, work      90 (cycle 2.33 + matvec), operator 1.18, setup   0.12 s, solve   0.07 s, grids [22134, 2599, 304]
+  rootnode, defaults                   53 it, work     162 (cycle 2.06 + matvec), operator 1.03, setup   0.05 s, solve   0.10 s, grids [22134, 520, 27]
+  rootnode, symmetric 0.08             31 it, work     101 (cycle 2.26 + matvec), operator 1.14, setup   0.08 s, solve   0.07 s, grids [22134, 1738, 197]
+  rootnode, evolution                  27 it, work      90 (cycle 2.33 + matvec), operator 1.18, setup   0.13 s, solve   0.07 s, grids [22134, 2599, 307]
+  rootnode, evolution, strong P        22 it, work      77 (cycle 2.52 + matvec), operator 1.27, setup   0.22 s, solve   0.06 s, grids [22134, 2599, 264]
+  sa, evolution, jacobi P              29 it, work     108 (cycle 2.72 + matvec), operator 1.40, setup   0.10 s, solve   0.09 s, grids [22134, 2604, 354]
+  sa, evolution, strong P              23 it, work      84 (cycle 2.65 + matvec), operator 1.34, setup   0.24 s, solve   0.07 s, grids [22134, 2608, 238]
+  rootnode, evolution, P 16 x 2        22 it, work      77 (cycle 2.52 + matvec), operator 1.27, setup   0.33 s, solve   0.06 s, grids [22134, 2599, 262]
+  rootnode, evolution, P 8 x 3         19 it, work      74 (cycle 2.90 + matvec), operator 1.48, setup   0.33 s, solve   0.07 s, grids [22134, 2604, 286]
+  rootnode, evolution, P 32 x 3        20 it, work      78 (cycle 2.89 + matvec), operator 1.47, setup   0.74 s, solve   0.07 s, grids [22134, 2599, 273]
+  rootnode, evolution k 4, strong P     19 it, work      67 (cycle 2.54 + matvec), operator 1.29, setup   0.33 s, solve   0.06 s, grids [22134, 2901, 291]
+  rootnode, evolution eps 2, strong P     18 it, work      71 (cycle 2.96 + matvec), operator 1.49, setup   0.27 s, solve   0.06 s, grids [22134, 4775, 1047, 232]
+  rootnode, evolution eps 8, strong P     27 it, work      91 (cycle 2.37 + matvec), operator 1.19, setup   0.21 s, solve   0.06 s, grids [22134, 1627, 111]
+  rootnode, evolution, strong P, 2 sweeps     14 it, work      49 (cycle 2.52 + matvec), operator 1.27, setup   0.22 s, solve   0.06 s, grids [22134, 2599, 264]
+
+### 22k-64 and 22k-1e4, the first seven setups
+== 22k-64: 22134 nodes, 263640 entries, tolerance 1.25e-07, asymmetry 0.0e+00, |A 1| 1.7e-16
+  sa (funfern)                        546 it, work    1822 (cycle 2.34 + matvec), operator 1.18, setup   0.04 s, solve   1.20 s, grids [22134, 1515, 205]
+  sa, energy P                        429 it, work    1390 (cycle 2.24 + matvec), operator 1.13, setup   0.07 s, solve   0.89 s, grids [22134, 1515, 180]
+  sa, evolution, energy P             321 it, work    1103 (cycle 2.44 + matvec), operator 1.22, setup   0.14 s, solve   0.76 s, grids [22134, 3053, 463, 59]
+  rootnode, defaults                  748 it, work    2286 (cycle 2.06 + matvec), operator 1.03, setup   0.05 s, solve   1.36 s, grids [22134, 520, 27]
+  rootnode, symmetric 0.08            408 it, work    1322 (cycle 2.24 + matvec), operator 1.13, setup   0.07 s, solve   0.85 s, grids [22134, 1515, 179]
+  rootnode, evolution                 287 it, work     987 (cycle 2.44 + matvec), operator 1.22, setup   0.15 s, solve   0.69 s, grids [22134, 3056, 456, 66]
+  rootnode, evolution, strong P       187 it, work     686 (cycle 2.67 + matvec), operator 1.34, setup   0.25 s, solve   0.50 s, grids [22134, 3053, 443, 49]
+== 22k-1e4: 22134 nodes, 263640 entries, tolerance 1e-08, asymmetry 0.0e+00, |A 1| 1.7e-16
+  sa (funfern)                       7249 it, work   24198 (cycle 2.34 + matvec), operator 1.18, setup   0.04 s, solve  15.90 s, grids [22134, 1515, 206]
+  sa, energy P                       4812 it, work   15596 (cycle 2.24 + matvec), operator 1.13, setup   0.07 s, solve   9.97 s, grids [22134, 1515, 179]
+  sa, evolution, energy P            3848 it, work   13224 (cycle 2.44 + matvec), operator 1.22, setup   0.14 s, solve   9.05 s, grids [22134, 3052, 462, 59]
+  rootnode, defaults                 9121 it, work   27875 (cycle 2.06 + matvec), operator 1.03, setup   0.05 s, solve  17.15 s, grids [22134, 520, 27]
+  rootnode, symmetric 0.08           5468 it, work   17722 (cycle 2.24 + matvec), operator 1.13, setup   0.08 s, solve  11.39 s, grids [22134, 1515, 179]
+  rootnode, evolution                3669 it, work   12607 (cycle 2.44 + matvec), operator 1.22, setup   0.15 s, solve   8.72 s, grids [22134, 3052, 451, 67]
+  rootnode, evolution, strong P      2334 it, work    8562 (cycle 2.67 + matvec), operator 1.34, setup   0.25 s, solve   6.45 s, grids [22134, 3052, 442, 49]
+
+### 22k-64, the later setups (the first line repeats one of the first seven)
+== 22k-64: 22134 nodes, 263640 entries, tolerance 1.25e-07, asymmetry 0.0e+00, |A 1| 1.7e-16
+  rootnode, evolution, strong P       188 it, work     690 (cycle 2.67 + matvec), operator 1.34, setup   0.26 s, solve   0.50 s, grids [22134, 3053, 443, 49]
+  sa, evolution, jacobi P             348 it, work    1425 (cycle 3.09 + matvec), operator 1.55, setup   0.14 s, solve   1.10 s, grids [22134, 3053, 478, 55]
+  sa, evolution, strong P             218 it, work     820 (cycle 2.76 + matvec), operator 1.41, setup   0.26 s, solve   0.60 s, grids [22134, 3052, 328]
+  rootnode, evolution, P 16 x 2       186 it, work     682 (cycle 2.67 + matvec), operator 1.34, setup   0.37 s, solve   0.50 s, grids [22134, 3053, 444, 49]
+  rootnode, evolution, P 8 x 3        141 it, work     587 (cycle 3.16 + matvec), operator 1.58, setup   0.38 s, solve   0.47 s, grids [22134, 3055, 475, 55]
+  rootnode, evolution, P 32 x 3       139 it, work     579 (cycle 3.17 + matvec), operator 1.59, setup   0.85 s, solve   0.46 s, grids [22134, 3052, 489, 59]
+  rootnode, evolution k 4, strong P    188 it, work     704 (cycle 2.74 + matvec), operator 1.37, setup   0.38 s, solve   0.52 s, grids [22134, 3543, 540, 57]
+  rootnode, evolution eps 2, strong P    232 it, work     926 (cycle 2.99 + matvec), operator 1.51, setup   0.27 s, solve   0.73 s, grids [22134, 4732, 1113, 263]
+  rootnode, evolution eps 8, strong P    207 it, work     704 (cycle 2.40 + matvec), operator 1.21, setup   0.21 s, solve   0.49 s, grids [22134, 1908, 195]
+  rootnode, evolution, strong P, 2 sweeps    140 it, work     514 (cycle 2.67 + matvec), operator 1.34, setup   0.25 s, solve   0.55 s, grids [22134, 3053, 443, 49]
+
+### 22k-1e4, the strongest setups
+== 22k-1e4: 22134 nodes, 263640 entries, tolerance 1e-08, asymmetry 0.0e+00, |A 1| 1.7e-16
+  rootnode, evolution, strong P      2339 it, work    8581 (cycle 2.67 + matvec), operator 1.34, setup   0.26 s, solve   6.24 s, grids [22134, 3053, 443, 48]
+  sa, evolution, strong P            2704 it, work   10167 (cycle 2.76 + matvec), operator 1.41, setup   0.26 s, solve   7.51 s, grids [22134, 3053, 328]
+  rootnode, evolution, P 8 x 3       1553 it, work    6463 (cycle 3.16 + matvec), operator 1.58, setup   0.37 s, solve   5.11 s, grids [22134, 3060, 477, 57]
+  rootnode, evolution, P 32 x 3      1585 it, work    6606 (cycle 3.17 + matvec), operator 1.59, setup   0.85 s, solve   5.36 s, grids [22134, 3052, 488, 58]
+
+### 86k-64 and 86k-1e4, four setups
+== 86k-64: 85826 nodes, 1026248 entries, tolerance 1.25e-07, asymmetry 0.0e+00, |A 1| 1.7e-16
+  sa (funfern)                        588 it, work    1993 (cycle 2.39 + matvec), operator 1.20, setup   0.21 s, solve   5.77 s, grids [85826, 5856, 760, 86]
+  sa, evolution, energy P             294 it, work    1012 (cycle 2.44 + matvec), operator 1.22, setup   0.59 s, solve   2.92 s, grids [85826, 11745, 1718, 213]
+  rootnode, evolution, strong P       200 it, work     736 (cycle 2.68 + matvec), operator 1.34, setup   1.02 s, solve   2.15 s, grids [85826, 11745, 1614, 155]
+  rootnode, evolution, P 8 x 3        170 it, work     714 (cycle 3.20 + matvec), operator 1.61, setup   1.62 s, solve   2.30 s, grids [85826, 11746, 1767, 200]
+== 86k-1e4: 85826 nodes, 1026248 entries, tolerance 1e-08, asymmetry 0.0e+00, |A 1| 1.7e-16
+  sa (funfern)                      17126 it, work   58050 (cycle 2.39 + matvec), operator 1.20, setup   0.13 s, solve 156.25 s, grids [85826, 5856, 758, 85]
+  sa, evolution, energy P            8578 it, work   29529 (cycle 2.44 + matvec), operator 1.22, setup   0.55 s, solve  79.17 s, grids [85826, 11749, 1721, 213]
+  rootnode, evolution, strong P      4728 it, work   17400 (cycle 2.68 + matvec), operator 1.34, setup   1.00 s, solve  49.75 s, grids [85826, 11752, 1624, 158]
+  rootnode, evolution, P 8 x 3       3853 it, work   16192 (cycle 3.20 + matvec), operator 1.61, setup   1.55 s, solve  50.41 s, grids [85826, 11750, 1770, 202]
+### run.sh end to end, only=sa (funfern): the exports, then
+== 22k-iso: 22134 nodes, 263640 entries, tolerance 1e-06, asymmetry 0.0e+00, |A 1| 1.5e-16
+  sa (funfern)                         20 it, work      74 (cycle 2.71 + matvec), operator 1.37, setup   0.05 s, solve   0.06 s, grids [22134, 2627, 270]
+== 22k-2.4: 22134 nodes, 263640 entries, tolerance 6.45e-07, asymmetry 0.0e+00, |A 1| 1.7e-16
+  sa (funfern)                         35 it, work     119 (cycle 2.40 + matvec), operator 1.22, setup   0.04 s, solve   0.09 s, grids [22134, 1738, 208]
+== 22k-64: 22134 nodes, 263640 entries, tolerance 1.25e-07, asymmetry 0.0e+00, |A 1| 1.7e-16
+  sa (funfern)                        546 it, work    1822 (cycle 2.34 + matvec), operator 1.18, setup   0.04 s, solve   1.19 s, grids [22134, 1515, 205]
+== 22k-1e4: 22134 nodes, 263640 entries, tolerance 1e-08, asymmetry 0.0e+00, |A 1| 1.7e-16
+  sa (funfern)                       7243 it, work   24178 (cycle 2.34 + matvec), operator 1.18, setup   0.03 s, solve  15.87 s, grids [22134, 1515, 206]
+== 86k-64: 85826 nodes, 1026248 entries, tolerance 1.25e-07, asymmetry 0.0e+00, |A 1| 1.7e-16
+  sa (funfern)                        588 it, work    1993 (cycle 2.39 + matvec), operator 1.20, setup   0.15 s, solve   5.25 s, grids [85826, 5856, 760, 86]
+== 86k-1e4: 85826 nodes, 1026248 entries, tolerance 1e-08, asymmetry 0.0e+00, |A 1| 1.7e-16
+  sa (funfern)                      17163 it, work   58175 (cycle 2.39 + matvec), operator 1.20, setup   0.15 s, solve 152.82 s, grids [85826, 5856, 758, 85]

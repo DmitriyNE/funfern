@@ -1705,7 +1705,7 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   spike's, each named by its report. The name stays, since seven documents in
   `docs/spikes/` link to it.
 
-- [ ] An energy-minimizing (root-node) hierarchy for the flux cleanup's
+- [x] An energy-minimizing (root-node) hierarchy for the flux cleanup's
   solve on rotated anisotropic media, next after the preparation's clock
   readings and region index (the user's call, 2026-12-13). First the cleanup
   study's matrices, 22,134 nodes at axis ratios 1, 2.4, 64 and 1e4 turned
@@ -1715,7 +1715,14 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   size of the smoothed-aggregation commit (d7bfc25), with an estimated three
   to six times its setup, so it joins only for every medium mostly better or
   by an automatic switch on the media's axis ratio. Worth checking sometime
-  holds the cheap remedies already tried.
+  holds the cheap remedies already tried. Checked on 2026-12-13
+  (`docs/engineering-log.md`, `experiments/flux-multigrid/`) and not built,
+  the user's call: PyAMG's root-node solver, with the evolution measure and
+  its prolongation energy-minimized at degree 3, cut the work 2.8 to 3.7
+  times at axis ratios 64 and 1e4 on 22,134 and 85,826 nodes, for five to
+  twelve times the setup, and left 3,853 iterations at 1e4 on 85,826; on
+  the isotropic medium and at the gallery's 2.4 its setup outweighed what
+  it saved.
 
 ## Worth checking sometime
 
@@ -1906,8 +1913,10 @@ is next touched.
   64 at its best filter and 7,765 at 1e4, 31 on the isotropic medium; the
   prolongation smoothed by the matrix with its weak couplings lumped, 513 at
   64; a strength threshold of 0.15, 329 and 4,170, but 111 on the isotropic
-  medium. The next step is in Maintenance: an energy-minimizing hierarchy,
-  tried in PyAMG first.
+  medium. On 85,826 nodes the solve took 554 iterations at 64 and 15,815,
+  119 s, at 1e4. PyAMG's root-node solver cut the work 2.8 to 3.7 times at
+  64 and 1e4, for five to twelve times the setup, and left 3,853 iterations
+  at 1e4 on 85,826 nodes: not built (2026-12-13, `experiments/flux-multigrid/`).
 - A plan whose widest pass needs more than the 65,535 workgroups a
   dimension holds is refused: the scratch clear's, about 15 words a node,
   passes it near 0.96M nodes. An 8 × 8 domain at the Fine edge reaches
