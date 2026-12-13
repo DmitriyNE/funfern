@@ -35887,3 +35887,60 @@ the device.
   wait. The inversion's own comment.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; a manual
   nightly after the push.
+
+## 2026-12-13 — A preparation reads the clock once a unit, not three times
+
+- **Why.** The loose ends after the flux solve and the pack. In Chrome on
+  the M1 Max's GPU, the `preparation` fixture's frames part, switched on in
+  the browser for the measurement, held Friday's gains: the double slit's
+  large remesh and density edit at 88,000 nodes came to rest in 8.2 and
+  6.4 s without workers, against 34.0 and 36.9 on a9e4b3e's bundle, the
+  stationary flux 102 frames each against 1,228 and 1,266, the pack 86 and
+  91 against 148 and 158; with workers 2.9 and 2.6 s against 10.5 and 10.8.
+  The preparation, 293 and 185 frames there and 226 and 121 natively, was
+  the longest wait. Sampled natively, about a tenth of it was the clock:
+  a remesh runs about 1.2 million units, an edge flip some 0.6 us, and
+  `advance_for` read the clock after each unit for its deadline and twice
+  more around the job it ran, for the diagnostics' buckets. In the browser
+  a reading calls out to `performance.now()`, about 80 ns.
+- **Change.** `TopologyPreparationJob::advance_for` reads the clock once
+  after each unit, for the deadline and the buckets alike: a unit marks the
+  bucket of the job it advanced, and its time from the reading before goes
+  there, its job's setup with it. An identity transfer ends its unit, so
+  its time stays the transfer's rather than going to the sources' job
+  after it. `advance` reads the clock twice a call as before.
+- **Tried and dropped.** Runs of up to eight units between readings,
+  doubling while each run took under a thirty-second of the budget and
+  starting over at a new label, took a little more off (the double slit's
+  remesh 899 to 943 ms natively, 1,142 in 237 frames in Chrome), but the
+  outgoing modes' eigensolver runs units of a few microseconds and then of
+  2 to 3 ms under one label: from the scene's own mesh the fixture's
+  main-thread remesh had a 19.1 ms slice, twice, against 6.9 to 11.9 on
+  Friday, and the slices study from edge 0.08 slices of 17 to 18 ms in the
+  modes, 6.2 at most with a unit a run.
+- **Results.** The slices study natively, 4 ms slices, three runs each: the
+  double slit's remesh 0.04 to 0.025 at 88,087 nodes 916 to 956 ms against
+  975 to 1,007, its density edit 449 to 461 against 474 to 484; the plasma
+  mirror's 949 to 962 against 995 to 999, and 315 to 318 against 336 to
+  344. In Chrome, the fixture's acts without workers on the double slit's
+  remesh and edit: 1,224 ms in 255 frames and 772 in 162, against 1,425 in
+  293 and 876 in 185; the plasma mirror's 1,282 in 245 and 555 in 110,
+  against 1,465 in 277 and 632 in 125; with workers the double slit's
+  1,251 and 785 ms against 1,436 and 1,189.
+- **Tests.** `a_time_budget_finishes_a_preparation_in_one_call_without_a_deadline`
+  checks that a zero budget runs one unit a slice, as many slices as a
+  preparation stepped a unit a call, and meshing and assembly time in the
+  buckets of its one long slice and of its one-unit slices.
+- **Mutations** `preparation-slice-batches-eight-units` and
+  `preparation-time-charged-to-no-bucket`, both detected;
+  `measurements-in-one-unit` and `temporal-laws-sampled-at-once` re-cut
+  onto the slice without its clock readings, both detected.
+- **Docs.** The campaign plan's C8.5 note: Friday's gains natively and in
+  Chrome. plan.md: the Worth checking entry on the page without workers
+  takes the Chrome figures; the one on the cleanup's rotated anisotropy
+  takes today's study at 22,134 nodes, where two sweeps a level, an
+  evolution measure of strength, the prolongation smoothed by the filtered
+  matrix and a strength threshold of 0.15 cut the count 1.6 times at most,
+  each at a cost elsewhere; and Maintenance takes the next step after this
+  work, an energy-minimizing hierarchy tried in PyAMG first.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

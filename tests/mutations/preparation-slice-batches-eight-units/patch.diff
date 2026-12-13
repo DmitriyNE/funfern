@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/topology_runtime.rs
++++ b/crates/funfern-app/src/topology_runtime.rs
+@@ -923,7 +923,7 @@
+         let mut read = started;
+         let mut outcome = None;
+         while outcome.is_none() && !self.done {
+-            outcome = self.advance_slice(1);
++            outcome = self.advance_slice(8);
+             let now = Instant::now();
+             self.timing
+                 .charge(self.bucket.take(), now.duration_since(read));

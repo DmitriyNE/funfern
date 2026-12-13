@@ -1,6 +1,6 @@
 --- a/crates/funfern-app/src/topology_runtime.rs
 +++ b/crates/funfern-app/src/topology_runtime.rs
-@@ -1276,7 +1276,11 @@
+@@ -1365,7 +1365,11 @@
          if self.measuring.is_none() {
              self.measuring = Some(self.start_measurements());
          }
@@ -10,6 +10,6 @@
 +                break Some(measured);
 +            }
 +        });
-         self.timing.measurements_ms += elapsed_ms(measurements_started);
+         self.bucket = Some(TimingBucket::Measurements);
          let (probes, far_field) = measured?;
          self.measuring = None;

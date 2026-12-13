@@ -138,7 +138,8 @@ pub struct CompiledTopologyProbe {
 /// the transfer map, and volume sources are cooperative and yield between
 /// slices; probes and the far field still run to completion inside the slice
 /// that reaches them, so the measurements bucket shows that synchronous tail
-/// directly.
+/// directly. The clock is read once a unit, and a bucket holds the units
+/// that advanced its jobs, their setup with them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TopologyPreparationTiming {
     /// Wall time actually spent advancing preparation work. This excludes the
@@ -182,8 +183,28 @@ pub struct PreparationIntent {
     pub require_solver_handoff: bool,
 }
 
-fn elapsed_ms(started: Instant) -> f64 {
-    started.elapsed().as_secs_f64() * 1000.0
+/// The buckets of [`TopologyPreparationTiming`] a unit's time goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimingBucket {
+    Meshing,
+    Assembly,
+    Transfer,
+    Sources,
+    Measurements,
+}
+
+impl TopologyPreparationTiming {
+    fn charge(&mut self, bucket: Option<TimingBucket>, spent: Duration) {
+        let spent = spent.as_secs_f64() * 1000.0;
+        match bucket {
+            Some(TimingBucket::Meshing) => self.meshing_ms += spent,
+            Some(TimingBucket::Assembly) => self.assembly_ms += spent,
+            Some(TimingBucket::Transfer) => self.transfer_ms += spent,
+            Some(TimingBucket::Sources) => self.sources_ms += spent,
+            Some(TimingBucket::Measurements) => self.measurements_ms += spent,
+            None => {}
+        }
+    }
 }
 
 impl PreparedTopology {
@@ -376,6 +397,8 @@ fn retraced(
 }
 
 pub struct TopologyPreparationJob {
+    /// The bucket of the job the unit advanced, taken at the clock's reading.
+    bucket: Option<TimingBucket>,
     bundle: Arc<AcceptedTopology>,
     probes: Arc<[TopologyProbeDefinition]>,
     point_source: PointSource,
@@ -733,6 +756,7 @@ impl TopologyPreparationJob {
             measuring: None,
             done: false,
             timing: TopologyPreparationTiming::default(),
+            bucket: None,
             meshing: options,
         })
     }
@@ -815,6 +839,7 @@ impl TopologyPreparationJob {
             measuring: None,
             done: false,
             timing: TopologyPreparationTiming::default(),
+            bucket: None,
         })
     }
 
@@ -865,7 +890,10 @@ impl TopologyPreparationJob {
         }
         let started = Instant::now();
         let outcome = self.advance_slice(budget);
-        self.finish_slice(started, outcome)
+        let ended = Instant::now();
+        self.timing
+            .charge(self.bucket.take(), ended.duration_since(started));
+        self.finish_slice(started, ended, outcome)
     }
 
     /// Runs indivisible work units until the job finishes or `budget` of wall
@@ -873,6 +901,17 @@ impl TopologyPreparationJob {
     /// deadline after every unit matters: formula evaluation makes a canonical
     /// element much more expensive than the other phases' usual units, so a
     /// batch here would turn a time budget back into a frame-sized stall.
+    ///
+    /// One reading of the clock a unit serves the deadline and the buckets.
+    /// A remesh to 88,000 nodes runs about 1.2 million units, an edge flip
+    /// about 0.6 us of them, and read three times a unit, the clock took a
+    /// tenth of its time natively and a fifth in Chrome, where a reading calls
+    /// out to `performance.now()`, about 80 ns; once a unit, the remesh took
+    /// 4 to 7 per cent less natively and 12 to 14 in Chrome. Runs of up to
+    /// eight units between readings, while each run stayed short, took a
+    /// little more off, but the outgoing modes' eigensolver runs units of a
+    /// few microseconds and then of 2 to 3 ms under one label, and a run of
+    /// those overran a 4 ms slice to 17 and 19 ms (2026-12-13).
     pub fn advance_for(
         &mut self,
         budget: Duration,
@@ -881,22 +920,28 @@ impl TopologyPreparationJob {
             return None;
         }
         let started = Instant::now();
+        let mut read = started;
         let mut outcome = None;
         while outcome.is_none() && !self.done {
             outcome = self.advance_slice(1);
-            if started.elapsed() >= budget {
+            let now = Instant::now();
+            self.timing
+                .charge(self.bucket.take(), now.duration_since(read));
+            read = now;
+            if now.duration_since(started) >= budget {
                 break;
             }
         }
-        self.finish_slice(started, outcome)
+        self.finish_slice(started, read, outcome)
     }
 
     fn finish_slice(
         &mut self,
         started: Instant,
+        ended: Instant,
         mut outcome: Option<Result<PreparedTopology, TopologyPreparationError>>,
     ) -> Option<Result<PreparedTopology, TopologyPreparationError>> {
-        let elapsed = elapsed_ms(started);
+        let elapsed = ended.duration_since(started).as_secs_f64() * 1000.0;
         self.timing.work_ms += elapsed;
         self.timing.slices = self.timing.slices.saturating_add(1);
         self.timing.longest_slice_ms = self.timing.longest_slice_ms.max(elapsed);
@@ -914,9 +959,8 @@ impl TopologyPreparationJob {
         budget: usize,
     ) -> Option<Result<PreparedTopology, TopologyPreparationError>> {
         if let Some(job) = &mut self.carve_job {
-            let started = Instant::now();
             let result = job.advance(budget);
-            self.timing.meshing_ms += elapsed_ms(started);
+            self.bucket = Some(TimingBucket::Meshing);
             let result = result?;
             let report = job.report();
             self.carve_job = None;
@@ -945,9 +989,8 @@ impl TopologyPreparationJob {
             return None;
         }
         if let Some(job) = &mut self.mesh_job {
-            let started = Instant::now();
             let result = job.advance(budget);
-            self.timing.meshing_ms += elapsed_ms(started);
+            self.bucket = Some(TimingBucket::Meshing);
             let result = result?;
             #[cfg(test)]
             let result = if std::mem::take(&mut self.mesh_fails) {
@@ -1003,9 +1046,8 @@ impl TopologyPreparationJob {
                     Err(error) => return Some(Err(self.fail(error.to_string()))),
                 }
             }
-            let started = Instant::now();
             let result = self.assembly_job.as_mut().unwrap().advance(budget);
-            self.timing.assembly_ms += elapsed_ms(started);
+            self.bucket = Some(TimingBucket::Assembly);
             let result = result?;
             self.assembly_job = None;
             let operator = match result {
@@ -1043,13 +1085,12 @@ impl TopologyPreparationJob {
                     Err(error) => return Some(Err(self.fail(error.to_string()))),
                 }
             }
-            let started = Instant::now();
             let result = self
                 .canonical_assembly_job
                 .as_mut()
                 .unwrap()
                 .advance(budget);
-            self.timing.assembly_ms += elapsed_ms(started);
+            self.bucket = Some(TimingBucket::Assembly);
             let result = result?;
             self.canonical_assembly_job = None;
             match result {
@@ -1074,9 +1115,8 @@ impl TopologyPreparationJob {
             return None;
         }
         if let Some(job) = &mut self.temporal_job {
-            let started = Instant::now();
             let result = job.advance(budget);
-            self.timing.assembly_ms += elapsed_ms(started);
+            self.bucket = Some(TimingBucket::Assembly);
             let result = result?;
             self.temporal_job = None;
             match result {
@@ -1094,7 +1134,6 @@ impl TopologyPreparationJob {
             let previous = self.previous.as_ref().unwrap();
             self.phase = TopologyPreparationPhase::Transferring;
             if Arc::ptr_eq(&previous.mesh, self.mesh.as_ref().unwrap()) {
-                let started = Instant::now();
                 match QuadraticTransferMap::identity_on_mesh(
                     self.mesh.as_ref().unwrap(),
                     &previous.operator,
@@ -1102,7 +1141,9 @@ impl TopologyPreparationJob {
                 ) {
                     Ok(transfer) => {
                         self.transfer = Some(Arc::new(transfer));
-                        self.timing.transfer_ms += elapsed_ms(started);
+                        // A unit of its own, so its time is the transfer's.
+                        self.bucket = Some(TimingBucket::Transfer);
+                        return None;
                     }
                     Err(error) => return Some(Err(self.fail(error.to_string()))),
                 }
@@ -1116,9 +1157,8 @@ impl TopologyPreparationJob {
             }
         }
         if let Some(job) = &mut self.transfer_job {
-            let started = Instant::now();
             let result = job.advance(budget);
-            self.timing.transfer_ms += elapsed_ms(started);
+            self.bucket = Some(TimingBucket::Transfer);
             let result = result?;
             self.transfer_job = None;
             match result {
@@ -1136,9 +1176,8 @@ impl TopologyPreparationJob {
             }
         }
         if let Some(job) = &mut self.source_job {
-            let started = Instant::now();
             let result = job.advance(budget);
-            self.timing.sources_ms += elapsed_ms(started);
+            self.bucket = Some(TimingBucket::Sources);
             let result = result?;
             self.source_job = None;
             match result {
@@ -1219,9 +1258,8 @@ impl TopologyPreparationJob {
                 return None;
             }
             if let Some(job) = &mut self.canonical_primary_job {
-                let started = Instant::now();
                 let result = job.advance(budget);
-                self.timing.transfer_ms += elapsed_ms(started);
+                self.bucket = Some(TimingBucket::Transfer);
                 if let Some(result) = result {
                     self.canonical_primary_job = None;
                     match result {
@@ -1232,9 +1270,8 @@ impl TopologyPreparationJob {
                 return None;
             }
             if let Some(job) = &mut self.canonical_vector_job {
-                let started = Instant::now();
                 let result = job.advance(budget);
-                self.timing.transfer_ms += elapsed_ms(started);
+                self.bucket = Some(TimingBucket::Transfer);
                 if let Some(result) = result {
                     self.canonical_vector_job = None;
                     match result {
@@ -1245,9 +1282,8 @@ impl TopologyPreparationJob {
                 return None;
             }
             if let Some(job) = &mut self.canonical_outgoing_job {
-                let started = Instant::now();
                 let result = job.advance(budget);
-                self.timing.transfer_ms += elapsed_ms(started);
+                self.bucket = Some(TimingBucket::Transfer);
                 if let Some(result) = result {
                     self.canonical_outgoing_job = None;
                     match result {
@@ -1276,12 +1312,11 @@ impl TopologyPreparationJob {
         }
 
         self.phase = TopologyPreparationPhase::CompilingMeasurements;
-        let measurements_started = Instant::now();
         if self.measuring.is_none() {
             self.measuring = Some(self.start_measurements());
         }
         let measured = self.measuring.as_mut().and_then(Stepped::step);
-        self.timing.measurements_ms += elapsed_ms(measurements_started);
+        self.bucket = Some(TimingBucket::Measurements);
         let (probes, far_field) = measured?;
         self.measuring = None;
         let mesh = self.mesh.as_ref().unwrap().clone();
@@ -2575,7 +2610,20 @@ mod tests {
         };
         assert_eq!(finished, token);
         assert!(calls > 1, "a zero budget still yields after one slice");
-        assert_eq!(bounded.commit_ready(token).unwrap().timing.slices, calls);
+        let timing = bounded.commit_ready(token).unwrap().timing;
+        assert_eq!(timing.slices, calls);
+        // The deadline is read after every unit: stepped one unit a call,
+        // the reference took as many calls.
+        assert_eq!(
+            calls, reference.timing.slices,
+            "a zero budget runs one unit a slice"
+        );
+        // A unit at a time and in the one long slice alike, the clock splits
+        // the work into its buckets.
+        for timing in [timing, committed.timing] {
+            assert!(timing.meshing_ms > 0.0 && timing.assembly_ms > 0.0);
+            assert!(timing.work_ms >= timing.categorized_ms() * 0.99);
+        }
     }
 
     /// C8.5: a driven medium's laws are sampled a thousand sites a unit. In

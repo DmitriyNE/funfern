@@ -1,0 +1,4 @@
+about: a time-bounded slice leaves its units' time out of the diagnostics' buckets, so the timing line shows a preparation's work as all other
+test: cargo test --release -p funfern-app --lib -- topology_runtime::tests::a_time_budget_finishes_a_preparation_in_one_call_without_a_deadline
+expect: timing.meshing_ms > 0.0
+needs: cpu

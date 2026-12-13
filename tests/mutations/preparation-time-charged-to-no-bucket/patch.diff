@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/topology_runtime.rs
++++ b/crates/funfern-app/src/topology_runtime.rs
+@@ -926,7 +926,7 @@
+             outcome = self.advance_slice(1);
+             let now = Instant::now();
+             self.timing
+-                .charge(self.bucket.take(), now.duration_since(read));
++                .charge(None, now.duration_since(read));
+             read = now;
+             if now.duration_since(started) >= budget {
+                 break;

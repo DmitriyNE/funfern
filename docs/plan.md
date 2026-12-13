@@ -1705,6 +1705,18 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   spike's, each named by its report. The name stays, since seven documents in
   `docs/spikes/` link to it.
 
+- [ ] An energy-minimizing (root-node) hierarchy for the flux cleanup's
+  solve on rotated anisotropic media, next after the preparation's clock
+  readings and region index (the user's call, 2026-12-13). First the cleanup
+  study's matrices, 22,134 nodes at axis ratios 1, 2.4, 64 and 1e4 turned
+  0.5 rad, through PyAMG's smoothed-aggregation and root-node solvers in a
+  scratch environment: unless root-node beats smoothed aggregation several
+  times on these quadratic elements, it is not built. Built, it is about the
+  size of the smoothed-aggregation commit (d7bfc25), with an estimated three
+  to six times its setup, so it joins only for every medium mostly better or
+  by an automatic switch on the media's axis ratio. Worth checking sometime
+  holds the cheap remedies already tried.
+
 ## Worth checking sometime
 
 Known inaccuracies judged not worth fixing now. Nothing on screen shows them,
@@ -1887,9 +1899,15 @@ is next touched.
   node count, 6,919 iterations and 12.9 s on 22,134 nodes, where an
   isotropic medium takes 20 at any size (2026-12-12; Jacobi's diagonal took
   2.73 to 3.30 times the node count, 12 minutes on the worker at 87,451
-  nodes, C8.1, 2026-11-10). It is allowed four times. Aggregation along the
-  medium's frame, or a strength test that reads the tensor, would cut the
-  count.
+  nodes, C8.1, 2026-11-10). It is allowed four times. On 2026-12-13 at
+  22,134 nodes the cheap remedies cut the count 1.6 times at most, each at a
+  cost elsewhere: two sweeps a level, 4,787 at 1e4 but no faster; an
+  evolution measure of strength (Olson, Schroder and Tuminaro, 2010), 564 at
+  64 at its best filter and 7,765 at 1e4, 31 on the isotropic medium; the
+  prolongation smoothed by the matrix with its weak couplings lumped, 513 at
+  64; a strength threshold of 0.15, 329 and 4,170, but 111 on the isotropic
+  medium. The next step is in Maintenance: an energy-minimizing hierarchy,
+  tried in PyAMG first.
 - A plan whose widest pass needs more than the 65,535 workgroups a
   dimension holds is refused: the scratch clear's, about 15 words a node,
   passes it near 0.96M nodes. An 8 × 8 domain at the Fine edge reaches
@@ -1944,7 +1962,10 @@ is next touched.
   system's inverse the pack 132 and 171, 22.7 and 22.8 s to rest). The
   preparation, 226 and 121 frames, is now the longest wait; a budget that
   grows while the frames stay short would trade smoothness for it (C8.5,
-  2026-11-13).
+  2026-11-13). In Chrome on the same machine it took 293 and 185 frames,
+  the acts at rest in 8.2 and 6.4 s; read once a unit rather than three
+  times, the clock took them to 255 and 162, 12 to 14 per cent off the
+  work, and 4 to 7 natively (2026-12-13).
 - A dormant field coarsened below the authored mesh fades half as fast as
   on it. In C9's long adaptive run (480 s of strikes, 2026-11-14), after the
   last strike the mesh coarsened from 2772 to 1890 triangles at 61 to 78 s;

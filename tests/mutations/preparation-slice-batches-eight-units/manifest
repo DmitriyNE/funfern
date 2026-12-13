@@ -1,0 +1,4 @@
+about: a time-bounded slice reads the clock only after eight of its job's units, so a phase of 2 to 3 ms units overruns a 4 ms slice several times over
+test: cargo test --release -p funfern-app --lib -- topology_runtime::tests::a_time_budget_finishes_a_preparation_in_one_call_without_a_deadline
+expect: a zero budget runs one unit a slice
+needs: cpu
