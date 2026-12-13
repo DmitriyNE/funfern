@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::WORLD_TOLERANCE;
 use crate::{BACKGROUND_REGION, Point2, PredicateSign, RegionId, Sample, incircle, orient2d};
@@ -290,6 +290,10 @@ struct MeshBuilder {
     internal_trace_vertices: BTreeSet<usize>,
     constraint_target_regions: Vec<RegionId>,
     domains: Vec<TriangulationDomain>,
+    /// The domains' outlines binned for [`MeshBuilder::region_at`]; dropped
+    /// by [`MeshBuilder::push_domain`], [`MeshBuilder::replace_domains`] and
+    /// every move of a vertex.
+    region_index: OnceLock<RegionIndex>,
     options: MeshingOptions,
     adjacency: BTreeMap<(usize, usize), Vec<(usize, usize)>>,
     dirty_edges: VecDeque<(usize, usize)>,
@@ -545,22 +549,175 @@ pub fn locate_in_polygon(point: Point2, polygon: &[Point2]) -> PolygonLocation {
         .zip(polygon.iter().cycle().skip(1))
         .take(polygon.len())
     {
-        if on_segment(point, *a, *b) {
+        if edge_holds_or_crosses(point, *a, *b, &mut inside) {
             return PolygonLocation::Boundary;
-        }
-        if (a.y > point.y) != (b.y > point.y) {
-            let side = orient2d(*a, *b, point);
-            if (b.y > a.y && side == PredicateSign::Positive)
-                || (b.y < a.y && side == PredicateSign::Negative)
-            {
-                inside = !inside;
-            }
         }
     }
     if inside {
         PolygonLocation::Inside
     } else {
         PolygonLocation::Outside
+    }
+}
+
+/// One edge of [`locate_in_polygon`]'s walk: whether `point` lies on the
+/// edge, and if not, `inside` flipped where the edge crosses the point's
+/// height on its side. Either needs the point's height within the edge's,
+/// `on_segment` the closed range and a crossing the half-open one.
+#[inline]
+fn edge_holds_or_crosses(point: Point2, a: Point2, b: Point2, inside: &mut bool) -> bool {
+    if on_segment(point, a, b) {
+        return true;
+    }
+    if (a.y > point.y) != (b.y > point.y) {
+        let side = orient2d(a, b, point);
+        if (b.y > a.y && side == PredicateSign::Positive)
+            || (b.y < a.y && side == PredicateSign::Negative)
+        {
+            *inside = !*inside;
+        }
+    }
+    false
+}
+
+/// The most height bins a [`BinnedPolygon`] takes.
+const MAX_POLYGON_BINS: usize = 4_096;
+
+/// A polygon's edges binned by height, for locating many points in it: an
+/// edge sits in every bin its closed height range meets, and a point is
+/// walked against the edges of its height's bin alone. A bin is a monotone
+/// function of the height, so an edge left out has the point's height
+/// outside its own, where [`edge_holds_or_crosses`] neither finds the point
+/// on it nor flips anything: [`BinnedPolygon::locate`] answers exactly as
+/// [`locate_in_polygon`] does. The mesher asks for a region at every
+/// refinement and every finished triangle; binned rather than walking each
+/// outline's every edge, the double slit's remesh to 88,000 nodes took 7 per
+/// cent less time and the plasma mirror's 14 to 15 (2026-12-13).
+struct BinnedPolygon {
+    edges: Vec<[Point2; 2]>,
+    low: f64,
+    step: f64,
+    starts: Vec<u32>,
+    members: Vec<u32>,
+}
+
+impl BinnedPolygon {
+    fn new(points: &[Point2]) -> Self {
+        let edges = points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .take(points.len())
+            .map(|(a, b)| [*a, *b])
+            .collect::<Vec<_>>();
+        let low = points
+            .iter()
+            .fold(f64::INFINITY, |low, point| low.min(point.y));
+        let high = points
+            .iter()
+            .fold(f64::NEG_INFINITY, |high, point| high.max(point.y));
+        let bins = edges.len().clamp(1, MAX_POLYGON_BINS);
+        let step = (high - low) / bins as f64;
+        let mut polygon = Self {
+            edges,
+            low,
+            // Without a height to divide, every edge falls in the first bin.
+            step: if step > 0.0 && step.is_finite() {
+                step
+            } else {
+                f64::INFINITY
+            },
+            starts: vec![0; bins + 1],
+            members: vec![],
+        };
+        let ranges = polygon
+            .edges
+            .iter()
+            .map(|[a, b]| (polygon.bin(a.y.min(b.y)), polygon.bin(a.y.max(b.y))))
+            .collect::<Vec<_>>();
+        for (first, last) in &ranges {
+            for bin in *first..=*last {
+                polygon.starts[bin + 1] += 1;
+            }
+        }
+        for bin in 0..bins {
+            polygon.starts[bin + 1] += polygon.starts[bin];
+        }
+        let mut filled = polygon.starts[..bins].to_vec();
+        polygon.members = vec![0; polygon.starts[bins] as usize];
+        for (edge, (first, last)) in ranges.into_iter().enumerate() {
+            for next in &mut filled[first..=last] {
+                polygon.members[*next as usize] = edge as u32;
+                *next += 1;
+            }
+        }
+        polygon
+    }
+
+    /// The bin of a height: monotone, those below the polygon in the first
+    /// and those above it in the last.
+    fn bin(&self, y: f64) -> usize {
+        (((y - self.low) / self.step) as usize).min(self.starts.len() - 2)
+    }
+
+    fn locate(&self, point: Point2) -> PolygonLocation {
+        let bin = self.bin(point.y);
+        let mut inside = false;
+        for edge in &self.members[self.starts[bin] as usize..self.starts[bin + 1] as usize] {
+            let [a, b] = self.edges[*edge as usize];
+            if edge_holds_or_crosses(point, a, b, &mut inside) {
+                return PolygonLocation::Boundary;
+            }
+        }
+        if inside {
+            PolygonLocation::Inside
+        } else {
+            PolygonLocation::Outside
+        }
+    }
+}
+
+/// [`MeshBuilder::region_at`]'s domains with their outlines binned, built
+/// from the vertices where they stand when first asked and dropped when one
+/// moves or the domains change.
+struct RegionIndex {
+    domains: Vec<(RegionId, BinnedPolygon, Vec<BinnedPolygon>)>,
+}
+
+impl RegionIndex {
+    fn new(builder: &MeshBuilder) -> Self {
+        let polygon = |indices: &[usize]| {
+            BinnedPolygon::new(
+                &indices
+                    .iter()
+                    .map(|index| builder.point(*index))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        Self {
+            domains: builder
+                .domains
+                .iter()
+                .map(|domain| {
+                    (
+                        domain.region,
+                        polygon(&domain.outer),
+                        domain.holes.iter().map(|hole| polygon(hole)).collect(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn region_at(&self, point: Point2) -> Option<RegionId> {
+        self.domains.iter().find_map(|(region, outer, holes)| {
+            if outer.locate(point) == PolygonLocation::Outside {
+                return None;
+            }
+            let inside_hole = holes
+                .iter()
+                .any(|hole| hole.locate(point) == PolygonLocation::Inside);
+            (!inside_hole).then_some(*region)
+        })
     }
 }
 
@@ -656,6 +813,7 @@ impl MeshBuilder {
             internal_trace_vertices: BTreeSet::new(),
             constraint_target_regions: vec![],
             domains: vec![],
+            region_index: OnceLock::new(),
             options,
             adjacency: BTreeMap::new(),
             dirty_edges: VecDeque::new(),
@@ -861,7 +1019,30 @@ impl MeshBuilder {
         }
     }
 
+    fn push_domain(&mut self, domain: TriangulationDomain) {
+        self.domains.push(domain);
+        self.region_index.take();
+    }
+
+    fn replace_domains(&mut self, domains: Vec<TriangulationDomain>) {
+        self.domains = domains;
+        self.region_index.take();
+    }
+
     fn region_at(&self, point: Point2) -> Option<RegionId> {
+        let found = self
+            .region_index
+            .get_or_init(|| RegionIndex::new(self))
+            .region_at(point);
+        #[cfg(test)]
+        assert_eq!(found, self.region_at_by_scan(point));
+        found
+    }
+
+    /// Each domain's outline walked edge by edge, as [`MeshBuilder::region_at`]
+    /// did before its index, which test builds check it against.
+    #[cfg(test)]
+    fn region_at_by_scan(&self, point: Point2) -> Option<RegionId> {
         self.domains.iter().find_map(|domain| {
             let outer = domain
                 .outer
@@ -1432,6 +1613,7 @@ impl MeshBuilder {
                 grid.moved(vertex, from, point);
             }
             self.vertices[vertex].point = point;
+            self.region_index.take();
             for triangle in incident {
                 let unchanged = self.triangles[triangle];
                 self.replace_triangle(triangle, unchanged);
@@ -1570,6 +1752,7 @@ impl MeshBuilder {
                     continue;
                 }
                 self.vertices[vertex].point = target;
+                self.region_index.take();
                 for triangle in incident {
                     let unchanged = self.triangles[triangle];
                     self.replace_triangle(triangle, unchanged);
@@ -2333,6 +2516,103 @@ mod tests {
     /// scans: on a lattice edge and a diagonal, where the walk ends on an
     /// edge shared by two triangles, inside one far from the walk's start,
     /// on an existing vertex, and beside a free vertex that moves onto it.
+    /// Binned, a polygon locates every point as the walk over all its edges
+    /// does: its vertices, its edges' midpoints and quarters, points a hair
+    /// and an ulp beside each vertex, and points scattered over and around
+    /// it, for a box, a comb of long horizontal teeth on short edges, a
+    /// star, a slit walked out and back, and a polygon of no height.
+    #[test]
+    fn binned_polygons_locate_points_as_the_full_walk_does() {
+        let point = |x: f64, y: f64| Point2::new(x, y);
+        let mut comb = vec![point(0.0, 0.0), point(4.0, 0.0)];
+        for tooth in 0..12 {
+            let y = 0.25 + f64::from(tooth) * 0.3;
+            comb.extend([
+                point(4.0, y),
+                point(1.0, y),
+                point(1.0, y + 0.1),
+                point(4.0, y + 0.1),
+            ]);
+        }
+        comb.push(point(0.0, 4.0));
+        let star = (0..40)
+            .map(|corner| {
+                let angle = f64::from(corner) * std::f64::consts::TAU / 40.0;
+                let radius = if corner % 2 == 0 { 1.0 } else { 0.45 };
+                point(radius * angle.cos(), radius * angle.sin())
+            })
+            .collect::<Vec<_>>();
+        let polygons = [
+            vec![
+                point(0.0, 0.0),
+                point(2.0, 0.0),
+                point(2.0, 1.0),
+                point(0.0, 1.0),
+            ],
+            comb,
+            star,
+            vec![
+                point(0.0, 0.0),
+                point(2.0, 0.0),
+                point(2.0, 2.0),
+                point(1.0, 2.0),
+                point(1.0, 1.0),
+                point(1.0, 2.0),
+                point(0.0, 2.0),
+            ],
+            vec![point(0.0, 0.0), point(1.0, 0.0), point(2.0, 0.0)],
+        ];
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut unit = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let mut outcomes = [0_usize; 3];
+        for polygon in &polygons {
+            let binned = BinnedPolygon::new(polygon);
+            let low = polygon
+                .iter()
+                .fold(point(f64::INFINITY, f64::INFINITY), |low, p| {
+                    point(low.x.min(p.x), low.y.min(p.y))
+                });
+            let high = polygon
+                .iter()
+                .fold(point(f64::NEG_INFINITY, f64::NEG_INFINITY), |high, p| {
+                    point(high.x.max(p.x), high.y.max(p.y))
+                });
+            let mut points = vec![];
+            for (index, a) in polygon.iter().enumerate() {
+                let b = polygon[(index + 1) % polygon.len()];
+                points.extend([*a, a.lerp(b, 0.5), a.lerp(b, 0.25)]);
+                for step in [1e-12, -1e-12] {
+                    points.extend([point(a.x + step, a.y), point(a.x, a.y + step)]);
+                }
+                points.extend([
+                    point(a.x, f64::from_bits(a.y.to_bits() + 1)),
+                    point(a.x, a.y.next_down()),
+                ]);
+            }
+            for _ in 0..4_000 {
+                points.push(point(
+                    low.x - 0.5 + (high.x - low.x + 1.0) * unit(),
+                    low.y - 0.5 + (high.y - low.y + 1.0) * unit(),
+                ));
+            }
+            for at in points {
+                let expected = locate_in_polygon(at, polygon);
+                assert_eq!(
+                    binned.locate(at),
+                    expected,
+                    "binned and full walks disagree at {at:?}"
+                );
+                outcomes[expected as usize] += 1;
+            }
+        }
+        assert!(outcomes.iter().all(|count| *count > 0), "{outcomes:?}");
+    }
+
     /// The walk answers as the scan does inside a triangle and on an edge,
     /// and gives up at a vertex, where the scan's lowest incident triangle is
     /// not the edge's, and outside the mesh; the located lookup scans then.

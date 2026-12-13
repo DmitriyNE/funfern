@@ -1644,8 +1644,8 @@ Time-domain FEM-BEM coupling is not planned for the initial implementation.
   `add_vertex` and rebuilt when outgrown. The mesh is unchanged; a full mesh
   at h = 0.02 takes 0.64 s instead of 2.28 on one obstacle and 2.12 instead
   of 3.58 on 32, and the walk never fell back. Left, from the profile after:
-  `region_at`'s polygon test (15%) and the encroachment search over every
-  boundary edge (18%).
+  `region_at`'s polygon test (15%), its outlines' edges binned by height on
+  2026-12-13, and the encroachment search over every boundary edge (18%).
 
 - [x] Narrow what each `ui` submodule touches. `crates/funfern-app/src/ui.rs` was
   2,823 lines over 41 submodules on 2026-11-29, with every test beside the code

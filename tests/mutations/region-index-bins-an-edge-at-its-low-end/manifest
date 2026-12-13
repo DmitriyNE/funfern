@@ -1,0 +1,4 @@
+about: the mesher's region index files each outline edge in the bin of its lower end alone, so a point above it in a later bin misses the edge's crossing and lands in the wrong region
+test: cargo test --release -p funfern-core --lib -- mesh::tests::binned_polygons_locate_points_as_the_full_walk_does
+expect: binned and full walks disagree at
+needs: cpu

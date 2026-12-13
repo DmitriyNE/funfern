@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/mesh.rs
++++ b/crates/funfern-core/src/mesh.rs
+@@ -632,7 +632,7 @@
+         let ranges = polygon
+             .edges
+             .iter()
+-            .map(|[a, b]| (polygon.bin(a.y.min(b.y)), polygon.bin(a.y.max(b.y))))
++            .map(|[a, b]| (polygon.bin(a.y.min(b.y)), polygon.bin(a.y.min(b.y))))
+             .collect::<Vec<_>>();
+         for (first, last) in &ranges {
+             for bin in *first..=*last {

@@ -35944,3 +35944,49 @@ the device.
   each at a cost elsewhere; and Maintenance takes the next step after this
   work, an energy-minimizing hierarchy tried in PyAMG first.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-13 — The mesher locates a region against its outlines' edges binned by height
+
+- **Why.** The last of the preparation's loose ends. `MeshBuilder::region_at`
+  is asked at every refinement and for every finished triangle, and walked
+  each domain outline's every edge, 200 to 642 of them on the gallery's
+  double slit and plasma mirror: sampled natively before the clock's change,
+  1,587 of the slices study's 11,046 samples, the 15 per cent the
+  2026-10-11 profile had left.
+- **Change.** `BinnedPolygon` files an outline's edges by height, each in
+  every bin its closed height range meets, as many bins as edges up to
+  4,096, and a point walks its own bin's edges with `locate_in_polygon`'s
+  step, now `edge_holds_or_crosses` and shared. The bin is monotone in the
+  height, so an edge left out of a point's bin has the point's height
+  outside its own, where the step neither finds the point on it nor flips:
+  the answers are the full walk's exactly. `RegionIndex` holds the domains'
+  binned outlines, built at the first `region_at` and dropped by
+  `push_domain` and `replace_domains`, through which the topology builder
+  and the carve now set domains, and by every move of a vertex. The moves
+  shift free vertices only, which no outline holds, so that last drop is
+  defensive; over the study's preparations the index was built once or
+  twice each.
+- **Results.** The slices study natively, 4 ms slices, three runs each,
+  against 4bf3391: the double slit's remesh 0.04 to 0.025 at 88,087 nodes
+  867 to 886 ms against 916 to 956, its density edit 447 to 454 against 449
+  to 461; the plasma mirror's remesh 796 to 826 against 949 to 962, its
+  edit 305 to 316 against 315 to 318. In Chrome, the `preparation`
+  fixture's acts without workers: the double slit's remesh 1,142 ms in 238
+  frames against 1,224 in 255, its edit 783 in 165 against 772 in 162; the
+  plasma mirror's 1,100 in 211 against 1,282 in 245, and 532 in 105 against
+  555 in 110; with workers the remeshes 1,161 and 1,102 ms against 1,251
+  and 1,312. Natively the fixture's frames part held, the cooperative
+  runner's longest slices 6.1 to 7.8 ms.
+- **Tests.** `binned_polygons_locate_points_as_the_full_walk_does` locates
+  points in a box, a comb of long horizontal teeth on short edges, a star,
+  a slit walked out and back and a polygon of no height, at their vertices,
+  their edges' midpoints and quarters, a hair and an ulp beside each vertex
+  and 4,000 points scattered over and around each, as the full walk does.
+  In test builds every `region_at` checks the index against the full walk,
+  over all 617 of the core's tests.
+- **Mutation** `region-index-bins-an-edge-at-its-low-end`, detected. Left
+  undropped on a vertex move, the index passed the core's tests, the moves
+  touching no outline: no mutation for it.
+- **Docs.** plan.md's 2026-10-11 entry on the mesher's scan, which left
+  `region_at`'s polygon test at 15 per cent, notes it binned.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

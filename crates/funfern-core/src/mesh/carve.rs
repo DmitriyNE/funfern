@@ -687,7 +687,7 @@ impl TopologyCarveJob {
                 let domains = self.cavity_domains()?;
                 self.report.cavities = domains.len();
                 let mut builder = self.builder.take().unwrap();
-                builder.domains = domains;
+                builder.replace_domains(domains);
                 let frozen = builder.frozen_triangles;
                 CarvePhase::Mesh(Box::new(TopologyMeshingJob::resume(
                     self.plan.clone(),

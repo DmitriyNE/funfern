@@ -828,7 +828,7 @@ fn prepare_topology_builder(
         else {
             return Err(MeshError::Topology("topology face has no outer cycle"));
         };
-        builder.domains.push(TriangulationDomain {
+        builder.push_domain(TriangulationDomain {
             region: domain.region,
             outer,
             holes,
