@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/pacing.rs
++++ b/crates/funfern-app/src/ui/pacing.rs
+@@ -781,7 +781,7 @@
+         let used = core::mem::take(&mut self.lent).min(core::mem::take(&mut self.spent));
+         let shared = core::mem::take(&mut self.shared);
+         if learning && let Some(baseline) = self.baseline {
+-            if interval > LEND_LATE * baseline {
++            if false && interval > LEND_LATE * baseline {
+                 // A late frame was not the learned lend's doing where the frame
+                 // lent by the share rule alone, or where its own work would
+                 // have overrun the baseline had it lent that: in Chrome's

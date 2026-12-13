@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/pacing.rs
++++ b/crates/funfern-app/src/ui/pacing.rs
+@@ -788,7 +788,7 @@
+                 // plasma mirror density edit every 16th frame carried 12 ms
+                 // more of the app's own work (2026-12-13).
+                 let busy_shared = interval - idle - (used - shared).max(0.0);
+-                if beyond && busy_shared <= baseline {
++                if beyond {
+                     self.lend = used * LEND_BACKOFF;
+                     if interval <= LEND_MISSED_AT_MOST * baseline
+                         && self.readings_in_time >= LEND_QUIET_READINGS

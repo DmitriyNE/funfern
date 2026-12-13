@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/pacing.rs
++++ b/crates/funfern-app/src/ui/pacing.rs
+@@ -793,7 +793,7 @@
+                     if interval <= LEND_MISSED_AT_MOST * baseline
+                         && self.readings_in_time >= LEND_QUIET_READINGS
+                     {
+-                        self.margin = (self.margin + LEND_MARGIN_STEP).min(LEND_MARGIN_MOST);
++                        self.margin = self.margin.min(LEND_MARGIN_MOST);
+                     }
+                 }
+             } else {

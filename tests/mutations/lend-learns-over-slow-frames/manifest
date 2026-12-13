@@ -1,0 +1,4 @@
+about: the lend learns over a software adapter's frames seconds apart, lending them seconds of the share rule's 500 ms
+test: cargo test --release -p funfern-app --lib -- ui::pacing::tests::where_the_gpu_sets_the_pace_the_frames_lend_what_it_leaves
+expect: 20 s apart lends what the share rule does
+needs: cpu

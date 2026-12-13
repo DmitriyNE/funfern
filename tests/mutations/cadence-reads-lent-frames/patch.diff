@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/pacing.rs
++++ b/crates/funfern-app/src/ui/pacing.rs
+@@ -457,7 +457,7 @@
+     pub(super) fn observe(&mut self, frame_seconds: f64) {
+         let batch = core::mem::take(&mut self.pending_batch);
+         let lent = core::mem::take(&mut self.pending_lent);
+-        if !frame_seconds.is_finite() || frame_seconds <= 0.0 || batch > CADENCE_QUIET_STEPS || lent
++        if !frame_seconds.is_finite() || frame_seconds <= 0.0 || batch > CADENCE_QUIET_STEPS || (lent && false)
+         {
+             return;
+         }

@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/pacing.rs
++++ b/crates/funfern-app/src/ui/pacing.rs
+@@ -754,7 +754,7 @@
+     /// is left of the frame's learned lend, whichever is more.
+     fn lends(&self, rule: Duration) -> Duration {
+         let learned = match self.baseline {
+-            Some(_) if !self.probe => (self.lend - self.spent).max(0.0),
++            Some(_) if !self.probe => self.lend.max(0.0),
+             _ => 0.0,
+         };
+         rule.max(Duration::from_secs_f64(learned))

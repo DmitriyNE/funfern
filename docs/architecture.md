@@ -1823,7 +1823,15 @@ the shorter of the last two such waits, up to 500 ms (`Pacing::frame_lends`).
 Where the GPU sets the pace that time was free, and a software adapter's frames,
 seconds apart with the thread busy about 10 ms, then lend the jobs up to 250
 times their floors; a single long wait, a hidden page or a stall, lends what the
-frame before it did.
+frame before it did. That share settles at a third of the time a frame leaves
+free, and what more there is the frames learn (`FrameLending`): against the
+median interval of recent frames that lent no more than the share, each frame's
+lend moves halfway toward leaving a quarter of that interval idle, a frame the
+lend made late halves it and widens the margin, and one frame in eight lends the
+share alone so that the interval goes on being read. The jobs a frame runs share
+its learned lend, each still lent its share at least, and frames slower than
+50 ms lend the share alone. At 60 Hz that is about 12.5 ms of a 16.7 ms frame
+busy where the share left 7; at 120 Hz on the M1 Max it is the share.
 Refinement can start
 after one estimate. Coarsening requires two consecutive estimates on the same mesh,
 and consumes at most half of one automatic transaction so refinement retains a

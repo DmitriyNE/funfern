@@ -1,0 +1,4 @@
+about: a late frame is learned from as one in time, so a stall's long wait reads as room and the next frame's lend jumps to the most the margin allows
+test: cargo test --release -p funfern-app --lib -- ui::pacing::tests::a_stall_or_a_hidden_page_does_not_make_the_lend_jump
+expect: after a stall, lends
+needs: cpu

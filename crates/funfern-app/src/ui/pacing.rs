@@ -426,9 +426,14 @@ const CADENCE_QUIET_STEPS: u64 = 1;
 /// the budget is still climbing from its floor. If the display genuinely slows,
 /// the batch collapses, the window refills from the floor and the estimate
 /// follows.
+///
+/// A frame that lent a cooperative job past the share rule is no reading
+/// either ([`FrameLending`]): its lend fills time the thread had idle, and
+/// where that tips it past a refresh, its interval is the lend's.
 pub(super) struct DisplayCadence {
     quiet: Vec<f64>,
     pending_batch: u64,
+    pending_lent: bool,
     seconds: f64,
 }
 
@@ -439,6 +444,7 @@ impl DisplayCadence {
         Self {
             quiet: Vec::new(),
             pending_batch: 0,
+            pending_lent: false,
             seconds: 1.0 / 60.0,
         }
     }
@@ -450,7 +456,9 @@ impl DisplayCadence {
     /// mid-handoff - reads as the display alone, which is what it is.
     pub(super) fn observe(&mut self, frame_seconds: f64) {
         let batch = core::mem::take(&mut self.pending_batch);
-        if !frame_seconds.is_finite() || frame_seconds <= 0.0 || batch > CADENCE_QUIET_STEPS {
+        let lent = core::mem::take(&mut self.pending_lent);
+        if !frame_seconds.is_finite() || frame_seconds <= 0.0 || batch > CADENCE_QUIET_STEPS || lent
+        {
             return;
         }
         if self.quiet.len() == CADENCE_WINDOW {
@@ -465,6 +473,11 @@ impl DisplayCadence {
     /// Record what the frame in progress asked the solver for.
     pub(super) fn record_batch(&mut self, steps: u64) {
         self.pending_batch = self.pending_batch.saturating_add(steps);
+    }
+
+    /// Record that the frame whose timing comes next lent past the share rule.
+    pub(super) fn record_lent(&mut self) {
+        self.pending_lent = true;
     }
 
     /// The display's frame interval in seconds.
@@ -596,9 +609,13 @@ pub(super) fn speed_short(measured: f64, target: f64, was_short: bool) -> bool {
 }
 
 /// The share of the thread's wait between frames that a cooperative job may
-/// take of the next. Taking it lengthens the wait's work and shortens the
-/// next wait, so where the GPU sets the pace the job settles at a third of
-/// the time the thread had free.
+/// take of the next: the share rule. Taking it lengthens the wait's work and
+/// shortens the next wait, so where the GPU or the display sets the pace the
+/// job settles at a third of the time the thread had free, and a share past
+/// one would ring rather than settle. At 60 Hz, in Chrome and natively in Low
+/// Power Mode, a preparation's frames on the M1 Max kept the thread busy 7 ms
+/// of their 16.7, 4.7 to 4.8 of it lent, and none was late (2026-12-13):
+/// what more the frames have to lend is learned ([`FrameLending`]).
 const IDLE_SHARE: f64 = 0.5;
 
 /// The most a frame lends a cooperative job. A wait the GPU did not set, a
@@ -609,6 +626,214 @@ const IDLE_SHARE: f64 = 0.5;
 /// 4 s of solving, to 20 minutes and more: `preparation` ran out of its act's
 /// time in Supersede. At 500 ms that solve takes some eight frames.
 const LENT_AT_MOST: Duration = Duration::from_millis(500);
+
+/// How many intervals of frames that lent no more than the share rule the
+/// learned lend measures against, their median ([`FrameLending`]). After a
+/// late frame Chrome's next frames come early, 9 to 14 ms apart at 60 Hz,
+/// and the second shortest of seven, read where one of those fell, took the
+/// baseline to 12 ms (2026-12-13). The median passes over three of them, or
+/// three stalls, and follows a display gone faster or slower within four
+/// readings.
+const LEND_BASELINE_WINDOW: usize = 7;
+
+/// The readings the frames need before they lend past the share rule.
+const LEND_BASELINE_LEAST: usize = 3;
+
+/// The longest baseline the lend learns over, in seconds. Slower frames, a
+/// software adapter's seconds apart or a hidden page's, lend by the share
+/// rule alone, which was made for them.
+const LEND_BASELINE_MOST: f64 = 0.05;
+
+/// One frame in this many lends by the share rule alone while the lend
+/// learns, so the baseline goes on being read: a display that could go
+/// faster than the lend lets it shows in those frames.
+const LEND_PROBE_EVERY: u32 = 8;
+
+/// An interval past this many baselines is a late frame, a refresh missed.
+const LEND_LATE: f64 = 1.5;
+
+/// A late frame past this many baselines is a stall or a hidden page rather
+/// than a refresh or two the lend missed: the lend backs off, and the margin
+/// stays where it was.
+const LEND_MISSED_AT_MOST: f64 = 2.5;
+
+/// Readings in time a late frame needs behind it to widen the margin. Where
+/// the share rule's own frames are late too, the GPU's doing or the display's,
+/// a wider margin would not have kept the frame in time: natively at 120 Hz a
+/// handoff's stationary flux ran frames busy 5 to 7 ms on the thread and 15 to
+/// 18 ms apart, and widened the margin to 0.5 (2026-12-13).
+const LEND_QUIET_READINGS: u32 = 32;
+
+/// How far a frame's lend moves toward leaving its margin idle, as a share of
+/// the way. All of it would ring: the lend lengthens the frame's work and
+/// shortens the next wait one for one, as the share rule's does.
+const LEND_GAIN: f64 = 0.5;
+
+/// What a late frame's lend keeps of what its jobs used.
+const LEND_BACKOFF: f64 = 0.5;
+
+/// The share of the baseline the lend leaves the thread idle: where it starts
+/// and narrows back to, its widest, how far a late frame widens it and how
+/// far a frame in time narrows it. A quarter of 16.7 ms is 4.2, past the
+/// longest unit a preparation runs, the outgoing modes' 3.1 to 3.8 ms at
+/// 88,000 nodes (2026-12-06). Narrowing a widening takes some 500 frames in
+/// time, so a device whose frames carry a cost the thread cannot see, a
+/// browser's own work between them, misses a frame that seldom while its
+/// margin finds that cost.
+const LEND_MARGIN_START: f64 = 0.25;
+const LEND_MARGIN_MOST: f64 = 0.5;
+const LEND_MARGIN_STEP: f64 = 0.05;
+const LEND_MARGIN_RELAX: f64 = 0.0001;
+
+/// What the frames lend the cooperative jobs past the share rule, learned
+/// from how the frames keep time rather than from what a display is assumed
+/// to do: any refresh, a browser's frames, or the GPU's pace.
+///
+/// Each frame's interval is measured against the baseline, the median of the
+/// last [`LEND_BASELINE_WINDOW`] intervals of frames that lent no more than
+/// the share rule, which is what the frames reach without the learned lend.
+/// While a frame keeps to it, the next frame's lend moves [`LEND_GAIN`] of
+/// the way toward leaving the thread a margin of the baseline idle. A frame
+/// the lend made late, past [`LEND_LATE`] baselines, halves the lend and,
+/// short of a stall ([`LEND_MISSED_AT_MOST`]) and where the share rule's own
+/// frames keep time ([`LEND_QUIET_READINGS`]), widens the margin; frames in
+/// time narrow it back. Without the late frame rule a lend past the refresh
+/// would read as room, its missed refresh a longer wait. One frame in
+/// [`LEND_PROBE_EVERY`] lends by the share rule alone, so the baseline goes
+/// on being read while the lend learns.
+///
+/// The jobs a frame runs share its lend, and each is lent at least what the
+/// share rule gives it, so no job is lent less than before. Frames slower
+/// than [`LEND_BASELINE_MOST`] lend by the share rule alone.
+pub(super) struct FrameLending {
+    /// The frame's learned lend, in seconds.
+    lend: f64,
+    /// The share of the baseline the lend leaves the thread idle.
+    margin: f64,
+    /// Intervals of frames that lent no more than the share rule, in seconds,
+    /// and the baseline they give when it is one to learn over.
+    readings: VecDeque<f64>,
+    baseline: Option<f64>,
+    /// Frames in a row that lent past the share rule, and readings in a row
+    /// in time.
+    beyond_in_a_row: u32,
+    readings_in_time: u32,
+    /// Whether this frame lends by the share rule alone, to read the baseline.
+    probe: bool,
+    /// What this frame's jobs were lent and used, and what the share rule
+    /// alone would have lent them, in seconds; whether any was lent past the
+    /// share rule, and whether any was lent while the lend learns.
+    lent: f64,
+    spent: f64,
+    shared: f64,
+    beyond: bool,
+    learning: bool,
+}
+
+impl Default for FrameLending {
+    fn default() -> Self {
+        Self {
+            lend: 0.0,
+            margin: LEND_MARGIN_START,
+            readings: VecDeque::with_capacity(LEND_BASELINE_WINDOW),
+            baseline: None,
+            beyond_in_a_row: 0,
+            readings_in_time: u32::MAX,
+            probe: false,
+            lent: 0.0,
+            spent: 0.0,
+            shared: 0.0,
+            beyond: false,
+            learning: false,
+        }
+    }
+}
+
+impl FrameLending {
+    /// What a job is lent where the share rule gives it `rule`: that, or what
+    /// is left of the frame's learned lend, whichever is more.
+    fn lends(&self, rule: Duration) -> Duration {
+        let learned = match self.baseline {
+            Some(_) if !self.probe => (self.lend - self.spent).max(0.0),
+            _ => 0.0,
+        };
+        rule.max(Duration::from_secs_f64(learned))
+    }
+
+    /// Books a job that ran this frame, lent `lent` where the share rule gave
+    /// it `rule`, and spending `spent`.
+    fn book(&mut self, rule: Duration, lent: Duration, spent: Duration) {
+        self.beyond |= lent > rule;
+        self.learning |= self.baseline.is_some() && !self.probe;
+        self.lent += lent.as_secs_f64();
+        self.spent += spent.as_secs_f64();
+        self.shared += rule.as_secs_f64();
+    }
+
+    /// Learns from the frame that ended, `interval` seconds after it began and
+    /// `idle` after its work did. Whether it lent past the share rule, and so
+    /// is no reading of the display.
+    fn frame_ended(&mut self, interval: f64, idle: f64) -> bool {
+        let beyond = core::mem::take(&mut self.beyond);
+        let learning = core::mem::take(&mut self.learning);
+        // A job that finished early left some of its lend unused, and a unit
+        // that ran past its lend is the margin's to absorb.
+        let used = core::mem::take(&mut self.lent).min(core::mem::take(&mut self.spent));
+        let shared = core::mem::take(&mut self.shared);
+        if learning && let Some(baseline) = self.baseline {
+            if interval > LEND_LATE * baseline {
+                // A late frame was not the learned lend's doing where the frame
+                // lent by the share rule alone, or where its own work would
+                // have overrun the baseline had it lent that: in Chrome's
+                // plasma mirror density edit every 16th frame carried 12 ms
+                // more of the app's own work (2026-12-13).
+                let busy_shared = interval - idle - (used - shared).max(0.0);
+                if beyond && busy_shared <= baseline {
+                    self.lend = used * LEND_BACKOFF;
+                    if interval <= LEND_MISSED_AT_MOST * baseline
+                        && self.readings_in_time >= LEND_QUIET_READINGS
+                    {
+                        self.margin = (self.margin + LEND_MARGIN_STEP).min(LEND_MARGIN_MOST);
+                    }
+                }
+            } else {
+                self.lend = used + LEND_GAIN * (idle - self.margin * baseline);
+                self.margin = (self.margin - LEND_MARGIN_RELAX).max(LEND_MARGIN_START);
+            }
+            self.lend = self.lend.clamp(0.0, (1.0 - self.margin) * baseline);
+        }
+        if beyond {
+            self.beyond_in_a_row += 1;
+        } else {
+            self.read(interval);
+            self.beyond_in_a_row = 0;
+        }
+        self.probe = self.beyond_in_a_row + 1 >= LEND_PROBE_EVERY;
+        beyond
+    }
+
+    /// Takes the interval of a frame that lent no more than the share rule.
+    fn read(&mut self, interval: f64) {
+        if !interval.is_finite() || interval <= 0.0 {
+            return;
+        }
+        if self.readings.len() == LEND_BASELINE_WINDOW {
+            self.readings.pop_front();
+        }
+        self.readings.push_back(interval);
+        self.readings_in_time = match self.baseline {
+            Some(baseline) if interval > LEND_LATE * baseline => 0,
+            _ => self.readings_in_time.saturating_add(1),
+        };
+        self.baseline = (self.readings.len() >= LEND_BASELINE_LEAST)
+            .then(|| {
+                let mut sorted: Vec<f64> = self.readings.iter().copied().collect();
+                sorted.sort_by(f64::total_cmp);
+                sorted[sorted.len() / 2]
+            })
+            .filter(|baseline| *baseline <= LEND_BASELINE_MOST);
+    }
+}
 
 /// How the frames and the solver's steps are paced, and what was measured of
 /// them: the batch a frame asks for, the display's cadence, the speed and
@@ -665,6 +890,9 @@ pub(super) struct Pacing {
     pub(super) frame_work_ended: Option<Instant>,
     pub(super) frame_idle: Duration,
     pub(super) previous_frame_idle: Duration,
+    /// When this frame began, and what the frames lend past the share rule.
+    pub(super) frame_began: Option<Instant>,
+    pub(super) lending: FrameLending,
 }
 
 impl Default for Pacing {
@@ -689,18 +917,41 @@ impl Default for Pacing {
             frame_work_ended: None,
             frame_idle: Duration::ZERO,
             previous_frame_idle: Duration::ZERO,
+            frame_began: None,
+            lending: FrameLending::default(),
         }
     }
 }
 
 impl Pacing {
     /// Marks the frame's start: how long the thread waited since the last
-    /// frame's work ended, and kept, how long it waited before that.
+    /// frame's work ended, and kept, how long it waited before that. The last
+    /// frame's interval and wait teach the lend, and one that lent past the
+    /// share rule is no reading of the display: its lend may have slowed it.
     pub(super) fn begin_frame(&mut self) {
-        self.previous_frame_idle = self.frame_idle;
-        self.frame_idle = self
+        let now = Instant::now();
+        let idle = self
             .frame_work_ended
-            .map_or(Duration::ZERO, |ended| ended.elapsed());
+            .map_or(Duration::ZERO, |ended| now.saturating_duration_since(ended));
+        let interval = self
+            .frame_began
+            .replace(now)
+            .map(|began| now.saturating_duration_since(began));
+        self.frame_began_after(interval, idle);
+    }
+
+    /// A frame's start, `interval` after the last one's, if there was one,
+    /// and `idle` after its work ended.
+    fn frame_began_after(&mut self, interval: Option<Duration>, idle: Duration) {
+        self.previous_frame_idle = self.frame_idle;
+        self.frame_idle = idle;
+        if let Some(interval) = interval
+            && self
+                .lending
+                .frame_ended(interval.as_secs_f64(), idle.as_secs_f64())
+        {
+            self.display_cadence.record_lent();
+        }
     }
 
     /// Marks the end of the frame's work on this thread.
@@ -708,9 +959,9 @@ impl Pacing {
         self.frame_work_ended = Some(Instant::now());
     }
 
-    /// What this frame lends a cooperative job whose own budget is `floor`:
-    /// that, or [`IDLE_SHARE`] of the time the thread waited before the
-    /// frame began or before the last one, whichever is shorter, up to
+    /// The share rule's lend to a cooperative job whose own budget is
+    /// `floor`: that, or [`IDLE_SHARE`] of the time the thread waited before
+    /// the frame began or before the last one, whichever is shorter, up to
     /// [`LENT_AT_MOST`]. Where the frames wait on the GPU, the thread's work
     /// takes none of their time. On SwiftShader, without the worker pool, a
     /// frame kept the main thread busy about 10 ms and came seconds after the
@@ -719,9 +970,26 @@ impl Pacing {
     /// is a pace the frames keep: one long wait after a short one, a hidden
     /// page or a stall, lends what the short one did. At 60 frames a second
     /// the waits lend about what the floors do.
-    pub(super) fn frame_lends(&self, floor: std::time::Duration) -> std::time::Duration {
+    fn share_rule(&self, floor: Duration) -> Duration {
         let steady = self.frame_idle.min(self.previous_frame_idle);
         floor.max(steady.mul_f64(IDLE_SHARE).min(LENT_AT_MOST))
+    }
+
+    /// What this frame lends a cooperative job whose own budget is `floor`:
+    /// what the share rule gives it ([`Pacing::share_rule`]), or what is left
+    /// of the frame's learned lend, which the jobs a frame runs share
+    /// ([`FrameLending`]), whichever is more.
+    pub(super) fn frame_lends(&self, floor: Duration) -> Duration {
+        self.lending.lends(self.share_rule(floor))
+    }
+
+    /// Books a cooperative job that ran this frame, lent against `floor`, and
+    /// what it spent. Called once the job's slice ends, before another job is
+    /// lent, so that the lend is the one the job had.
+    pub(super) fn frame_spent(&mut self, floor: Duration, spent: Duration) {
+        let rule = self.share_rule(floor);
+        let lent = self.lending.lends(rule);
+        self.lending.book(rule, lent, spent);
     }
 
     pub(super) fn accumulate_step_rate(&mut self, generation: u64, completed: u64, elapsed: f64) {
@@ -1700,5 +1968,440 @@ mod tests {
         assert!(!short);
         assert!(speed_short(0.079, target, true));
         assert!(!speed_short(0.079, target, false));
+    }
+
+    /// The floors the app lends its cooperative jobs: a preparation's, and
+    /// the stationary flux's and the AMR estimate's.
+    const PREPARATION: Duration = Duration::from_millis(4);
+    const COOPERATIVE: Duration = Duration::from_millis(2);
+
+    /// A main thread under vsync with cooperative jobs to lend to, in seconds:
+    /// its own work a frame, `other`; a cost between frames it cannot see,
+    /// `hidden`, a browser's own work; the jobs' units, `unit`; the display's
+    /// `refresh`; and the least interval the GPU allows, `gpu`. A frame takes
+    /// whole refreshes, and a missed one is paid at once.
+    #[derive(Clone, Copy)]
+    struct Thread {
+        refresh: f64,
+        other: f64,
+        hidden: f64,
+        unit: f64,
+        gpu: f64,
+    }
+
+    impl Thread {
+        fn at(hertz: f64, other_ms: f64) -> Self {
+            Self {
+                refresh: 1.0 / hertz,
+                other: other_ms * 1.0e-3,
+                hidden: 0.0,
+                unit: 0.2e-3,
+                gpu: 0.0,
+            }
+        }
+
+        /// What a job lent `lent` spends: units until the lend has passed,
+        /// one at least.
+        fn spends(&self, lent: Duration) -> f64 {
+            (lent.as_secs_f64() / self.unit - 1.0e-6).ceil().max(1.0) * self.unit
+        }
+
+        /// The interval of a frame whose jobs spent `spent`, and the thread's
+        /// wait after its work.
+        fn frame(&self, spent: f64) -> (f64, f64) {
+            let busy = self.other + spent;
+            let refreshes = ((busy + self.hidden).max(self.gpu) / self.refresh - 1.0e-6)
+                .ceil()
+                .max(1.0);
+            let interval = refreshes * self.refresh;
+            (interval, interval - busy)
+        }
+    }
+
+    /// A frame of [`lend_frames`]: what each job spent, the interval, and
+    /// whether it was late, past 1.5 of the intervals the thread takes with
+    /// no job.
+    struct LentFrame {
+        spent: Vec<f64>,
+        interval: f64,
+        late: bool,
+    }
+
+    /// Runs `frames` frames, each lending to the jobs `jobs(frame)` names by
+    /// their floors on the thread `thread(frame)`: through the learned lend
+    /// where `learned`, and otherwise the share rule alone, as before it.
+    fn lend_frames(
+        pacing: &mut Pacing,
+        frames: usize,
+        jobs: impl Fn(usize) -> Vec<Duration>,
+        thread: impl Fn(usize) -> Thread,
+        learned: bool,
+    ) -> Vec<LentFrame> {
+        let mut run = Vec::with_capacity(frames);
+        let mut last: Option<(f64, f64)> = None;
+        for frame in 0..frames {
+            let interval = last.map(|(interval, _)| Duration::from_secs_f64(interval));
+            let idle = last.map_or(Duration::ZERO, |(_, idle)| Duration::from_secs_f64(idle));
+            pacing.frame_began_after(interval, idle);
+            if let Some(interval) = interval {
+                pacing.display_cadence.observe(interval.as_secs_f64());
+            }
+            let thread = thread(frame);
+            let mut spent = Vec::new();
+            for floor in jobs(frame) {
+                let lent = if learned {
+                    pacing.frame_lends(floor)
+                } else {
+                    pacing.share_rule(floor)
+                };
+                let used = thread.spends(lent);
+                if learned {
+                    pacing.frame_spent(floor, Duration::from_secs_f64(used));
+                }
+                spent.push(used);
+            }
+            let (interval, idle) = thread.frame(spent.iter().sum());
+            last = Some((interval, idle));
+            run.push(LentFrame {
+                late: interval > 1.5 * thread.frame(0.0).0,
+                spent,
+                interval,
+            });
+        }
+        run
+    }
+
+    /// The seconds the jobs spent over `frames`.
+    fn work(frames: &[LentFrame]) -> f64 {
+        frames.iter().flat_map(|frame| frame.spent.iter()).sum()
+    }
+
+    /// The share rule settles at a third of what a frame leaves idle: 4.8 ms
+    /// of a 60 Hz frame whose own work takes 2.2, as measured in Chrome and
+    /// natively in Low Power Mode (2026-12-13). The learned lend leaves a
+    /// quarter of the refresh idle instead, twice the work a frame, and no
+    /// frame is late. At 120 and 144 Hz, where the frames have no time to
+    /// spare, and on a thread already busy most of a 60 Hz frame, it lends
+    /// what the share rule does, frame for frame.
+    #[test]
+    fn the_frames_learn_to_lend_what_the_display_leaves_idle() {
+        let preparing = |_| vec![PREPARATION];
+        let display = Thread::at(60.0, 2.2);
+        let learned = lend_frames(&mut Pacing::default(), 600, preparing, |_| display, true);
+        let shared = lend_frames(&mut Pacing::default(), 600, preparing, |_| display, false);
+        let (learned, shared) = (&learned[60..], &shared[60..]);
+        assert!(
+            work(learned) > 1.8 * work(shared),
+            "the learned lend spent {:.2} s against the share rule's {:.2}",
+            work(learned),
+            work(shared)
+        );
+        assert!(learned.iter().all(|frame| !frame.late), "no frame is late");
+        let mut lent: Vec<f64> = learned.iter().map(|frame| frame.spent[0]).collect();
+        lent.sort_by(f64::total_cmp);
+        let median = lent[lent.len() / 2];
+        assert!(
+            (9.8e-3..10.8e-3).contains(&median),
+            "a quarter of 16.7 ms left idle lends about 10.3, not {:.2} ms",
+            median * 1.0e3
+        );
+
+        for (hertz, other) in [(120.0, 3.0), (144.0, 2.0), (60.0, 12.0)] {
+            let display = Thread::at(hertz, other);
+            let learned = lend_frames(&mut Pacing::default(), 300, preparing, |_| display, true);
+            let shared = lend_frames(&mut Pacing::default(), 300, preparing, |_| display, false);
+            for (frame, (learned, shared)) in learned.iter().zip(&shared).enumerate() {
+                assert_eq!(
+                    learned.spent, shared.spent,
+                    "at {hertz} Hz with {other} ms of the thread's own, frame {frame} lends what \
+                     the share rule does"
+                );
+                assert!(!learned.late, "at {hertz} Hz frame {frame} is late");
+            }
+        }
+    }
+
+    /// A browser's work between frames is time the thread reads as its wait,
+    /// and frames that lend it miss their refresh. Each miss widens the
+    /// margin until the frames keep time, and narrowing it back costs a late
+    /// frame in some 500. Here 6 ms of each 16.7 go unseen: the share rule
+    /// keeps time, and the learned lend still does a third more work again,
+    /// at most six frames late in 2,000.
+    #[test]
+    fn a_cost_the_thread_cannot_see_widens_the_margin_until_frames_keep_time() {
+        let preparing = |_| vec![PREPARATION];
+        let browser = Thread {
+            hidden: 6.0e-3,
+            ..Thread::at(60.0, 2.2)
+        };
+        let learned = lend_frames(&mut Pacing::default(), 2100, preparing, |_| browser, true);
+        let shared = lend_frames(&mut Pacing::default(), 2100, preparing, |_| browser, false);
+        let late = learned[100..].iter().filter(|frame| frame.late).count();
+        assert!(
+            late <= 6,
+            "{late} late frames of 2,000 once the margin found the cost"
+        );
+        assert!(
+            shared.iter().all(|frame| !frame.late),
+            "the share rule keeps time"
+        );
+        assert!(
+            work(&learned[100..]) > 1.3 * work(&shared[100..]),
+            "the learned lend spent {:.2} s against the share rule's {:.2}",
+            work(&learned[100..]),
+            work(&shared[100..])
+        );
+    }
+
+    /// A frame whose own work overruns the refresh, every 16th here with 12 ms
+    /// more on the thread, as in Chrome's plasma mirror density edit
+    /// (2026-12-13), is late under the share rule too. It neither widens the
+    /// margin nor cuts the lend: the frames between still lend almost twice
+    /// the share rule's, and no frame more is late.
+    #[test]
+    fn a_frame_its_own_work_made_late_leaves_the_lend_as_it_was() {
+        let preparing = |_| vec![PREPARATION];
+        let thread =
+            |frame: usize| Thread::at(60.0, if frame.is_multiple_of(16) { 14.2 } else { 2.2 });
+        let mut pacing = Pacing::default();
+        let learned = lend_frames(&mut pacing, 1000, preparing, thread, true);
+        let shared = lend_frames(&mut Pacing::default(), 1000, preparing, thread, false);
+        assert_eq!(
+            pacing.lending.margin, LEND_MARGIN_START,
+            "a frame its own work made late widened the margin"
+        );
+        let late = |frames: &[LentFrame]| frames.iter().filter(|frame| frame.late).count();
+        assert_eq!(
+            late(&learned[60..]),
+            late(&shared[60..]),
+            "late frames against the share rule's"
+        );
+        assert!(
+            work(&learned[60..]) > 1.7 * work(&shared[60..]),
+            "the learned lend spent {:.2} s against the share rule's {:.2}",
+            work(&learned[60..]),
+            work(&shared[60..])
+        );
+    }
+
+    /// Where the GPU makes a frame in three late, the share rule's frames are
+    /// late as often, and a wider margin would keep none of them in time: the
+    /// margin stays where it started, and the lend adds no late frame.
+    #[test]
+    fn lateness_the_share_rule_meets_too_does_not_widen_the_margin() {
+        let preparing = |_| vec![PREPARATION];
+        let thread = |frame: usize| Thread {
+            gpu: if frame.is_multiple_of(3) { 0.02 } else { 0.0 },
+            ..Thread::at(60.0, 2.2)
+        };
+        let mut pacing = Pacing::default();
+        let learned = lend_frames(&mut pacing, 1000, preparing, thread, true);
+        let shared = lend_frames(&mut Pacing::default(), 1000, preparing, thread, false);
+        assert_eq!(
+            pacing.lending.margin, LEND_MARGIN_START,
+            "lateness the share rule meets too widened the margin"
+        );
+        let late = |frames: &[LentFrame]| frames.iter().filter(|frame| frame.late).count();
+        assert_eq!(
+            late(&learned[60..]),
+            late(&shared[60..]),
+            "late frames against the share rule's"
+        );
+        assert!(
+            work(&learned[60..]) > 1.3 * work(&shared[60..]),
+            "the learned lend spent {:.2} s against the share rule's {:.2}",
+            work(&learned[60..]),
+            work(&shared[60..])
+        );
+    }
+
+    /// A stall is a long wait, and a hidden page's frames a second apart are
+    /// long waits too: neither reads as room. The frames after a stall lend
+    /// no more than the frames before it, and are back where they were
+    /// within a second. Once a hidden page shows again the lend is back
+    /// within a few dozen frames, none of them late past the first three,
+    /// which the share rule lends from the hidden frames' waits.
+    #[test]
+    fn a_stall_or_a_hidden_page_does_not_make_the_lend_jump() {
+        let display = Thread::at(60.0, 2.2);
+        let stall = Thread {
+            gpu: 0.1,
+            ..display
+        };
+        let hidden = Thread {
+            gpu: 1.0,
+            ..display
+        };
+        let mut pacing = Pacing::default();
+        let frames = lend_frames(
+            &mut pacing,
+            400,
+            |_| vec![PREPARATION],
+            |frame| match frame {
+                120 => stall,
+                200..230 => hidden,
+                _ => display,
+            },
+            true,
+        );
+        let settled = frames[100..120]
+            .iter()
+            .map(|frame| frame.spent[0])
+            .fold(0.0, f64::max);
+        assert!(settled > 9.8e-3, "settled at {:.2} ms", settled * 1.0e3);
+        for (frame, lent) in frames.iter().enumerate().take(200).skip(121) {
+            assert!(
+                lent.spent[0] <= settled + 1.0e-9,
+                "frame {frame}, after a stall, lends {:.2} ms against {:.2} before it",
+                lent.spent[0] * 1.0e3,
+                settled * 1.0e3
+            );
+        }
+        let recovered = frames[180..200]
+            .iter()
+            .map(|frame| frame.spent[0])
+            .fold(0.0, f64::max);
+        assert!(
+            recovered > settled - 0.5e-3,
+            "after a stall the lend is back at {:.2} ms",
+            recovered * 1.0e3
+        );
+        for (frame, lent) in frames.iter().enumerate().skip(233) {
+            assert!(!lent.late, "frame {frame}, shown again, is late");
+        }
+        let shown = frames[300..]
+            .iter()
+            .map(|frame| frame.spent[0])
+            .fold(0.0, f64::max);
+        assert!(
+            shown > settled - 0.5e-3,
+            "shown again the lend is back at {:.2} ms against {:.2}",
+            shown * 1.0e3,
+            settled * 1.0e3
+        );
+    }
+
+    /// Where the GPU holds a 120 Hz display at 60, the thread's time is free
+    /// to lend up to what the GPU leaves, and no frame is later for it. A
+    /// software adapter's frames, 20 s apart on CI's SwiftShader without the
+    /// worker pool, lend by the share rule alone, its 500 ms.
+    #[test]
+    fn where_the_gpu_sets_the_pace_the_frames_lend_what_it_leaves() {
+        let preparing = |_| vec![PREPARATION];
+        let paced = Thread {
+            gpu: 1.0 / 60.0,
+            ..Thread::at(120.0, 3.0)
+        };
+        let learned = lend_frames(&mut Pacing::default(), 400, preparing, |_| paced, true);
+        let shared = lend_frames(&mut Pacing::default(), 400, preparing, |_| paced, false);
+        for (frame, lent) in learned.iter().enumerate().skip(60) {
+            assert!(
+                lent.interval <= 1.0 / 60.0 + 1.0e-9,
+                "frame {frame} took {:.1} ms",
+                lent.interval * 1.0e3
+            );
+        }
+        assert!(
+            work(&learned[60..]) > 1.6 * work(&shared[60..]),
+            "the learned lend spent {:.2} s against the share rule's {:.2}",
+            work(&learned[60..]),
+            work(&shared[60..])
+        );
+
+        let software = Thread {
+            gpu: 20.0,
+            ..Thread::at(60.0, 10.0)
+        };
+        let learned = lend_frames(&mut Pacing::default(), 30, preparing, |_| software, true);
+        let shared = lend_frames(&mut Pacing::default(), 30, preparing, |_| software, false);
+        for (frame, (learned, shared)) in learned.iter().zip(&shared).enumerate() {
+            assert_eq!(
+                learned.spent, shared.spent,
+                "frame {frame} 20 s apart lends what the share rule does"
+            );
+        }
+        assert!(shared[5].spent[0] >= 0.5, "the share rule lends its 500 ms");
+    }
+
+    /// A display that goes from 60 Hz to 120, as ProMotion does, leaves the
+    /// learned lend's frames at 60, in time against a baseline read at 60.
+    /// The frames that lend by the share rule alone run at 120, and within a
+    /// few of them the lend is back down and the frames at 120.
+    #[test]
+    fn a_display_that_could_go_faster_is_found_by_the_frames_that_lend_less() {
+        let frames = lend_frames(
+            &mut Pacing::default(),
+            400,
+            |_| vec![PREPARATION],
+            |frame| Thread::at(if frame < 200 { 60.0 } else { 120.0 }, 2.2),
+            true,
+        );
+        let fast = frames[240..]
+            .iter()
+            .filter(|frame| (frame.interval - 1.0 / 120.0).abs() < 1.0e-9)
+            .count();
+        assert!(
+            fast >= 150,
+            "{fast} of 160 frames at 120 Hz once the display went faster"
+        );
+    }
+
+    /// Two jobs in one frame share its learned lend rather than take it
+    /// each: a frame running both lends the second what the share rule gives
+    /// it and keeps time, where every other frame runs one job.
+    #[test]
+    fn the_jobs_a_frame_runs_share_its_learned_lend() {
+        let jobs = |frame: usize| {
+            if frame.is_multiple_of(2) {
+                vec![PREPARATION, COOPERATIVE]
+            } else {
+                vec![PREPARATION]
+            }
+        };
+        let display = Thread::at(60.0, 2.2);
+        let learned = lend_frames(&mut Pacing::default(), 600, jobs, |_| display, true);
+        let shared = lend_frames(&mut Pacing::default(), 600, jobs, |_| display, false);
+        let late = learned[60..].iter().filter(|frame| frame.late).count();
+        assert_eq!(late, 0, "{late} late frames lending two jobs");
+        for (frame, lent) in learned.iter().enumerate().skip(60) {
+            if let [_, second] = lent.spent[..] {
+                assert!(
+                    second >= COOPERATIVE.as_secs_f64() - 1.0e-9,
+                    "frame {frame} lent the second job {:.2} ms",
+                    second * 1.0e3
+                );
+            }
+        }
+        assert!(
+            work(&learned[60..]) > 1.6 * work(&shared[60..]),
+            "the learned lend spent {:.2} s against the share rule's {:.2}",
+            work(&learned[60..]),
+            work(&shared[60..])
+        );
+    }
+
+    /// A frame that lent past the share rule is no reading of the display,
+    /// and the frame after it, lending nothing, is one.
+    #[test]
+    fn a_frame_lent_past_the_share_rule_is_no_reading_of_the_display() {
+        let ms = Duration::from_millis;
+        let mut pacing = Pacing::default();
+        for _ in 0..4 {
+            pacing.frame_began_after(Some(ms(17)), ms(10));
+        }
+        pacing.lending.lend = 0.012;
+        let lent = pacing.frame_lends(PREPARATION);
+        assert!(lent > pacing.share_rule(PREPARATION), "lent {lent:?}");
+        pacing.frame_spent(PREPARATION, lent);
+        pacing.frame_began_after(Some(ms(50)), ms(1));
+        pacing.display_cadence.observe(0.05);
+        assert_eq!(
+            pacing.display_cadence.seconds(),
+            1.0 / 60.0,
+            "a frame lent past the share rule is no reading of the display"
+        );
+        pacing.frame_began_after(Some(ms(50)), ms(40));
+        pacing.display_cadence.observe(0.05);
+        assert_eq!(pacing.display_cadence.seconds(), 0.05);
     }
 }

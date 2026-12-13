@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/pacing.rs
++++ b/crates/funfern-app/src/ui/pacing.rs
+@@ -642,7 +642,7 @@
+ /// The longest baseline the lend learns over, in seconds. Slower frames, a
+ /// software adapter's seconds apart or a hidden page's, lend by the share
+ /// rule alone, which was made for them.
+-const LEND_BASELINE_MOST: f64 = 0.05;
++const LEND_BASELINE_MOST: f64 = f64::INFINITY;
+ 
+ /// One frame in this many lends by the share rule alone while the lend
+ /// learns, so the baseline goes on being read: a display that could go

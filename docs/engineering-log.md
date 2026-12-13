@@ -36026,3 +36026,86 @@ the device.
   solve's counts on 85,826 nodes. `experiments/flux-multigrid/README.md`
   holds the method, the tables and how to run it.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-14 — The frames learn what more they have to lend the cooperative jobs
+
+- **Why.** Without workers, at 60 Hz, a preparation's frames on the M1 Max
+  kept the main thread busy 7 ms of their 16.7 and none was late, in Chrome
+  and natively in Low Power Mode alike (2026-12-13). The share rule lends
+  half the thread's wait, which the lend itself shortens, so it settles at
+  a third of the free time, 4.7 to 4.8 ms, and no share can take more than
+  half: past one it rings. The double slit's large remesh came to rest in
+  9.3 s in Chrome in Low Power Mode, 7.1 in Chrome, 6.9 natively in Low
+  Power Mode. The lend had to find the room on any device, not this one.
+- **Change.** `FrameLending`, in `pacing.rs`. A frame's interval is
+  measured against the baseline, the median of the last seven intervals of
+  frames that lent no more than the share rule: what the frames reach
+  without the learned lend, the refresh's or the GPU's pace. While a frame
+  keeps to it, the next frame's lend moves halfway toward leaving a margin
+  of the baseline idle, a quarter to start. A frame the lend made late,
+  past 1.5 baselines, halves the lend and widens the margin by 0.05, to 0.5
+  at most, which frames in time narrow back by 0.0001 each; a stall past
+  2.5 baselines does not widen it, nor a late frame whose own work would
+  have overrun under the share rule, nor one where the share rule's own
+  frames were late within the last 32 readings. One frame in eight lends
+  by the share rule alone, so that the baseline goes on being read, and
+  frames slower than 50 ms lend by it alone. The jobs a frame runs share
+  its learned lend, each lent the share rule's at least: the preparation,
+  the pack, the stationary flux and the AMR's mesh and indicator jobs book
+  what they spent (`Pacing::frame_spent`). A frame that lent past the share
+  rule is no reading of `DisplayCadence`.
+- **Results.** The `preparation` fixture's frames part without workers,
+  every frame's row printed, against the same runs before (2026-12-13).
+  The double slit's large remesh and density edit: in Chrome 118 and 78
+  frames of preparation against 241 and 159, packs 43 and 45 against 84
+  and 90, the stationary flux 57 and 55 against 91 and 98, at rest in 3.8
+  and 3.1 s against 7.1 and 5.9; in Chrome in Low Power Mode 150 and 104
+  against 293 and 205, 4.8 and 4.3 s against 9.3 and 7.9; natively in Low
+  Power Mode, at 60 Hz, 109 and 70 against 215 and 137, 3.7 and 3.0 s
+  against 6.9 and 5.6. The frames are busy 12 to 12.8 ms and leave 4.0 to
+  4.8 idle. No frame of these acts was late, past 1.5 of the act's median
+  interval, in Chrome, and natively in Low Power Mode one flux frame in
+  each, against one and two before. The plasma mirror's remesh and edit in
+  Chrome 2.2 and 1.8 s against 4.6 and 3.1; its edit's every 16th frame
+  overruns a refresh of its own, and those now come 25 to 30 ms apart where
+  they came 22, two to five past the line where none was. Natively at 120
+  Hz the preparations lend what they did, 192 and 112 frames against 191
+  and 113 at 8.2 to 8.3 ms, at rest in 3.3 and 2.7 s against 4.1 and 3.9:
+  the handoff's stationary flux ran at 120 Hz in both runs after, 121 and
+  130 frames, where it ran at 60 before, 86 and 90, for a reason these
+  runs do not show. With workers the acts in Chrome are as they were. The
+  longest slice the cooperative runner took was 13.3 ms, under the
+  fixture's 30.
+- **Found on the way.** The first baseline was the second shortest of seven:
+  after a late frame Chrome's next frames come 9 to 14 ms apart and took
+  it to 12 ms. In the plasma mirror's edit every 16th frame carries 12 ms
+  more of the app's own work, and each widened the margin, to 0.5, to no
+  use. Natively at 120 Hz the flux frames, busy 5 to 7 ms and 15 to 18 ms
+  apart, widened it to 0.5 too, the GPU's lateness and not the lend's.
+  A native run whose window was covered ran unpaced, 7.4 ms frames, and
+  measures nothing.
+- **Tests.** In `pacing.rs`, a thread under vsync with a cost between
+  frames it cannot see, its units, and the GPU's least interval:
+  `the_frames_learn_to_lend_what_the_display_leaves_idle` (1.95 times the
+  share rule's work at 60 Hz, about 10.3 ms a frame, none late; at 120 and
+  144 Hz and on a thread busy 12 ms of 16.7, what the share rule lends,
+  frame for frame), `a_cost_the_thread_cannot_see_widens_the_margin_until_frames_keep_time`
+  (6 ms unseen: at most six late frames in 2,000, 1.55 times the work),
+  `a_frame_its_own_work_made_late_leaves_the_lend_as_it_was`,
+  `lateness_the_share_rule_meets_too_does_not_widen_the_margin`,
+  `a_stall_or_a_hidden_page_does_not_make_the_lend_jump`,
+  `where_the_gpu_sets_the_pace_the_frames_lend_what_it_leaves` (a 120 Hz
+  display held at 60 by the GPU, and SwiftShader's frames 20 s apart lent
+  the share rule's 500 ms), `a_display_that_could_go_faster_is_found_by_the_frames_that_lend_less`,
+  `the_jobs_a_frame_runs_share_its_learned_lend` and
+  `a_frame_lent_past_the_share_rule_is_no_reading_of_the_display`.
+- **Mutations**, all detected: `lend-reads-a-late-frame-as-room`,
+  `lend-margin-never-widens`, `lend-taken-whole-by-each-job`,
+  `lend-reads-no-probe`, `cadence-reads-lent-frames`,
+  `lend-learns-over-slow-frames`, `lend-answers-for-a-frames-own-overrun`
+  and `lend-widens-for-lateness-it-shares`. The jobs' booking is checked by
+  the fixture's figures, not by a test: a job that booked nothing would
+  lend by the share rule alone.
+- **Docs.** architecture.md's paragraph on the cooperative jobs' floors,
+  and plan.md's entry on the page without workers, take the learned lend.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

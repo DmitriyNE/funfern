@@ -219,6 +219,8 @@ impl Playground {
             while result.is_none() && started.elapsed() < lent {
                 result = job.advance(1);
             }
+            self.pacing
+                .frame_spent(Self::COOPERATIVE_FRAME_BUDGET, started.elapsed());
             if result.is_some() {
                 self.adaptation.cleanup_job = None;
             }

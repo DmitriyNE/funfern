@@ -1,0 +1,4 @@
+about: no frame lends by the share rule alone while the lend learns, so the baseline is never read again and a display gone from 60 Hz to 120 stays held at 60
+test: cargo test --release -p funfern-app --lib -- ui::pacing::tests::a_display_that_could_go_faster_is_found_by_the_frames_that_lend_less
+expect: of 160 frames at 120 Hz once the display went faster
+needs: cpu

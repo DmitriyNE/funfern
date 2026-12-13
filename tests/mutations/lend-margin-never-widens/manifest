@@ -1,0 +1,4 @@
+about: a frame the lend made late leaves the margin as it was, so where a browser's work between frames goes unseen the lend misses a refresh every few frames
+test: cargo test --release -p funfern-app --lib -- ui::pacing::tests::a_cost_the_thread_cannot_see_widens_the_margin_until_frames_keep_time
+expect: late frames of 2,000 once the margin found the cost
+needs: cpu

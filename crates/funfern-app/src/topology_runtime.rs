@@ -1783,6 +1783,12 @@ impl TopologyRuntime {
         self.requested_adaptation
     }
 
+    /// Whether a preparation is here to advance, rather than on a worker or
+    /// none.
+    pub fn is_preparing(&self) -> bool {
+        self.preparing.is_some()
+    }
+
     pub fn phase(&self) -> Option<TopologyPreparationPhase> {
         self.preparing
             .as_ref()

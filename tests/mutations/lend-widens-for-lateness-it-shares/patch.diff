@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/pacing.rs
++++ b/crates/funfern-app/src/ui/pacing.rs
+@@ -791,7 +791,7 @@
+                 if beyond && busy_shared <= baseline {
+                     self.lend = used * LEND_BACKOFF;
+                     if interval <= LEND_MISSED_AT_MOST * baseline
+-                        && self.readings_in_time >= LEND_QUIET_READINGS
++                        && self.readings_in_time >= 0
+                     {
+                         self.margin = (self.margin + LEND_MARGIN_STEP).min(LEND_MARGIN_MOST);
+                     }

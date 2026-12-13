@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/pacing.rs
++++ b/crates/funfern-app/src/ui/pacing.rs
+@@ -647,7 +647,7 @@
+ /// One frame in this many lends by the share rule alone while the lend
+ /// learns, so the baseline goes on being read: a display that could go
+ /// faster than the lend lets it shows in those frames.
+-const LEND_PROBE_EVERY: u32 = 8;
++const LEND_PROBE_EVERY: u32 = 1 << 30;
+ 
+ /// An interval past this many baselines is a late frame, a refresh missed.
+ const LEND_LATE: f64 = 1.5;

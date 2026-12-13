@@ -199,8 +199,15 @@ impl Playground {
             return;
         }
 
+        if !self.runtime.is_preparing() {
+            return;
+        }
         let lent = self.pacing.frame_lends(Self::PREPARATION_FRAME_BUDGET);
-        if let Some(Ok(_)) = self.runtime.advance_for(lent) {
+        let started = Instant::now();
+        let advanced = self.runtime.advance_for(lent);
+        self.pacing
+            .frame_spent(Self::PREPARATION_FRAME_BUDGET, started.elapsed());
+        if let Some(Ok(_)) = advanced {
             self.handoff.ready = Some(Instant::now());
         }
     }
@@ -679,6 +686,7 @@ impl Playground {
             // on the frame does, and sends its result once done.
             if let Some(stepped) = &mut job.stepped {
                 let stepped = stepped.get_mut().unwrap();
+                let started = Instant::now();
                 #[cfg(test)]
                 let done = match self.test_hooks.pack_grant {
                     Some(units) => stepped.advance_units(units),
@@ -686,6 +694,8 @@ impl Playground {
                 };
                 #[cfg(not(test))]
                 let done = stepped.advance_for(lent);
+                self.pacing
+                    .frame_spent(Self::PREPARATION_FRAME_BUDGET, started.elapsed());
                 if done {
                     job.stepped = None;
                 }

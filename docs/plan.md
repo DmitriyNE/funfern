@@ -1974,7 +1974,15 @@ is next touched.
   2026-11-13). In Chrome on the same machine it took 293 and 185 frames,
   the acts at rest in 8.2 and 6.4 s; read once a unit rather than three
   times, the clock took them to 255 and 162, 12 to 14 per cent off the
-  work, and 4 to 7 natively (2026-12-13).
+  work, and 4 to 7 natively (2026-12-13). The share settles at a third of
+  what a frame leaves free, 4.8 ms of a 60 Hz frame, and the frames now
+  learn what more they have, a quarter of the frames' interval left idle:
+  in Chrome the large remesh and the edit took 118 and 78 frames of
+  preparation against 241 and 159, at rest in 3.8 and 3.1 s against 7.1
+  and 5.9, none late; in Chrome in Low Power Mode 4.8 and 4.3 s against
+  9.3 and 7.9, and natively there, at 60 Hz, 3.7 and 3.0 against 6.9 and
+  5.6. Natively at 120 Hz the preparation's frames have no time to spare
+  and lend what they did (2026-12-13).
 - A dormant field coarsened below the authored mesh fades half as fast as
   on it. In C9's long adaptive run (480 s of strikes, 2026-11-14), after the
   last strike the mesh coarsened from 2772 to 1890 triangles at 61 to 78 s;

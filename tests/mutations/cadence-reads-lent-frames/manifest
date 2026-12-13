@@ -1,0 +1,4 @@
+about: the display cadence reads a frame that lent past the share rule, whose interval may be the lend's
+test: cargo test --release -p funfern-app --lib -- ui::pacing::tests::a_frame_lent_past_the_share_rule_is_no_reading_of_the_display
+expect: is no reading of the display
+needs: cpu

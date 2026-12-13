@@ -1,0 +1,4 @@
+about: a late frame widens the margin where the share rule's own frames are as late, the GPU's doing, so the margin climbs to its widest and the gain with it goes
+test: cargo test --release -p funfern-app --lib -- ui::pacing::tests::lateness_the_share_rule_meets_too_does_not_widen_the_margin
+expect: lateness the share rule meets too widened the margin
+needs: cpu

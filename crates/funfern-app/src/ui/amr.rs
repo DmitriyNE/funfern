@@ -236,7 +236,11 @@ impl Playground {
         let lent = self.pacing.frame_lends(Self::COOPERATIVE_FRAME_BUDGET);
         if let Some(job) = &mut self.adaptation.mesh_job {
             self.adaptation.status = job.phase().into();
-            if let Some(result) = frame_slices(grant, lent, || job.advance(64)) {
+            let started = Instant::now();
+            let sliced = frame_slices(grant, lent, || job.advance(64));
+            self.pacing
+                .frame_spent(Self::COOPERATIVE_FRAME_BUDGET, started.elapsed());
+            if let Some(result) = sliced {
                 self.adaptation.mesh_completed = Some(result);
                 self.adaptation.mesh_job = None;
             } else {
@@ -289,7 +293,11 @@ impl Playground {
 
         if let Some(job) = &mut self.adaptation.indicator_job {
             self.adaptation.status = job.phase().into();
-            if let Some(result) = frame_slices(grant, lent, || job.advance(64)) {
+            let started = Instant::now();
+            let sliced = frame_slices(grant, lent, || job.advance(64));
+            self.pacing
+                .frame_spent(Self::COOPERATIVE_FRAME_BUDGET, started.elapsed());
+            if let Some(result) = sliced {
                 self.adaptation.indicator_completed = Some(result);
                 self.adaptation.indicator_job = None;
             } else {

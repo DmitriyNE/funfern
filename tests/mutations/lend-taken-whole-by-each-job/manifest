@@ -1,0 +1,4 @@
+about: each job a frame runs is lent the whole learned lend rather than what the jobs before it left, so a frame running two takes twice the time the frames have
+test: cargo test --release -p funfern-app --lib -- ui::pacing::tests::the_jobs_a_frame_runs_share_its_learned_lend
+expect: late frames lending two jobs
+needs: cpu

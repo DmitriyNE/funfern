@@ -1,0 +1,4 @@
+about: a frame its own work made late, past the refresh under the share rule too, cuts the lend and widens the margin, so a periodic heavy frame takes the gain from the frames between
+test: cargo test --release -p funfern-app --lib -- ui::pacing::tests::a_frame_its_own_work_made_late_leaves_the_lend_as_it_was
+expect: a frame its own work made late widened the margin
+needs: cpu
