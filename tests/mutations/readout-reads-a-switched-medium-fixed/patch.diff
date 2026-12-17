@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/runtime.rs
++++ b/crates/funfern-app/src/ui/runtime.rs
+@@ -1565,7 +1565,7 @@
+     if temporal.has_restoring() && integrated.len() != temporal.base().degrees_of_freedom() {
+         return None;
+     }
+-    let bulk = if temporal.has_temporal_laws() || temporal.has_field_laws() {
++    let bulk = if temporal.has_field_laws() {
+         temporal
+             .energy_at(primary, complementary, time, runtime)
+             .ok()?

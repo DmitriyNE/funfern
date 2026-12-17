@@ -1301,25 +1301,17 @@ impl Playground {
                 // the dormant threshold for good (UI-3 of the 2026-10-20
                 // review).
                 let aligned = view.as_ref().is_none_or(|(.., aligned)| *aligned);
-                let energy = match (breakdown, view) {
-                    _ if !aligned => self.energy.total,
-                    // A snapshot without its `r` has no energy to report,
-                    // rather than one missing the restoring store.
-                    (Some(breakdown), Some((temporal, runtime, time, _)))
-                        if !temporal.has_restoring()
-                            || integrated.len() == temporal.base().degrees_of_freedom() =>
-                    {
-                        temporal
-                            .energy_at(&primary, &complementary, time, &runtime)
-                            .ok()
-                            .map(|bulk| {
-                                bulk + breakdown.thin_gap
-                                    + breakdown.outgoing
-                                    + temporal.restoring_energy(&integrated)
-                            })
-                    }
-                    (_, Some(_)) => None,
-                    (breakdown, _) => breakdown.map(CanonicalEnergyBreakdown::total),
+                let energy = if aligned {
+                    snapshot_energy(
+                        breakdown,
+                        view.as_ref()
+                            .map(|(temporal, runtime, time, _)| (&**temporal, runtime, *time)),
+                        &primary,
+                        &complementary,
+                        &integrated,
+                    )
+                } else {
+                    self.energy.total
                 };
                 if aligned
                     && let Some(energy) =
@@ -1542,6 +1534,45 @@ impl Playground {
 fn fixed_batch() -> Option<u64> {
     static FIXED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *FIXED.get_or_init(|| std::env::var("FUNFERN_FIXED_BATCH").ok()?.parse().ok())
+}
+
+/// The energy a full snapshot stores: the fixed breakdown's where the
+/// coefficients are the authored ones, read through the snapshot's maps at
+/// `time` where one varies in time or follows its field, and a restoring
+/// law's store added. `None` where it cannot be read, as for a snapshot
+/// without the `r` a restoring store needs, rather than an energy missing a
+/// store.
+///
+/// A medium with a restoring law alone, as the plasma mirror's, keeps the
+/// authored coefficients, and `energy_at` read them again: at its 87,213
+/// nodes it took 5.3 ms of an 8.2 ms readout every quarter second, the
+/// every-16th-frame spike of its density edit (2026-12-17).
+fn snapshot_energy(
+    breakdown: Option<CanonicalEnergyBreakdown>,
+    view: Option<(
+        &CanonicalTemporalWaveOperator,
+        &CanonicalMaterialRuntimeState,
+        f64,
+    )>,
+    primary: &[f64],
+    complementary: &[Point2],
+    integrated: &[f64],
+) -> Option<f64> {
+    let Some((temporal, runtime, time)) = view else {
+        return breakdown.map(CanonicalEnergyBreakdown::total);
+    };
+    let breakdown = breakdown?;
+    if temporal.has_restoring() && integrated.len() != temporal.base().degrees_of_freedom() {
+        return None;
+    }
+    let bulk = if temporal.has_temporal_laws() || temporal.has_field_laws() {
+        temporal
+            .energy_at(primary, complementary, time, runtime)
+            .ok()?
+    } else {
+        breakdown.primary + breakdown.complementary
+    };
+    Some(bulk + breakdown.thin_gap + breakdown.outgoing + temporal.restoring_energy(integrated))
 }
 
 /// The material runtime the running generation stepped with: the display's
@@ -2910,6 +2941,99 @@ mod tests {
             (energy - 0.5 * authored).abs() <= 1.0e-9 * authored,
             "stored {energy}, authored {authored}"
         );
+    }
+
+    /// The readout reads a switched medium's snapshot through its maps, at
+    /// half the authored energy here, and never takes the fixed breakdown's.
+    #[test]
+    fn a_switched_snapshots_readout_reads_its_current_mass() {
+        let (active, display) = doubled_mass_medium();
+        let operator = &active.canonical_operator;
+        let primary = operator.primary_mass().to_vec();
+        let complementary = vec![Point2::default(); operator.complementary_degrees_of_freedom()];
+        let auxiliary = operator.thin_gap_samples().len()
+            + operator
+                .outgoing_boundary()
+                .map_or(0, |boundary| boundary.auxiliary_count());
+        let breakdown =
+            canonical_energy_breakdown(operator, &primary, &complementary, &vec![0.0; auxiliary])
+                .unwrap();
+        let (temporal, runtime, time, _) =
+            super::super::stored_energy_view(&active, &display, None).unwrap();
+        let energy = super::snapshot_energy(
+            Some(breakdown),
+            Some((&*temporal, &runtime, time)),
+            &primary,
+            &complementary,
+            &[],
+        )
+        .unwrap();
+        let authored = breakdown.total();
+        assert!(
+            (energy - 0.5 * authored).abs() <= 1.0e-9 * authored,
+            "read {energy}, authored {authored}"
+        );
+    }
+
+    /// A medium with a restoring law alone keeps the authored coefficients:
+    /// the readout takes the fixed breakdown's bulk energy, which is the one
+    /// its maps read, and adds the restoring store.
+    #[test]
+    fn a_restoring_snapshots_readout_takes_the_fixed_bulk_energy() {
+        let mut state = Playground::default();
+        let mut material = state.editor.document.model.draft.materials[0].clone();
+        material.restoring = RestoringLaw::KleinGordon {
+            omega0: ScalarField::constant(3.0),
+        };
+        state.editor.update_material(material).unwrap();
+        settle(&mut state.editor);
+        let active = activate(&mut state);
+        let temporal = active.canonical_temporal_operator.as_ref().unwrap();
+        assert!(
+            temporal.has_restoring() && !temporal.has_temporal_laws() && !temporal.has_field_laws()
+        );
+        let operator = &active.canonical_operator;
+        let nodes = operator.degrees_of_freedom();
+        let primary = (0..nodes)
+            .map(|node| 0.01 * (node as f64 * 0.37).sin())
+            .collect::<Vec<_>>();
+        let complementary = (0..operator.complementary_degrees_of_freedom())
+            .map(|sample| {
+                Point2::new((sample as f64 * 0.11).cos(), (sample as f64 * 0.23).sin()) * 0.01
+            })
+            .collect::<Vec<_>>();
+        let integrated = (0..nodes)
+            .map(|node| (node as f64 * 0.19).cos())
+            .collect::<Vec<_>>();
+        let auxiliary = operator.thin_gap_samples().len()
+            + operator
+                .outgoing_boundary()
+                .map_or(0, |boundary| boundary.auxiliary_count());
+        let breakdown =
+            canonical_energy_breakdown(operator, &primary, &complementary, &vec![0.0; auxiliary])
+                .unwrap();
+        let runtime = temporal.initial_runtime();
+        let read = |integrated: &[f64]| {
+            super::snapshot_energy(
+                Some(breakdown),
+                Some((&**temporal, &runtime, 1.0)),
+                &primary,
+                &complementary,
+                integrated,
+            )
+        };
+        let energy = read(&integrated).unwrap();
+        let store = temporal.restoring_energy(&integrated);
+        let through_maps = temporal
+            .energy_at(&primary, &complementary, 1.0, &runtime)
+            .unwrap()
+            + store;
+        assert!(store > 1.0e-2 * energy, "a store of {store} in {energy}");
+        assert!(
+            (energy - through_maps).abs() <= 1.0e-12 * energy,
+            "read {energy}, through the maps {through_maps}"
+        );
+        assert_eq!(read(&[]), None, "a snapshot without its r has none");
     }
 
     /// GPU-7 of the 2026-10-20 review: a candidate with a buffer past what

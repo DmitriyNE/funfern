@@ -36109,3 +36109,46 @@ the device.
 - **Docs.** architecture.md's paragraph on the cooperative jobs' floors,
   and plan.md's entry on the page without workers, take the learned lend.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-17 — The energy readout takes the fixed breakdown where only a restoring law departs
+
+- **Why.** In the plasma mirror's density edit every 16th frame carried
+  12 ms more of the app's own work, in Chrome and natively, and missed a
+  refresh of its own (2026-12-13, 2026-12-14). It is the energy readout,
+  which reads the newest full snapshot every quarter second on the main
+  thread: 16 frames at 60 Hz, about 30 at 120. At the fixture's large mesh,
+  87,213 nodes, natively on a quiet host, the fixed breakdown took 1.6 ms,
+  the restoring store 1.3, and `energy_at` 5.3 more, 8.2 ms in all against
+  the double slit's 1.3. The plasma's Klein-Gordon law is a restoring law
+  alone, with no coefficient that varies in time or follows its field, so
+  `energy_at` read the authored coefficients the breakdown had just read:
+  its bulk energy matched the breakdown's to 4.5e-18.
+- **Change.** `snapshot_energy`, in `ui/runtime.rs`, now holds the
+  readout's choice. Where a generation has no temporal or field law, the
+  condition the temporal operator's own authored shortcuts use, it takes
+  the breakdown's primary and complementary energy and adds the restoring
+  store; `energy_at` runs only where a coefficient varies in time or
+  follows its field. The Josephson lines and the Klein-Gordon slab and
+  fiber take the same path.
+- **Results.** The `preparation` fixture's frames part in Chrome, against
+  the same run before (2026-12-14). In the plasma mirror's edit with
+  workers the busiest frames of the pack and the preparation took 4.9 and
+  5.1 ms against 12.8 and 12.0, the longest interval of the upload 21.6 ms
+  against 29.2. Without workers they took 15.6 and 16.3 ms against 22.4 and
+  23.9, the longest intervals 18.5 and 18.8 ms against 24.8 and 26.7, none
+  past 1.5 refreshes, and the edit came to rest in 1.5 s against 1.8, after
+  83 frames of pack and preparation against 96; the small remesh's
+  busiest preparation frame 17.5 ms against 22.4, at rest in 0.5 s against
+  0.6. The double slit's acts are as they were. The readout's two parts
+  left take 1.6 and 1.3 ms natively at 87,213 nodes, about one and a half
+  times that in Chrome.
+- **Tests.** In `ui/runtime.rs`:
+  `a_restoring_snapshots_readout_takes_the_fixed_bulk_energy` (a
+  Klein-Gordon medium: the readout matches `energy_at` and the store to
+  1e-12, and a snapshot without its `r` has none) and
+  `a_switched_snapshots_readout_reads_its_current_mass` (a switched medium
+  at twice the mass reads half the authored energy).
+- **Mutations**, detected: `readout-reads-a-switched-medium-fixed`.
+- **Docs.** plan.md's "Worth checking sometime" takes the readout's cost
+  where a coefficient does vary in time or follow its field.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
