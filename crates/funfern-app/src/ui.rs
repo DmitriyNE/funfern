@@ -2533,18 +2533,25 @@ fn refresh_canonical_wave_display(
         display.picture_serial = 0;
     }
     if let Some(copy) = canonical.picture()
-        && copy.values.len() == operator.degrees_of_freedom()
+        && copy.values.flux.len() == operator.degrees_of_freedom()
         && copy.serial != display.picture_serial
     {
-        let (picture, fallen) = primary_field(
-            active,
-            canonical,
-            held,
-            &copy.values,
-            latest_clock(canonical),
-        );
-        display.picture = picture;
-        fell_back |= fallen;
+        // The field the device read from the copy's own state, where a
+        // coefficient varies in time or follows its field and it read one;
+        // otherwise the host reads the flux, at the latest clock.
+        if copy.values.field.len() == copy.values.flux.len() {
+            display.picture.clone_from(&copy.values.field);
+        } else {
+            let (picture, fallen) = primary_field(
+                active,
+                canonical,
+                held,
+                &copy.values.flux,
+                latest_clock(canonical),
+            );
+            display.picture = picture;
+            fell_back |= fallen;
+        }
         display.picture_serial = copy.serial;
     }
     display.picture_integrated.clear();
@@ -2571,35 +2578,28 @@ fn refresh_canonical_wave_display(
     }
     if display.generation != canonical.generation {
         display.complementary_flux.clear();
-        display.snapshot_current.clear();
         display.snapshot_integrated.clear();
         display.snapshot_completed_steps = 0;
     }
     display.generation = canonical.generation;
     display.completed_steps = request.stats().completed_steps();
-    let (current, fallen) = primary_field(
-        active,
-        canonical,
-        held,
-        &canonical.primary_flux,
-        latest_clock(canonical),
-    );
-    display.current = current;
-    fell_back |= fallen;
-    if canonical.full_readback_at == canonical.readbacks {
-        // The snapshot's own field, through the maps at its own step, as
-        // the rest of its AMR estimate is read; the live field above is
-        // read at the latest clock, which a pumped medium's mass has moved
-        // on from by a snapshot's lag.
-        let (snapshot, fallen) = primary_field(
+    // The latest copy's field is painted only until a generation's first
+    // picture is played out, so it is read only until then: through a field
+    // law's maps every node took 14 to 18 ms at 87,000 nodes natively.
+    if display.picture.len() == operator.degrees_of_freedom() {
+        display.current.clear();
+    } else {
+        let (current, fallen) = primary_field(
             active,
             canonical,
             held,
             &canonical.primary_flux,
-            canonical.full_snapshot_seconds(),
+            latest_clock(canonical),
         );
-        display.snapshot_current = snapshot;
+        display.current = current;
         fell_back |= fallen;
+    }
+    if canonical.full_readback_at == canonical.readbacks {
         display.snapshot_completed_steps = canonical.full_snapshot_completed_steps();
         display.snapshot_integrated.clear();
         display
@@ -2612,6 +2612,22 @@ fn refresh_canonical_wave_display(
     }
     display.readbacks = canonical.readbacks;
     fell_back
+}
+
+/// The latest full snapshot's field, through the maps at its own step, as
+/// the rest of an AMR estimate is read: the live field is read at the latest
+/// clock, which a pumped medium's mass has moved on from by a snapshot's
+/// lag. Read when an estimate is taken rather than for every snapshot, under
+/// the snapshot's own runtime, which an estimate waits for. Answers whether
+/// it fell back to the linear `Q/M` too (UI-19).
+fn snapshot_field(active: &PreparedTopology, canonical: &CanonicalGpuDisplay) -> (Vec<f32>, bool) {
+    primary_field(
+        active,
+        canonical,
+        None,
+        &canonical.primary_flux,
+        canonical.full_snapshot_seconds(),
+    )
 }
 
 /// The latest clock's time, at which the live field is read: a played-out
@@ -2629,7 +2645,7 @@ fn latest_clock(canonical: &CanonicalGpuDisplay) -> Option<f64> {
 /// different field from the solver's, which went unreported (UI-19 of the
 /// 2026-10-20 review).
 fn primary_field(
-    active: &Arc<PreparedTopology>,
+    active: &PreparedTopology,
     canonical: &CanonicalGpuDisplay,
     held: Option<&funfern_core::CanonicalMaterialRuntimeState>,
     flux: &[f32],

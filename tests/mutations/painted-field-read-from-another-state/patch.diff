@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/canonical_gpu.rs
++++ b/crates/funfern-app/src/canonical_gpu.rs
+@@ -7317,7 +7317,7 @@
+ /// from an earlier state carries that state's tag.
+ fn read_painted_field(words: &[GpuCanonicalStateWord], expected: f32, field: &mut Vec<f32>) {
+     field.clear();
+-    if words.iter().all(|word| word.values.w == expected) {
++    if words.iter().any(|word| word.values.w == expected) {
+         field.extend(words.iter().map(|word| word.values.y));
+     }
+ }

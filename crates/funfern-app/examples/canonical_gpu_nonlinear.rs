@@ -71,6 +71,12 @@ struct Expected {
     lost: Option<f64>,
     /// The reference's summed wall loss, behind an outgoing wall.
     escaped: Option<f64>,
+    /// The reference's field at the last step, which the device reads from
+    /// its own flux for the painter (`paint_node_fields`) where a coefficient
+    /// varies in time or follows its field, and the device's error against
+    /// it once a live copy of that step carried its read.
+    field: Option<Vec<f64>>,
+    painted: Option<f64>,
     started: Instant,
     deadline: Instant,
     finished: bool,
@@ -312,6 +318,9 @@ fn main() -> AppExit {
         complementary: oracle.complementary_flux().to_vec(),
         lost: short_wave.map(|_| lost),
         escaped: base.has_walls().then_some(escaped),
+        field: (operator.has_temporal_laws() || operator.has_field_laws())
+            .then(|| nonlinear_field.clone()),
+        painted: None,
         started: Instant::now(),
         deadline: check::deadline(120),
         finished: false,
@@ -364,7 +373,23 @@ fn drive(
     if request.stats().completed_steps() < TOTAL_STEPS {
         return;
     }
+    // The painted field a live copy of the last step carries, read before a
+    // snapshot replaces that copy as the latest.
+    if expected.painted.is_none()
+        && let Some(field) = &expected.field
+        && let Some((step, painted)) = display.painted_field()
+        && step == TOTAL_STEPS
+    {
+        let error = relative_l2(
+            painted.iter().map(|value| f64::from(*value)),
+            field.iter().copied(),
+        );
+        expected.painted = Some(error);
+    }
     if !request.request_full_state_readback() && display.full_readbacks == 0 {
+        return;
+    }
+    if expected.field.is_some() && expected.painted.is_none() {
         return;
     }
     // Both lanes, or the complementary comparison below runs before the
@@ -397,6 +422,14 @@ fn drive(
     // departure printed above, which is tens of percent.
     if !within(primary, 3.0e-5) || !within(complementary, 3.0e-5) {
         expected.failed = true;
+    }
+    // The painted field, read through the same maps from the same flux,
+    // under the same gate.
+    if let Some(painted) = expected.painted {
+        println!("nonlinear painted field: {painted:.3e} against the reference's");
+        if !within(painted, 3.0e-5) {
+            expected.failed = true;
+        }
     }
     // The device charges the viscosity at the field of the mean flux, the
     // reference by the store's exact difference, and an f32 lane accumulates

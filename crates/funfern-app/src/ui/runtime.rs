@@ -2143,14 +2143,8 @@ mod tests {
             .collect::<Vec<_>>();
         canonical.hold_full_snapshot_flux(&flux);
 
-        let mut display = WaveDisplay::default();
-        super::super::refresh_canonical_wave_display(
-            Some(&active),
-            &canonical,
-            &request,
-            None,
-            &mut display,
-        );
+        let (snapshot, fell_back) = super::super::snapshot_field(&active, &canonical);
+        assert!(!fell_back);
         let runtime = canonical
             .accepted_material_runtime(&temporal.initial_runtime())
             .unwrap();
@@ -2160,8 +2154,8 @@ mod tests {
             .collect::<Vec<_>>();
         let at = |time| temporal.primary_field_at(&flux, time, &runtime).unwrap();
         let (at_snapshot, at_clock) = (at(0.0), at(clock.absolute_seconds));
-        assert_eq!(display.snapshot_current.len(), at_snapshot.len());
-        for (read, held) in display.snapshot_current.iter().zip(&at_snapshot) {
+        assert_eq!(snapshot.len(), at_snapshot.len());
+        for (read, held) in snapshot.iter().zip(&at_snapshot) {
             assert!(
                 (f64::from(*read) - held).abs() < 1.0e-5,
                 "{read} for {held}"
@@ -2172,6 +2166,105 @@ mod tests {
             "the pump moved the mass between the two: {} and {}",
             at_snapshot[0],
             at_clock[0]
+        );
+    }
+
+    /// The picture of a medium whose coefficients follow their field is the
+    /// field the device read from the copy's own state, shown as read; the
+    /// host reads a copy's flux only where the device read none. The latest
+    /// copy's field, which is painted only until a generation's first picture
+    /// is played out, is read only until then: through a field law's maps
+    /// every read took 14 to 18 ms at 87,000 nodes natively, two a frame.
+    #[test]
+    fn a_painted_picture_is_shown_as_the_device_read_it() {
+        let mut state = Playground::default();
+        let material = state.editor.document.model.draft.materials[0].clone();
+        let kerr = law_presets()
+            .iter()
+            .find(|preset| preset.name == "Kerr medium" && preset.row == LawPresetRow::Mass)
+            .unwrap();
+        state
+            .editor
+            .update_material(apply_law_preset(kerr, &material).unwrap())
+            .unwrap();
+        settle(&mut state.editor);
+        let active = activate(&mut state);
+        let temporal = active.canonical_temporal_operator.as_ref().unwrap();
+        assert!(temporal.has_field_laws());
+        let request = CanonicalGpuRequest::default();
+        let mut canonical = CanonicalGpuDisplay::default();
+        canonical.hold_switched_snapshot(
+            request.generation(),
+            temporal.initial_runtime().records().len(),
+        );
+        let runtime = canonical
+            .accepted_material_runtime(&temporal.initial_runtime())
+            .unwrap();
+        let flux = active
+            .canonical_operator
+            .primary_mass()
+            .iter()
+            .map(|mass| (0.5 * mass) as f32)
+            .collect::<Vec<_>>();
+        let read = temporal
+            .primary_field_at(
+                &flux
+                    .iter()
+                    .map(|value| f64::from(*value))
+                    .collect::<Vec<_>>(),
+                0.0,
+                &runtime,
+            )
+            .unwrap();
+        let near_read = |values: &[f32]| {
+            values.len() == read.len()
+                && values
+                    .iter()
+                    .zip(&read)
+                    .all(|(value, held)| (f64::from(*value) - held).abs() < 1.0e-5)
+        };
+        // Not the host's read of the flux: one it would not paint.
+        let painted = vec![7.0_f32; flux.len()];
+        let mut display = WaveDisplay::default();
+        let refresh = |canonical: &CanonicalGpuDisplay, display: &mut WaveDisplay| {
+            assert!(!super::super::refresh_canonical_wave_display(
+                Some(&active),
+                canonical,
+                &request,
+                None,
+                display,
+            ));
+        };
+
+        // A copy lands before any picture is played out: its field is read.
+        canonical.hold_live_copy(&flux, &painted);
+        refresh(&canonical, &mut display);
+        assert!(display.picture.is_empty());
+        assert!(near_read(&display.current), "the latest copy unread");
+        // Played out, the picture is the device's read, and the next copy's
+        // field is no longer read.
+        canonical.release_pictures();
+        canonical.release_pictures();
+        refresh(&canonical, &mut display);
+        assert_eq!(
+            display.picture, painted,
+            "the device's read repainted by the host"
+        );
+        canonical.hold_live_copy(&flux, &painted);
+        refresh(&canonical, &mut display);
+        assert!(
+            display.current.is_empty(),
+            "a copy read past the first picture"
+        );
+        // A copy the device read nothing from is read by the host.
+        canonical.hold_live_copy(&flux, &[]);
+        for _ in 0..3 {
+            canonical.release_pictures();
+        }
+        refresh(&canonical, &mut display);
+        assert!(
+            near_read(&display.picture),
+            "a copy without a field left unread"
         );
     }
 

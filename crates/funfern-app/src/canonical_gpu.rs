@@ -1383,6 +1383,11 @@ pub struct CanonicalGpuPlan {
     /// refused on such a generation until their device stages read the
     /// nonlinear maps; the filter reads them through its site pass.
     pub field_laws: bool,
+    /// Whether a coefficient varies in time or follows its field: the
+    /// painted field is then the flux read through the maps, which the device
+    /// reads after a frame's steps (`paint_node_fields`) and the live copy
+    /// carries, rather than the host reading every node for every picture.
+    pub painted_field: bool,
     /// Gate O: the generation carries a short-wave viscosity, split about
     /// the core: two passes before the first kick, which applies the first
     /// half, and five after the second, on a word a node after the
@@ -1457,7 +1462,11 @@ impl CanonicalGpuPlan {
             ),
             (
                 "live-event",
-                live_word_count(self.control.counts_a.x, self.integrated_count as u32) as usize
+                live_word_count(
+                    self.control.counts_a.x,
+                    self.integrated_count as u32,
+                    self.painted_field,
+                ) as usize
                     * size_of::<GpuCanonicalStateWord>(),
             ),
         ]
@@ -1881,6 +1890,7 @@ impl CanonicalGpuPlan {
             self.control.boundary_offsets.w |= RESTORING_FLAG;
         }
         self.field_laws = operator.has_field_laws();
+        self.painted_field = operator.has_temporal_laws() || operator.has_field_laws();
         // After both accounting banks: one word per trace (a nonlinear wall's
         // Newton), per node (the drift's field) and per sample (the kick's
         // secant), in that order. Every time-driven generation has them,
@@ -2726,6 +2736,7 @@ impl CanonicalGpuPlan {
             trace_direct,
             grid_filter_admitted: true,
             field_laws: false,
+            painted_field: false,
             short_wave: false,
             integrated_count: 0,
             needs_loss_stages,
@@ -5018,6 +5029,10 @@ pub(crate) struct CanonicalGpuBufferHandles {
     trace_direct: bool,
     grid_filter_admitted: bool,
     field_laws: bool,
+    /// The device reads the painted field (`paint_node_fields`) into the
+    /// node field words at `field_word_offset`, which the live copy carries.
+    painted_field: bool,
+    field_word_offset: u32,
     force_cache: bool,
     sample_secants: bool,
     integrated_count: u32,
@@ -5227,7 +5242,9 @@ fn spawn_canonical_state_readback(
         PacedReadback::buffer_range(
             handles.live.clone(),
             0,
-            u64::from(handles.node_count + 1) * size_of::<GpuCanonicalStateWord>() as u64,
+            u64::from(
+                handles.node_count + 1 + painted_words(handles.node_count, handles.painted_field),
+            ) * size_of::<GpuCanonicalStateWord>() as u64,
         )
     };
     commands
@@ -5253,7 +5270,12 @@ fn canonical_state_tag(
                 + 1
                 + handles.material_runtime_count * TEMPORAL_RUNTIME_WORDS_PER_SLOT as u32
         } else {
-            handles.node_count + 1
+            handles.node_count + 1 + painted_words(handles.node_count, handles.painted_field)
+        },
+        painted_count: if full {
+            0
+        } else {
+            painted_words(handles.node_count, handles.painted_field)
         },
         full,
     }
@@ -5268,13 +5290,26 @@ struct AddedCanonicalBuffers {
 
 /// The live buffer's words: the primary nodes and a metadata word, then the
 /// integrated field and a metadata word when there is one.
-fn live_word_count(node_count: u32, integrated_count: u32) -> u32 {
+fn live_word_count(node_count: u32, integrated_count: u32, painted_field: bool) -> u32 {
     let integrated = if integrated_count == 0 {
         0
     } else {
         integrated_count + 1
     };
-    node_count + 1 + integrated
+    node_count + 1 + painted_words(node_count, painted_field) + integrated
+}
+
+/// The painted field's words in a live copy, after the metadata word: each
+/// node's field word as `paint_node_fields` leaves it, the field in `y` and
+/// the tag of the state it was read from in `w`.
+fn painted_words(node_count: u32, painted_field: bool) -> u32 {
+    if painted_field { node_count } else { 0 }
+}
+
+/// The tag `paint_node_fields` writes beside a field read from the accepted
+/// lane `slot` at the step whose low 32 bits are `step`.
+fn paint_tag(slot: u32, step: u32) -> f32 {
+    (1 + slot + 2 * (step & 0x3f_ffff)) as f32
 }
 
 /// A plan made ready to add, its words serialized into the bytes the device
@@ -5371,7 +5406,11 @@ impl CanonicalGpuUpload {
         let buffer_bytes = plan.buffer_bytes();
         let widest_dispatch = plan.widest_dispatch();
         let scratch_count = plan.scratch.len() as u32;
-        let live_words = live_word_count(plan.control.counts_a.x, plan.integrated_count as u32);
+        let live_words = live_word_count(
+            plan.control.counts_a.x,
+            plan.integrated_count as u32,
+            plan.painted_field,
+        );
         let buffers = SerializedCanonicalBuffers {
             state: paced_shader_buffer(std::mem::take(&mut plan.state), pace).await,
             nodes: paced_shader_buffer(std::mem::take(&mut plan.nodes), pace).await,
@@ -5515,6 +5554,13 @@ fn add_canonical_buffers(
     let source_count = plan.control.counts_c.y;
     let epoch_steps = epoch_steps(f64::from(plan.control.clock_f32.x));
     let accounting_item_count = node_count + sample_count + plan.control.counts_b.z;
+    // The shader's `node_field_offset`: past the work words, both accounting
+    // banks and a nonlinear trace word a trace.
+    let field_word_offset = state_count
+        + 3 * plan.control.counts_b.z
+        + trace_count
+        + 2 * accounting_item_count
+        + trace_count;
     let dispatches_per_step = plan.manifest.dispatches_per_step as u64;
     let handles = CanonicalGpuBufferHandles {
         control: add_shader_buffer!(assets, plan.control),
@@ -5537,6 +5583,8 @@ fn add_canonical_buffers(
         trace_direct: plan.trace_direct,
         grid_filter_admitted: plan.grid_filter_admitted,
         field_laws: plan.field_laws,
+        painted_field: plan.painted_field,
+        field_word_offset,
         force_cache: plan.control.boundary_offsets.w & FORCE_CACHE_FLAG != 0,
         sample_secants: plan.manifest.temporal.is_some(),
         integrated_count: plan.integrated_count as u32,
@@ -5895,7 +5943,11 @@ impl CanonicalGpuRequest {
             .spawn((
                 PacedReadback::buffer_range(
                     handles.live.clone(),
-                    u64::from(handles.node_count + 1) * word,
+                    u64::from(
+                        handles.node_count
+                            + 1
+                            + painted_words(handles.node_count, handles.painted_field),
+                    ) * word,
                     u64::from(handles.integrated_count + 1) * word,
                 ),
                 CanonicalIntegratedReadback {
@@ -6462,6 +6514,33 @@ impl CanonicalGpuDisplay {
         self.full_readback_at = self.readbacks;
     }
 
+    /// Holds a live copy whose primary flux is `flux` and whose painted
+    /// field is `field`, empty where the device read none, as the latest
+    /// readback, its picture queued to be played out, for host tests that
+    /// have no render world.
+    #[cfg(test)]
+    pub fn hold_live_copy(&mut self, flux: &[f32], field: &[f32]) {
+        self.node_count = flux.len();
+        self.raw_primary = flux
+            .iter()
+            .map(|value| GpuCanonicalStateWord {
+                values: Vec4::new(*value, *value, 0.0, 0.0),
+            })
+            .collect();
+        self.raw_primary_slot = 0;
+        refresh_canonical_display(self);
+        self.painted_field = field.to_vec();
+        self.readbacks = self.readbacks.saturating_add(1);
+        self.picture.push(PictureCopy {
+            serial: self.readbacks,
+            step: self.raw_primary_step,
+            values: PrimaryPicture {
+                flux: flux.to_vec(),
+                field: field.to_vec(),
+            },
+        });
+    }
+
     /// Holds a full snapshot of `step` as the latest readback, its lanes as
     /// the readback decodes them: `current` and `previous`, the accepted state
     /// and the one a step earlier, each its primary flux, complementary flux
@@ -6599,9 +6678,14 @@ pub struct CanonicalGpuDisplay {
     /// of the copy it came in.
     raw_primary_slot: u32,
     raw_primary_step: u64,
-    /// The primary flux of every state copy as it lands, played out to the
-    /// painter one a frame (`picture_playout`).
-    picture: PicturePlayout<Vec<f32>>,
+    /// The painted field the device read from the latest live copy's flux
+    /// (`paint_node_fields`), empty where it reads none, where a copy came
+    /// before its first read or from another state, or where a node's
+    /// inverse failed, and after a full snapshot.
+    painted_field: Vec<f32>,
+    /// The primary flux of every live copy as it lands, with its painted
+    /// field, played out to the painter one a frame (`picture_playout`).
+    picture: PicturePlayout<PrimaryPicture>,
     /// The integrated field's copies, played out the same way.
     integrated_picture: PicturePlayout<Vec<f32>>,
 }
@@ -6614,8 +6698,14 @@ impl CanonicalGpuDisplay {
     }
 
     /// The primary flux the frame paints, with its serial and step.
-    pub fn picture(&self) -> Option<&PictureCopy<Vec<f32>>> {
+    pub fn picture(&self) -> Option<&PictureCopy<PrimaryPicture>> {
         self.picture.shown()
+    }
+
+    /// The field the device read from the latest live copy and that copy's
+    /// step, while that copy is the latest state copy and carried one.
+    pub fn painted_field(&self) -> Option<(u64, &[f32])> {
+        (!self.painted_field.is_empty()).then_some((self.raw_primary_step, &self.painted_field))
     }
 
     /// The integrated field the frame paints, when that view is chosen.
@@ -6754,6 +6844,8 @@ struct CanonicalStateReadback {
     state_count: u32,
     material_runtime_count: u32,
     integrated_count: u32,
+    /// The painted field's words at the end of a live copy.
+    painted_count: u32,
     full: bool,
 }
 
@@ -6854,8 +6946,10 @@ fn copy_canonical_snapshot(
 }
 
 /// Copies the accepted primary words into the live buffer the continuous
-/// readbacks map, and the integrated field's when that view is on, each
-/// followed by the state's metadata word, which every commit writes with the
+/// readbacks map, then the painted field's words where the device reads them
+/// (`paint_node_fields`), and the integrated field's when that view is on,
+/// the primary and integrated words each followed by the state's metadata
+/// word, which every commit writes with the
 /// accepted lane and step. A continuous copy then says itself which lane is
 /// the accepted one and which step it holds. Read against the control
 /// stream instead, which is mapped on its own, a state copy landing before
@@ -6871,21 +6965,32 @@ fn copy_canonical_live(
     let Some(handles) = request.buffers.as_ref() else {
         return;
     };
-    let (Some(state), Some(live)) = (
+    let (Some(state), Some(live), Some(scratch)) = (
         gpu_buffers.get(&handles.state),
         gpu_buffers.get(&handles.live),
+        gpu_buffers.get(&handles.scratch),
     ) else {
         return;
     };
     let word = size_of::<GpuCanonicalStateWord>() as u64;
     let metadata = u64::from(handles.state_count) * word;
     let nodes = u64::from(handles.node_count) * word;
+    let painted = u64::from(painted_words(handles.node_count, handles.painted_field)) * word;
     let encoder = render_context.command_encoder();
     encoder.copy_buffer_to_buffer(&state.buffer, 0, &live.buffer, 0, nodes);
     encoder.copy_buffer_to_buffer(&state.buffer, metadata, &live.buffer, nodes, word);
+    if painted > 0 {
+        encoder.copy_buffer_to_buffer(
+            &scratch.buffer,
+            u64::from(handles.field_word_offset) * size_of::<GpuCanonicalScratchWord>() as u64,
+            &live.buffer,
+            nodes + word,
+            painted,
+        );
+    }
     let integrated = u64::from(handles.integrated_count) * word;
     if request.integrated_display && integrated > 0 {
-        let into = nodes + word;
+        let into = nodes + word + painted;
         encoder.copy_buffer_to_buffer(
             &state.buffer,
             metadata - integrated,
@@ -7171,10 +7276,16 @@ fn apply_canonical_state(
             .raw_primary
             .extend(words.iter().take(tag.node_count as usize).copied());
         display.raw_state = words;
+        display.painted_field.clear();
     } else {
+        if words.len() < tag.painted_count as usize {
+            return;
+        }
+        let painted = words.split_off(words.len() - tag.painted_count as usize);
         let Some((slot, step, _)) = words.pop().and_then(snapshot_metadata) else {
             return;
         };
+        read_painted_field(&painted, paint_tag(slot, step), &mut display.painted_field);
         let step = unwrap_steps(request.stats.completed_steps(), step);
         display.raw_primary_slot = slot;
         display.raw_primary_step = step;
@@ -7187,13 +7298,36 @@ fn apply_canonical_state(
         display.picture.push(PictureCopy {
             serial: display.readbacks,
             step: display.raw_primary_step,
-            values: display.primary_flux.clone(),
+            values: PrimaryPicture {
+                flux: display.primary_flux.clone(),
+                field: display.painted_field.clone(),
+            },
         });
     }
     if tag.full {
         display.full_readbacks = display.full_readbacks.saturating_add(1);
         display.full_readback_at = display.readbacks;
     }
+}
+
+/// The painted field of a live copy's words, into `field`: every word's `y`
+/// where each is tagged `expected`, the state the copy's metadata names, and
+/// none otherwise. A word not read since its generation began is zero and a
+/// node whose inverse failed is tagged zero, which no state is; a word read
+/// from an earlier state carries that state's tag.
+fn read_painted_field(words: &[GpuCanonicalStateWord], expected: f32, field: &mut Vec<f32>) {
+    field.clear();
+    if words.iter().all(|word| word.values.w == expected) {
+        field.extend(words.iter().map(|word| word.values.y));
+    }
+}
+
+/// A live copy as the painter takes it: its primary flux, and the field the
+/// device read from it, empty where it read none.
+#[derive(Clone, Debug, Default)]
+pub struct PrimaryPicture {
+    pub flux: Vec<f32>,
+    pub field: Vec<f32>,
 }
 
 fn begin_canonical_display_generation(display: &mut CanonicalGpuDisplay, generation: u64) {
@@ -7221,6 +7355,7 @@ fn begin_canonical_display_generation(display: &mut CanonicalGpuDisplay, generat
     display.raw_primary_step = 0;
     display.full_readback_at = u64::MAX;
     display.live_integrated.clear();
+    display.painted_field.clear();
     display.picture.clear();
     display.integrated_picture.clear();
 }
@@ -7780,6 +7915,7 @@ struct CanonicalPipeline {
     boundary_wall_field_second: CachedComputePipelineId,
     kick_wall_rate_modes: CachedComputePipelineId,
     kick_wall_rate_trace: CachedComputePipelineId,
+    paint_node_fields: CachedComputePipelineId,
 }
 
 #[derive(Resource)]
@@ -7905,6 +8041,7 @@ fn init_canonical_pipeline(
     let boundary_wall_field_second = queue("boundary_wall_field_second");
     let kick_wall_rate_modes = queue("kick_wall_rate_modes_pass");
     let kick_wall_rate_trace = queue("kick_wall_rate_trace_pass");
+    let paint_node_fields = queue("paint_node_fields");
     commands.insert_resource(CanonicalPipeline {
         layout,
         start_loss,
@@ -7975,6 +8112,7 @@ fn init_canonical_pipeline(
         boundary_wall_field_second,
         kick_wall_rate_modes,
         kick_wall_rate_trace,
+        paint_node_fields,
     });
 
     let map_layout = BindGroupLayoutDescriptor::new(
@@ -8157,6 +8295,9 @@ struct CanonicalBindGroup {
     encoded_local_step: u32,
     encoded_event: bool,
     encoded_live_event: u32,
+    /// Whether this group has read the painted field since it was made: a
+    /// frame that steps nothing and applies no event reads it only then.
+    painted: bool,
     bind_group: BindGroup,
 }
 
@@ -8263,6 +8404,7 @@ fn prepare_canonical_bind_group(
         encoded_local_step,
         encoded_event,
         encoded_live_event,
+        painted: false,
         bind_group,
     });
 }
@@ -8910,6 +9052,7 @@ fn compute_canonical_wave(
         pipeline.boundary_wall_field_second,
         pipeline.kick_wall_rate_modes,
         pipeline.kick_wall_rate_trace,
+        pipeline.paint_node_fields,
     ];
     for id in &pipeline_ids {
         if let CachedPipelineState::Err(error) = pipeline_cache.get_compute_pipeline_state(*id) {
@@ -9019,7 +9162,11 @@ fn compute_canonical_wave(
             })
         })
     });
-    if (pending == 0 && !has_pending_event && !vector_overlay_pending)
+    // The painted field is read after every frame that commits, and once a
+    // group, so that a generation paused before its first step is painted
+    // too; between them the state, and the field read from it, hold.
+    let paint_pending = handles.painted_field && !group.painted;
+    if (pending == 0 && !has_pending_event && !vector_overlay_pending && !paint_pending)
         || request.stats.failure() != 0
     {
         return;
@@ -9512,6 +9659,13 @@ fn compute_canonical_wave(
         pass.set_pipeline(pipelines[12]);
         pass.dispatch_workgroups(1, 1, 1);
     }
+    // After the frame's last commit, which the live copy then carries.
+    let painted = handles.painted_field && (pending != 0 || has_pending_event || paint_pending);
+    if painted {
+        pass.set_pipeline(pipelines[62]);
+        pass.dispatch_workgroups(workgroups(handles.node_count), 1, 1);
+        group.painted = true;
+    }
     let mut sampled_vector_overlay = false;
     if vector_overlay_pending
         && let Some((sample_count, Some(consumer))) = vector_overlay
@@ -9544,6 +9698,7 @@ fn compute_canonical_wave(
                     * u64::from(handles.needs_accounting),
             )
             .saturating_add(u64::from(handles.needs_accounting && pending != 0))
+            .saturating_add(u64::from(painted))
             .saturating_add(u64::from(sampled_vector_overlay)),
         Ordering::Relaxed,
     );
@@ -10165,6 +10320,7 @@ mod tests {
             state_count: nodes + 1,
             material_runtime_count: 0,
             integrated_count: 0,
+            painted_count: 0,
             full,
         };
         let word = |value: f32| GpuCanonicalStateWord {
@@ -10257,6 +10413,7 @@ mod tests {
             state_count: nodes + 1,
             material_runtime_count: 0,
             integrated_count: 0,
+            painted_count: 0,
             full,
         };
         let copy = |value: f32, step: f32| {
@@ -10364,6 +10521,7 @@ mod tests {
             state_count: nodes + 1,
             material_runtime_count: 0,
             integrated_count: 0,
+            painted_count: 0,
             full: false,
         };
         apply_canonical_state(
@@ -10376,7 +10534,7 @@ mod tests {
         display.release_pictures();
         display.release_pictures();
         let picture = display.picture().unwrap();
-        assert_eq!((picture.values[0], picture.step), (20.0, 101));
+        assert_eq!((picture.values.flux[0], picture.step), (20.0, 101));
         assert_eq!(display.primary_flux[0], 20.0);
 
         // The integrated field's copy reads its own lane and step too.
@@ -10404,6 +10562,118 @@ mod tests {
         assert_eq!(
             (integrated.values.clone(), integrated.step),
             (vec![20.0; 2], 101)
+        );
+    }
+
+    /// The painted field a live copy carries is the device's read of the
+    /// state the copy names, and nothing where a word names another state:
+    /// one never read, one read a step before, or a node whose inverse
+    /// failed, for which the host reads the copy itself.
+    #[test]
+    fn a_live_copy_carries_the_field_read_from_its_own_state() {
+        let nodes = 3_u32;
+        let request = CanonicalGpuRequest {
+            generation: 1,
+            ..Default::default()
+        };
+        let mut display = CanonicalGpuDisplay {
+            generation: 1,
+            ..Default::default()
+        };
+        let tag = CanonicalStateReadback {
+            generation: 1,
+            node_count: nodes,
+            sample_count: 0,
+            state_count: 2 * nodes + 1,
+            material_runtime_count: 0,
+            integrated_count: 0,
+            painted_count: nodes,
+            full: false,
+        };
+        // Lane 1 at step 101; the field words as `paint_node_fields` leaves
+        // them, each `tags` names.
+        let copy = |tags: [f32; 3]| {
+            let mut words = vec![
+                GpuCanonicalStateWord {
+                    values: Vec4::new(10.0, 20.0, 0.0, 0.0),
+                };
+                nodes as usize
+            ];
+            words.push(GpuCanonicalStateWord {
+                values: Vec4::new(SNAPSHOT_METADATA_MAGIC, 1.0, 101.0, 0.0),
+            });
+            words.extend(
+                tags.iter()
+                    .enumerate()
+                    .map(|(node, tag)| GpuCanonicalStateWord {
+                        values: Vec4::new(-1.0, 5.0 + node as f32, -1.0, *tag),
+                    }),
+            );
+            words
+        };
+        let current = paint_tag(1, 101);
+        let painted = |tags: [f32; 3], display: &mut CanonicalGpuDisplay| {
+            apply_canonical_state(
+                &tag,
+                copy(tags),
+                &request,
+                display,
+                CanonicalStateCopy::Live,
+            );
+            display.release_pictures();
+            display.release_pictures();
+            let picture = display.picture().unwrap();
+            assert_eq!(picture.values.flux, vec![20.0; 3]);
+            (
+                picture.values.field.clone(),
+                display
+                    .painted_field()
+                    .map(|(step, field)| (step, field.to_vec())),
+            )
+        };
+        assert_eq!(
+            painted([current; 3], &mut display),
+            (vec![5.0, 6.0, 7.0], Some((101, vec![5.0, 6.0, 7.0])))
+        );
+        for (stale, what) in [
+            (
+                [current, 0.0, current],
+                "a word never read, or a failed inverse",
+            ),
+            (
+                [current, paint_tag(0, 100), current],
+                "a word read a step before",
+            ),
+            (
+                [current, paint_tag(0, 101), current],
+                "a word read from the other lane",
+            ),
+        ] {
+            assert_eq!(painted(stale, &mut display), (Vec::new(), None), "{what}");
+        }
+        // A full snapshot's flux is not the one the field was read from.
+        assert!(painted([current; 3], &mut display).1.is_some());
+        let mut full = vec![GpuCanonicalStateWord::default(); nodes as usize];
+        full.push(GpuCanonicalStateWord {
+            values: Vec4::new(SNAPSHOT_METADATA_MAGIC, 1.0, 102.0, 0.0),
+        });
+        let full_tag = CanonicalStateReadback {
+            state_count: nodes + 1,
+            painted_count: 0,
+            full: true,
+            ..tag
+        };
+        apply_canonical_state(
+            &full_tag,
+            full,
+            &request,
+            &mut display,
+            CanonicalStateCopy::Snapshot,
+        );
+        assert_eq!(
+            display.painted_field(),
+            None,
+            "a snapshot painted with a live copy's field"
         );
     }
 

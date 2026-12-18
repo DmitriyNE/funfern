@@ -36218,3 +36218,74 @@ the device.
   cooperative jobs take the reading; plan.md's "Worth checking sometime"
   entry on the readout, added this morning, is gone.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-18 — The device reads the painted field where the maps move
+
+- **Why.** On a medium whose coefficients vary in time or follow their field,
+  the painted field is the flux read through the maps, and the host read it
+  at every node: for the played-out picture and the latest copy every frame,
+  and for the full snapshot every quarter second. At 87,000 nodes natively a
+  read took 14 to 18 ms on the Kerr slab and the spatial soliton and 5 to 9
+  on the time crystal, the Doppler mirror and the travelling modulation, the
+  pumped drum 0.8 at 25,000; in Chrome the Kerr slab's frames were busy 36
+  to 45 ms each, at rest too, about 60 ms apart (b673f97's run).
+- **Change.** `paint_node_fields` (canonical_wave.wgsl) reads each node's
+  accepted flux through the maps the step uses at the clock's instant, after
+  a frame's last commit, into the `y` lane of its field word, which the step
+  and the grid filter leave free between them, with the state's tag in `w`:
+  its lane and the low 22 bits of its step, offset by one so a word never
+  read names none. It runs on a frame that commits or applies an event, and
+  once a bind group, so a generation paused before its first step is
+  painted. `copy_canonical_live` copies those words after the metadata word,
+  the integrated field's after them; `read_painted_field` takes them where
+  every word names the state the copy's metadata does, and the picture
+  carries them (`PrimaryPicture`). A copy whose words do not all name it,
+  read before, never read, or with a node whose inverse failed, is read on
+  the host as before, which reports the fallback (UI-19). The site pass the
+  grid filter uses could not do it: its inverse raises a rejection on
+  failure, which would stop a run over a picture, so the inverse's search is
+  `primary_radius_or_status`, which raises nothing, and
+  `solve_primary_radius` raises what it returns, arithmetic unchanged. The
+  latest copy's field is read on the host only until a generation's first
+  picture is played out, which is all the painter shows it for; the full
+  snapshot's only when AMR takes an estimate (`snapshot_field`, in
+  `indicator_snapshots`), rather than for every snapshot, and
+  `WaveDisplay::snapshot_current` is gone.
+- **Results.** In Chrome, the `preparation` fixture on the Kerr slab alone
+  (a scratch edit, never committed) against b673f97's run: at 86,979
+  nodes the running acts' frames are busy 3.0 to 3.3 ms on average against
+  34 to 39, and 30 of them take 0.5 s against 1.1 to 1.2; the main-thread
+  edit 1.6 s against 9.8, its busiest frames 16 to 31 ms against 48 to 84.
+  Each running act still holds one frame of about 28 ms against the double
+  slit's 5.5, not identified: an AMR estimate's start would be longer.
+  Natively that start on the Kerr slab at 86,979 nodes takes 16 to 20 ms
+  for the snapshot's field, now read there, and 41 to 45 for
+  `IndicatorSnapshots::new`, whose rate reads the same field again; the
+  double slit's 0.1 and 3.0 to 3.7. Both stay in one frame for now, once
+  an estimate, every 0.75 s at the most, where the snapshot's field was
+  read four times a second and two fields every frame.
+- **Tests.** `a_live_copy_carries_the_field_read_from_its_own_state` (a copy
+  whose words name its state carries their fields; one never read or whose
+  inverse failed, one read a step before, one read from the other lane
+  carries none; a full snapshot clears it) and
+  `a_painted_picture_is_shown_as_the_device_read_it` (a Kerr medium: the
+  latest copy is read on the host until a picture is played out, the
+  picture is the device's read as it came, the next copy is not read, and a
+  copy without one is read on the host); `a_snapshot_field_is_read_at_the_snapshots_step`
+  now reads `snapshot_field`. On the device, `canonical_gpu_nonlinear` holds
+  the painted field of a live copy of its last step to the f64 reference's
+  field under the flux's own gate, 3e-5: on the M1 Max 5.1e-7 to 1.3e-6
+  in all eleven variants, the flux's own 5.1e-7 to 1.2e-6, the grid filter's
+  two included. The nightly's lavapipe job runs the plain gate and the
+  pumped linear one under the filter.
+- **Mutations**, detected: `picture-repaints-the-devices-read`,
+  `latest-copy-read-past-the-first-picture`,
+  `painted-field-read-from-another-state` and
+  `snapshot-keeps-a-live-copys-painted-field`.
+- **Docs.** architecture.md's readback paragraph; the nightly's
+  `device-long-runs` job runs the nonlinear gate on lavapipe.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; `scripts/device-suite.sh` 145 of 146 on the M1 Max: the `preparation`
+  fixture's double slit, a medium the change does not paint, held one
+  frame of its main-thread edit 247.7 ms, waiting on a preparation, whose
+  slices stayed under 8 ms; alone again it passed, that act's busiest frame
+  13.3 ms.

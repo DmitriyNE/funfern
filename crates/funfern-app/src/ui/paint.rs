@@ -145,9 +145,10 @@ impl Playground {
                 .collect::<Vec<_>>()
                 .into()
         });
+        let nodes = active.operator.degrees_of_freedom();
         let (field_values, color_scale): (Option<Arc<[f32]>>, f32) = if presentation.field
             && display.generation > 0
-            && display.current.len() == active.operator.degrees_of_freedom()
+            && (display.picture.len() == nodes || display.current.len() == nodes)
         {
             // The painted field is the played-out copy (`picture_playout`),
             // and the latest copy only until the first is played out.
@@ -157,7 +158,6 @@ impl Playground {
             // `r` when that view is chosen: its own live stream, which a
             // handoff's receipt already seeds for the new generation, and the
             // latest full snapshot until the first copy lands.
-            let nodes = active.operator.degrees_of_freedom();
             let integrated_shown = self.integrated_field_shown();
             self.field_display.follow_quantity(integrated_shown);
             let integrated = integrated_shown

@@ -995,6 +995,20 @@ jobs:
           done
           exit $failed
 
+      # The nonlinear gate on lavapipe, with the field the device reads for
+      # the painter where a coefficient follows its field or varies in time
+      # held to the f64 reference's: a Kerr and saturable medium, and a pumped
+      # linear one under the grid filter, whose site pass shares the field
+      # words (crates/funfern-app/examples/canonical_gpu_nonlinear.rs). The
+      # device suite runs every variant on hardware (2026-12-18).
+      - name: The nonlinear gate and its painted field
+        if: success() || failure()
+        run: |
+          failed=0
+          scripts/e2e-fixture.sh --example canonical_gpu_nonlinear || failed=1
+          NONLINEAR_FILTER=1 NONLINEAR_LINEAR=1 scripts/e2e-fixture.sh --example canonical_gpu_nonlinear || failed=1
+          exit $failed
+
       # RT-01's seeds past the third, which every push leaves out: 492 s
       # together on arm64 lavapipe in the CI container, the first 199 s from
       # a cold shader cache (2026-11-17).

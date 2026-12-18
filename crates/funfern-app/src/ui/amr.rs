@@ -374,7 +374,7 @@ impl Playground {
         let dofs = active.operator.degrees_of_freedom();
         if !request.ready()
             || display.generation != request.generation()
-            || display.snapshot_current.len() != dofs
+            || canonical.primary_flux.len() != dofs
             || canonical.previous_primary_flux.len() != dofs
             || canonical.previous_complementary_flux.len()
                 != active.canonical_operator.complementary_degrees_of_freedom()
@@ -421,10 +421,10 @@ impl Playground {
         let snapshots = match indicator_snapshots(
             active,
             canonical,
-            display,
             step,
             self.solver_time_step(),
             self.simulated_time(),
+            &mut self.field_display.fell_back,
         ) {
             Ok(Some(snapshots)) => snapshots,
             Ok(None) => {
@@ -471,20 +471,21 @@ fn frame_slices<T>(
     result
 }
 
-/// Builds the estimator's snapshots from what the displays hold of the latest
+/// Builds the estimator's snapshots from what the display holds of the latest
 /// full readback, of the solver's `step`: the canonical one from its state
-/// and the state a step earlier, the scalar one from its field and the rate
-/// the generation's own operator gives that pair. `None` while the snapshot
+/// and the state a step earlier, the scalar one from its field, read here
+/// (`snapshot_field`), whose fallback to `Q/M` it adds to `fell_back`, and
+/// the rate the generation's own operator gives that pair. `None` while the snapshot
 /// cannot be read yet: a driven generation's runtime before a snapshot and a
 /// clock agree on its epoch, or a step that is not positive. The caller has
 /// checked the lanes belong to one generation and one snapshot.
 fn indicator_snapshots(
     active: &PreparedTopology,
     canonical: &CanonicalGpuDisplay,
-    display: &WaveDisplay,
     step: u64,
     time_step: f64,
     simulated_time: f64,
+    fell_back: &mut bool,
 ) -> Result<Option<IndicatorSnapshots>, WaveError> {
     // A driven estimate is taken under the runtime the solver stepped the
     // field with, decoded from the same snapshot. Until a snapshot and a
@@ -551,8 +552,9 @@ fn indicator_snapshots(
         time,
         time_step: dt,
     };
-    let displacement = display
-        .snapshot_current
+    let (field, fallen) = super::snapshot_field(active, canonical);
+    *fell_back |= fallen;
+    let displacement = field
         .iter()
         .map(|value| f64::from(*value))
         .collect::<Vec<_>>();
@@ -1264,10 +1266,10 @@ mod tests {
             let built = indicator_snapshots(
                 &active,
                 &canonical,
-                &display,
                 display.snapshot_completed_steps,
                 dt,
                 0.0,
+                &mut false,
             )
             .unwrap()
             .expect("a full snapshot at its clock reads");

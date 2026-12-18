@@ -1,0 +1,4 @@
+about: a full snapshot leaves the latest live copy's painted field standing beside its own flux, so the field the display answers was read from another state
+test: cargo test --release -p funfern-app --lib -- canonical_gpu::tests::a_live_copy_carries_the_field_read_from_its_own_state
+expect: a snapshot painted with a live copy's field
+needs: cpu

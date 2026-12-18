@@ -407,6 +407,12 @@ impl TestDevice {
                 } else {
                     words.truncate(handles.node_count as usize);
                     words.push(metadata(run));
+                    // The painted field's words as a device that has not
+                    // read them yet holds them, which the host reads itself.
+                    words.extend(std::iter::repeat_n(
+                        GpuCanonicalStateWord::default(),
+                        tag.painted_count as usize,
+                    ));
                 }
                 Some((Some(tag.generation), bytes(words)))
             }

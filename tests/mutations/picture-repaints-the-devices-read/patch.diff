@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui.rs
++++ b/crates/funfern-app/src/ui.rs
+@@ -2539,7 +2539,7 @@
+         // The field the device read from the copy's own state, where a
+         // coefficient varies in time or follows its field and it read one;
+         // otherwise the host reads the flux, at the latest clock.
+-        if copy.values.field.len() == copy.values.flux.len() {
++        if false && copy.values.field.len() == copy.values.flux.len() {
+             display.picture.clone_from(&copy.values.field);
+         } else {
+             let (picture, fallen) = primary_field(

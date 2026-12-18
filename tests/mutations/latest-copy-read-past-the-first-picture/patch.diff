@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui.rs
++++ b/crates/funfern-app/src/ui.rs
+@@ -2586,7 +2586,7 @@
+     // The latest copy's field is painted only until a generation's first
+     // picture is played out, so it is read only until then: through a field
+     // law's maps every node took 14 to 18 ms at 87,000 nodes natively.
+-    if display.picture.len() == operator.degrees_of_freedom() {
++    if false {
+         display.current.clear();
+     } else {
+         let (current, fallen) = primary_field(

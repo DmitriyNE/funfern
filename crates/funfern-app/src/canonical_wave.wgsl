@@ -994,16 +994,26 @@ fn cubic_top(goal: f32, linear_top: f32, cubic: f32) -> f32 {
 // or the single-record complementary form below. Returns -1 on failure, with
 // the status already raised.
 fn solve_primary_radius(node: u32, local_time: f32, goal: f32) -> f32 {
+    let r = primary_radius_or_status(node, local_time, goal);
+    if r < 0.0 {
+        reject(u32(-r));
+        return -1.0;
+    }
+    return r;
+}
+
+// The radius `solve_primary_radius` finds, or minus the status it raises,
+// raising none: the painter reads a failed node as one it could not paint
+// rather than stopping the run over a picture.
+fn primary_radius_or_status(node: u32, local_time: f32, goal: f32) -> f32 {
     let bracket = primary_bracket(node, local_time);
     if !(bracket.x > 0.0) {
-        reject(STATUS_INVERSE_DOMAIN);
-        return -1.0;
+        return -f32(STATUS_INVERSE_DOMAIN);
     }
     var high = cubic_top(goal, goal / bracket.x, bracket.z);
     if bracket.y > 0.0 && high > bracket.y {
         if primary_site(node, local_time, bracket.y).x < goal * (1.0 - INVERSE_TOLERANCE) {
-            reject(STATUS_INVERSE_DOMAIN);
-            return -1.0;
+            return -f32(STATUS_INVERSE_DOMAIN);
         }
         high = bracket.y;
     }
@@ -1020,8 +1030,7 @@ fn solve_primary_radius(node: u32, local_time: f32, goal: f32) -> f32 {
         let newton = r - residual / site.y;
         r = select(0.5 * (low + high), newton, newton > low && newton < high);
     }
-    reject(STATUS_INVERSE_CONVERGENCE);
-    return -1.0;
+    return -f32(STATUS_INVERSE_CONVERGENCE);
 }
 
 // The primary field `U = P⁻¹(Q)` at `local_time`. A node without a field law
@@ -4500,6 +4509,44 @@ fn short_wave_apply_second(@builtin(global_invocation_id) id: vec3<u32>) {
     let node = id.x;
     if stopped() || short_wave_offset() == 0u || node >= control.counts_a.x { return; }
     set_candidate_q(node, short_wave_applied(node, candidate_q(node), true));
+}
+
+// What names the accepted state a painted field was read from: its lane and
+// the low 22 bits of its step, as the metadata word beside the live copy
+// carries them, offset by one so that a word never painted, zero, names
+// none. Exact in an f32.
+fn paint_tag() -> f32 {
+    return f32(1u + accepted_slot() + 2u * (control.clock_u32.w & 0x3fffffu));
+}
+
+// The field the painter shows on a medium whose coefficients vary in time or
+// follow their field: each node's accepted flux read through the maps the
+// step uses, at the clock's instant, into the lanes of its field word the
+// step and the filter leave free between them (`y`, and the state's tag in
+// `w`). It runs after a frame's last commit and the live copy carries the
+// words out (`copy_canonical_live`), so the host no longer inverts every
+// node's map for every picture. A node whose inverse fails is tagged with no
+// state and raises nothing: the host then reads that copy itself, as it did
+// every copy before, and reports the fallback. It reads a stopped run too,
+// whose state the copies still show.
+@compute @workgroup_size(128)
+fn paint_node_fields(@builtin(global_invocation_id) id: vec3<u32>) {
+    let node = id.x;
+    if node >= control.counts_a.x || !temporal_enabled() { return; }
+    let time = control.clock_f32.y;
+    let flux = accepted_q(node);
+    var field = 0.0;
+    var painted = true;
+    if !node_is_nonlinear(node) {
+        field = flux * temporal_inverse_primary_mass(node, time);
+    } else if flux != 0.0 {
+        let r = primary_radius_or_status(node, time, abs(flux));
+        painted = r >= 0.0;
+        field = select(-r, r, flux >= 0.0);
+    }
+    painted = painted && finite_scalar(field);
+    scratch[node_field_offset() + node].values.y = field;
+    scratch[node_field_offset() + node].values.w = select(0.0, paint_tag(), painted);
 }
 
 @compute @workgroup_size(128)

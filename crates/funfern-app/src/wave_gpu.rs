@@ -1258,15 +1258,16 @@ impl WaveGpuRequest {
 #[derive(Resource, Default)]
 pub struct WaveDisplay {
     pub generation: u64,
+    /// The latest copy's field, read only until a generation's first
+    /// `picture` is played out, which the painter shows until then.
     pub current: Vec<f32>,
     /// Canonical six-sample complementary flux read directly by vector and AMR
     /// consumers.
     pub complementary_flux: Vec<[f32; 2]>,
-    /// The primary field captured with `complementary_flux` by the latest
-    /// aligned full canonical snapshot. Vector and AMR consumers use it
-    /// rather than mixing a lower-cadence complementary field with the live
-    /// primary display stream.
-    pub snapshot_current: Vec<f32>,
+    /// The step of the latest aligned full canonical snapshot, whose field
+    /// AMR reads when it takes an estimate (`snapshot_field`), rather than
+    /// mixing a lower-cadence complementary field with the live primary
+    /// display stream.
     pub snapshot_completed_steps: u64,
     /// Gate O: the integrated field `r` from the latest full canonical
     /// snapshot, empty without a restoring law.

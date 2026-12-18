@@ -1,0 +1,4 @@
+about: a live copy's painted field is taken where any of its words names the copy's state, so a picture paints words never read, read a step before, or whose inverse failed
+test: cargo test --release -p funfern-app --lib -- canonical_gpu::tests::a_live_copy_carries_the_field_read_from_its_own_state
+expect: a word never read, or a failed inverse
+needs: cpu

@@ -1,0 +1,10 @@
+--- a/crates/funfern-app/src/canonical_gpu.rs
++++ b/crates/funfern-app/src/canonical_gpu.rs
+@@ -7276,7 +7276,6 @@
+             .raw_primary
+             .extend(words.iter().take(tag.node_count as usize).copied());
+         display.raw_state = words;
+-        display.painted_field.clear();
+     } else {
+         if words.len() < tag.painted_count as usize {
+             return;
