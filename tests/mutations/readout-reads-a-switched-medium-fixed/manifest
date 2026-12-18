@@ -1,4 +1,0 @@
-about: the energy readout takes the fixed breakdown's bulk energy for a switched or pumped medium, the authored quadratic form rather than the energy its current mass stores, which also feeds the AMR energy peak
-test: cargo test --release -p funfern-app --lib -- ui::runtime::tests::a_switched_snapshots_readout_reads_its_current_mass
-expect: read [0-9.e+-]+, authored
-needs: cpu

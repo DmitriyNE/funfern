@@ -123,7 +123,7 @@ use capture::Capture;
 use coordinator::Coordinator;
 use device_status::DeviceStatus;
 use edit_tools::EditTools;
-use energy::EnergyReadout;
+use energy::{EnergyJob, EnergyReadout};
 use events::*;
 use exposure::*;
 use field_display::FieldDisplay;
@@ -2503,27 +2503,6 @@ fn primary_field_view(
     temporal_view(active, canonical, held, time, |operator| {
         operator.has_temporal_laws() || operator.has_field_laws()
     })
-}
-
-/// The maps of a generation whose coefficients follow their own field, at a
-/// full snapshot's time, for the readouts only such a medium has.
-pub(crate) fn field_law_view(
-    active: &PreparedTopology,
-    canonical: &CanonicalGpuDisplay,
-    held: Option<&funfern_core::CanonicalMaterialRuntimeState>,
-) -> Option<(
-    std::sync::Arc<funfern_core::CanonicalTemporalWaveOperator>,
-    funfern_core::CanonicalMaterialRuntimeState,
-    f64,
-    bool,
-)> {
-    temporal_view(
-        active,
-        canonical,
-        held,
-        canonical.full_snapshot_seconds(),
-        |operator| operator.has_field_laws(),
-    )
 }
 
 /// `held` is the last runtime a snapshot and the clock agreed on, which the

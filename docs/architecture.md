@@ -1336,7 +1336,10 @@ test covers every assembly path.
 The operator, state, sources, and controls use Bevy's render-world buffers and its
 existing wgpu device. State remains GPU-resident; asynchronous primary readback
 supplies the egui field colors, while lower-cadence full snapshots supply the
-canonical energy and AMR diagnostics. Vector arrows use a separate compact
+canonical energy and AMR diagnostics. A snapshot's energy and its field laws'
+strengths are read over frames, a range of nodes and samples at a time in the
+frame's cooperative share (`CanonicalEnergyReading`, `EnergyJob`), with the
+same sums in the same order as the one-pass readouts. Vector arrows use a separate compact
 display-rate consumer: the CPU chooses one stencil per cell of a quantized,
 world-origin-anchored lattice covering the view plus a one-cell apron. Panning
 therefore translates the existing interior arrows with the scene and rebuilds
@@ -1814,7 +1817,7 @@ exact distance transform of a raster over the mesh. Within it the largest elemen
 the authored mesh's, a limit that refines a coarsened element back as the field
 approaches, and it grows linearly to the Advanced maximum at twice the reach.
 
-The app advances coefficient sampling, indicator, and adaptation jobs in soft 2 ms
+The app advances coefficient sampling, indicator, adaptation and snapshot-energy jobs in soft 2 ms
 slices, rejects stale mesh/GPU/settings generations, and waits between estimates.
 Each of these floors, the stationary flux's 2 ms and the preparation's 4 ms
 among them, grows with the frames' own waits: a job on the main thread is lent

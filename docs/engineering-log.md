@@ -36152,3 +36152,69 @@ the device.
 - **Docs.** plan.md's "Worth checking sometime" takes the readout's cost
   where a coefficient does vary in time or follow its field.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-18 — A snapshot's energy is read over frames as a cooperative job
+
+- **Why.** The energy readout read the newest full snapshot in one frame,
+  every quarter second. After the restoring-only medium took the fixed
+  breakdown (24d6108), ten gallery scenes still went through
+  `energy_at`: the pumped, switched and modulated media and the Doppler
+  mirror, a coefficient varying in time, and the Kerr slab and the spatial
+  soliton, a coefficient following its field. At their own meshes, 8,300
+  to 8,700 nodes (the pumped drum 2,600), the readout took 0.2 to 2.7 ms
+  natively, within the learned lend's margin; scaled by the nodes, at
+  87,000 nodes and a faint field it would take 6 to 13 ms for the first
+  and 23 to 28 for the second, which also inverted every node's map
+  twice, once for the energy and once for `nonlinear_strength`.
+- **Change.** `CanonicalEnergyReading` (`canonical_temporal/reading.rs`)
+  reads a snapshot a range of nodes, samples or contributions at a time:
+  the fixed breakdown's sums where the coefficients are the authored ones,
+  the maps' where one varies in time or follows its field, the thin gaps'
+  and outgoing lanes, and the restoring store. Its sums are those of
+  `canonical_energy_breakdown`, `energy_at`, `restoring_energy` and
+  `nonlinear_strength`, term for term and in their order, so a reading
+  comes out bit for bit as those did however it is cut, and a field-law
+  node's map is inverted once for both its energy and its strength. In
+  the app `EnergyJob` holds the snapshot's fields and the generation they
+  belong to; `Playground::read_energy` advances it 256 items a unit in
+  the frame's cooperative share, books what it spent in the lend, reports
+  the energy and the strengths once done, and drops a reading of a
+  generation no longer running. A new reading starts a quarter second
+  after the last began, once it is done. `field_law_view` went with the
+  second pass.
+- **Results.** Natively, at the large edge, against the one-pass readouts
+  (the breakdown, `energy_at` and `nonlinear_strength`) at fields up to
+  0.5: the Kerr slab, 86,979 nodes, 48 to 49 ms in one frame
+  against a reading of 21 to 25 ms in all, a unit of 1,024 nodes up to
+  1 ms, so a unit is 256; the time crystal, 86,265 nodes, 11 to 12 ms
+  against 12 ms, units of 0.07 ms; the double slit 1.0 ms against 1.0,
+  units of 0.007 ms. In Chrome the `preparation` fixture's frames part
+  against the morning's run (24d6108): the double slit's and the plasma
+  mirror's acts at rest in the same times to 0.1 or 0.2 s, their busiest
+  frames within 2 ms either way. A first run, beside another session's
+  job at a load of 16 to 18 on ten cores, came out three to five times
+  slower in every act and failed the page-load check; it measured the
+  load. On the Kerr slab at the large edge Chrome's frames are busy 36 to
+  45 ms each, at rest too, about 60 ms apart, which hides the reading:
+  the painted field of a medium whose coefficients vary in time or follow
+  their field is read through the maps on the CPU at every node, for the
+  live field, the picture copy and the snapshot.
+- **Found on the way.** The reading's ranges added the unit count to
+  where a stage stopped, which overflows for a count past the stage's end
+  resumed mid-stage; they saturate, and the test resumes so.
+- **Tests.** In `ui/runtime.rs`:
+  `a_reading_cut_into_units_reports_what_the_one_pass_readouts_did` (an
+  authored, a pumped and a Kerr medium, in units of 1, 7, 256, all at
+  once, and 7 then all: the energy and the strengths equal the one-pass
+  readouts' bit for bit), `a_reading_of_a_generation_no_longer_running_is_dropped`,
+  and this morning's two readout tests, now
+  `a_switched_snapshots_reading_reads_its_current_mass` and
+  `a_restoring_snapshots_reading_takes_the_fixed_bulk_energy`.
+- **Mutations**, all detected: `reading-reads-a-switched-medium-fixed`
+  (this morning's `readout-reads-a-switched-medium-fixed`, moved with the
+  code), `reading-resumes-past-where-it-stopped` and
+  `reading-of-a-stale-generation-reported`.
+- **Docs.** architecture.md's paragraphs on the full snapshots and on the
+  cooperative jobs take the reading; plan.md's "Worth checking sometime"
+  entry on the readout, added this morning, is gone.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

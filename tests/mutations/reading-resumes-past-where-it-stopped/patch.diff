@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/canonical_temporal/reading.rs
++++ b/crates/funfern-core/src/canonical_temporal/reading.rs
+@@ -225,7 +225,7 @@
+                         }
+                     }
+                     self.stage = if end < nodes {
+-                        ReadingStage::Primary(end)
++                        ReadingStage::Primary(end + 1)
+                     } else {
+                         ReadingStage::Complementary(0)
+                     };

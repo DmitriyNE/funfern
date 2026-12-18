@@ -2000,15 +2000,6 @@ is next touched.
   about five land a frame, and C9's device harness, gated the same way
   without continuous full readbacks, waited 30 to 45 s for each sample.
   Not seen on Metal or on CI's lavapipe (C9, 2026-11-14).
-- The energy readout (`snapshot_energy`, `ui/runtime.rs`) reads the newest
-  full snapshot on the main thread every quarter second: at 87,000 nodes
-  natively on the M1 Max 1.6 ms for the fixed breakdown and 1.3 for a
-  restoring store, and 5.3 more where a coefficient varies in time or
-  follows its field (`energy_at`), about one and a half times that in
-  Chrome. A large mesh of such a scene carries one frame in 16 at 60 Hz
-  that may overrun its refresh. Spreading the readout over frames, or onto
-  a worker, would remove it; a medium with a restoring law alone takes the
-  breakdown's bulk energy since 2026-12-17.
 
 ## Working practice
 

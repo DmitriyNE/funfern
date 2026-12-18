@@ -884,6 +884,7 @@ impl Playground {
                             self.restart_probe_traces();
                             self.energy.total = None;
                             self.energy.nonlinear_strength.clear();
+                            self.energy.job = None;
                             self.adaptation.controller.energy_peak = 0.0;
                         } else if let Some(snapshot) = request.handed_over_at() {
                             // The recorders are set up for the target later
@@ -1255,7 +1256,8 @@ impl Playground {
             && display.generation == request.generation()
             && display.primary_flux.len() == active.canonical_operator.degrees_of_freedom()
         {
-            if display.full_readbacks != self.energy.readback
+            if self.energy.job.is_none()
+                && display.full_readbacks != self.energy.readback
                 && display.full_readback_at == display.readbacks
                 && self.energy.updated.elapsed().as_secs_f64() >= 0.25
             {
@@ -1281,13 +1283,6 @@ impl Playground {
                     .iter()
                     .map(|value| f64::from(*value))
                     .collect::<Vec<_>>();
-                let breakdown = canonical_energy_breakdown(
-                    &active.canonical_operator,
-                    &primary,
-                    &complementary,
-                    &auxiliary,
-                )
-                .ok();
                 // A field-dependent medium stores the Legendre dual of its
                 // co-energy, not the quadratic form, and an oscillator's
                 // integrated field stores `Σ m₀V(r)`; the gap and pole stores
@@ -1300,38 +1295,16 @@ impl Playground {
                 // straddling snapshot read four times the energy and raised
                 // the dormant threshold for good (UI-3 of the 2026-10-20
                 // review).
-                let aligned = view.as_ref().is_none_or(|(.., aligned)| *aligned);
-                let energy = if aligned {
-                    snapshot_energy(
-                        breakdown,
-                        view.as_ref()
-                            .map(|(temporal, runtime, time, _)| (&**temporal, runtime, *time)),
-                        &primary,
-                        &complementary,
-                        &integrated,
-                    )
-                } else {
-                    self.energy.total
-                };
-                if aligned
-                    && let Some(energy) =
-                        energy.filter(|energy| energy.is_finite() && *energy > 0.0)
-                {
-                    // Full snapshots run throughout the simulation, whether
-                    // AMR is currently enabled or not. Preserve that history
-                    // so AMR enabled after a pulse does not establish its
-                    // "run" peak from the numerical tail it is meant to ignore.
-                    self.adaptation.controller.observe_energy(energy);
-                }
-                self.energy.total = energy;
-                if aligned {
-                    self.energy.nonlinear_strength = super::field_law_view(active, display, held)
-                        .and_then(|(temporal, runtime, time, _)| {
-                            temporal
-                                .nonlinear_strength(&primary, &complementary, time, &runtime)
-                                .ok()
-                        })
-                        .unwrap_or_default();
+                if view.as_ref().is_none_or(|(.., aligned)| *aligned) {
+                    self.energy.job = Some(EnergyJob::new(
+                        active.clone(),
+                        request.generation(),
+                        view.map(|(temporal, runtime, time, _)| (temporal, runtime, time)),
+                        primary,
+                        complementary,
+                        auxiliary,
+                        integrated,
+                    ));
                 }
                 self.energy.readback = display.full_readbacks;
                 self.energy.updated = Instant::now();
@@ -1340,12 +1313,51 @@ impl Playground {
                 self.read_device_clock(clock);
             }
         }
+        self.read_energy(request.generation());
         self.pacing.accumulate_step_rate(
             request.generation(),
             self.completed_steps,
             self.pacing.rate_started.elapsed().as_secs_f64(),
         );
     }
+
+    /// Takes the newest snapshot's energy reading further in the frame's
+    /// cooperative share, and reports it once done. A reading of a
+    /// generation no longer running is dropped.
+    fn read_energy(&mut self, generation: u64) {
+        let Some(job) = &mut self.energy.job else {
+            return;
+        };
+        if !job.belongs_to(self.runtime.active(), generation) {
+            self.energy.job = None;
+            return;
+        }
+        let lent = self.pacing.frame_lends(Self::COOPERATIVE_FRAME_BUDGET);
+        let started = Instant::now();
+        let mut done = false;
+        while !done && started.elapsed() < lent {
+            done = job.advance(EnergyJob::UNIT);
+        }
+        self.pacing
+            .frame_spent(Self::COOPERATIVE_FRAME_BUDGET, started.elapsed());
+        if !done {
+            return;
+        }
+        let Some(job) = self.energy.job.take() else {
+            return;
+        };
+        let energy = job.energy();
+        if let Some(energy) = energy.filter(|energy| energy.is_finite() && *energy > 0.0) {
+            // Full snapshots run throughout the simulation, whether AMR is
+            // currently enabled or not. Preserve that history so AMR enabled
+            // after a pulse does not establish its "run" peak from the
+            // numerical tail it is meant to ignore.
+            self.adaptation.controller.observe_energy(energy);
+        }
+        self.energy.total = energy;
+        self.energy.nonlinear_strength = job.strengths();
+    }
+
     /// Banks the progress the solver made since the previous frame and closes
     /// the averaging window when it is full.
     ///
@@ -1534,45 +1546,6 @@ impl Playground {
 fn fixed_batch() -> Option<u64> {
     static FIXED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *FIXED.get_or_init(|| std::env::var("FUNFERN_FIXED_BATCH").ok()?.parse().ok())
-}
-
-/// The energy a full snapshot stores: the fixed breakdown's where the
-/// coefficients are the authored ones, read through the snapshot's maps at
-/// `time` where one varies in time or follows its field, and a restoring
-/// law's store added. `None` where it cannot be read, as for a snapshot
-/// without the `r` a restoring store needs, rather than an energy missing a
-/// store.
-///
-/// A medium with a restoring law alone, as the plasma mirror's, keeps the
-/// authored coefficients, and `energy_at` read them again: at its 87,213
-/// nodes it took 5.3 ms of an 8.2 ms readout every quarter second, the
-/// every-16th-frame spike of its density edit (2026-12-17).
-fn snapshot_energy(
-    breakdown: Option<CanonicalEnergyBreakdown>,
-    view: Option<(
-        &CanonicalTemporalWaveOperator,
-        &CanonicalMaterialRuntimeState,
-        f64,
-    )>,
-    primary: &[f64],
-    complementary: &[Point2],
-    integrated: &[f64],
-) -> Option<f64> {
-    let Some((temporal, runtime, time)) = view else {
-        return breakdown.map(CanonicalEnergyBreakdown::total);
-    };
-    let breakdown = breakdown?;
-    if temporal.has_restoring() && integrated.len() != temporal.base().degrees_of_freedom() {
-        return None;
-    }
-    let bulk = if temporal.has_temporal_laws() || temporal.has_field_laws() {
-        temporal
-            .energy_at(primary, complementary, time, runtime)
-            .ok()?
-    } else {
-        breakdown.primary + breakdown.complementary
-    };
-    Some(bulk + breakdown.thin_gap + breakdown.outgoing + temporal.restoring_energy(integrated))
 }
 
 /// The material runtime the running generation stepped with: the display's
@@ -2943,10 +2916,92 @@ mod tests {
         );
     }
 
-    /// The readout reads a switched medium's snapshot through its maps, at
+    /// A snapshot's fields on `active`'s operator: fluxes that vary from
+    /// node to node, `amplitude` times the authored field, and lanes and an
+    /// `r` of their own.
+    fn snapshot_fields(
+        active: &PreparedTopology,
+        amplitude: f64,
+    ) -> (Vec<f64>, Vec<Point2>, Vec<f64>, Vec<f64>) {
+        let operator = &active.canonical_operator;
+        let primary = operator
+            .primary_mass()
+            .iter()
+            .enumerate()
+            .map(|(node, mass)| amplitude * mass * (node as f64 * 0.37).sin())
+            .collect::<Vec<_>>();
+        let complementary = operator
+            .constitutive_samples()
+            .iter()
+            .enumerate()
+            .map(|(index, sample)| {
+                let field = Point2::new((index as f64 * 0.11).cos(), (index as f64 * 0.23).sin());
+                let inverse = sample.complementary_inverse;
+                // The flux whose authored field is `field`.
+                let det = inverse.xx * inverse.yy - inverse.xy * inverse.xy;
+                Point2::new(
+                    (inverse.yy * field.x - inverse.xy * field.y) / det,
+                    (inverse.xx * field.y - inverse.xy * field.x) / det,
+                ) * amplitude
+            })
+            .collect::<Vec<_>>();
+        let lanes = operator.thin_gap_samples().len()
+            + operator
+                .outgoing_boundary()
+                .map_or(0, |boundary| boundary.auxiliary_count());
+        let auxiliary = (0..lanes)
+            .map(|lane| 0.01 * (lane as f64 * 0.53).sin())
+            .collect::<Vec<_>>();
+        let integrated = (0..operator.degrees_of_freedom())
+            .map(|node| amplitude * (node as f64 * 0.19).cos())
+            .collect::<Vec<_>>();
+        (primary, complementary, auxiliary, integrated)
+    }
+
+    /// The energy and strengths a reading of `fields` reports, advanced by
+    /// each of `units` in turn, the last until it is done, through
+    /// `active`'s temporal operator at `time` where it has one.
+    fn read_in_units(
+        active: &Arc<PreparedTopology>,
+        fields: &(Vec<f64>, Vec<Point2>, Vec<f64>, Vec<f64>),
+        time: f64,
+        units: &[usize],
+    ) -> (Option<f64>, Vec<CanonicalNonlinearStrength>) {
+        let maps = active
+            .canonical_temporal_operator
+            .clone()
+            .map(|temporal| (temporal.clone(), temporal.initial_runtime(), time));
+        let mut job = EnergyJob::new(
+            active.clone(),
+            1,
+            maps,
+            fields.0.clone(),
+            fields.1.clone(),
+            fields.2.clone(),
+            fields.3.clone(),
+        );
+        let mut advances = 0;
+        while !job.advance(units[advances.min(units.len() - 1)]) {
+            advances += 1;
+            assert!(advances < 10_000_000, "the reading never ends");
+        }
+        (job.energy(), job.strengths())
+    }
+
+    /// `material` updated through `change`, prepared and activated.
+    fn medium(change: impl FnOnce(&mut Material)) -> Arc<PreparedTopology> {
+        let mut state = Playground::default();
+        let mut material = state.editor.document.model.draft.materials[0].clone();
+        change(&mut material);
+        state.editor.update_material(material).unwrap();
+        settle(&mut state.editor);
+        activate(&mut state)
+    }
+
+    /// The reading reads a switched medium's snapshot through its maps, at
     /// half the authored energy here, and never takes the fixed breakdown's.
     #[test]
-    fn a_switched_snapshots_readout_reads_its_current_mass() {
+    fn a_switched_snapshots_reading_reads_its_current_mass() {
         let (active, display) = doubled_mass_medium();
         let operator = &active.canonical_operator;
         let primary = operator.primary_mass().to_vec();
@@ -2955,20 +3010,23 @@ mod tests {
             + operator
                 .outgoing_boundary()
                 .map_or(0, |boundary| boundary.auxiliary_count());
-        let breakdown =
+        let authored =
             canonical_energy_breakdown(operator, &primary, &complementary, &vec![0.0; auxiliary])
-                .unwrap();
+                .unwrap()
+                .total();
         let (temporal, runtime, time, _) =
             super::super::stored_energy_view(&active, &display, None).unwrap();
-        let energy = super::snapshot_energy(
-            Some(breakdown),
-            Some((&*temporal, &runtime, time)),
-            &primary,
-            &complementary,
-            &[],
-        )
-        .unwrap();
-        let authored = breakdown.total();
+        let mut job = EnergyJob::new(
+            active.clone(),
+            1,
+            Some((temporal, runtime, time)),
+            primary,
+            complementary,
+            vec![0.0; auxiliary],
+            Vec::new(),
+        );
+        while !job.advance(EnergyJob::UNIT) {}
+        let energy = job.energy().unwrap();
         assert!(
             (energy - 0.5 * authored).abs() <= 1.0e-9 * authored,
             "read {energy}, authored {authored}"
@@ -2976,64 +3034,176 @@ mod tests {
     }
 
     /// A medium with a restoring law alone keeps the authored coefficients:
-    /// the readout takes the fixed breakdown's bulk energy, which is the one
-    /// its maps read, and adds the restoring store.
+    /// the reading takes the fixed breakdown's bulk energy, which is the one
+    /// its maps read, and adds the restoring store; a snapshot without its
+    /// `r` has none.
     #[test]
-    fn a_restoring_snapshots_readout_takes_the_fixed_bulk_energy() {
-        let mut state = Playground::default();
-        let mut material = state.editor.document.model.draft.materials[0].clone();
-        material.restoring = RestoringLaw::KleinGordon {
-            omega0: ScalarField::constant(3.0),
-        };
-        state.editor.update_material(material).unwrap();
-        settle(&mut state.editor);
-        let active = activate(&mut state);
+    fn a_restoring_snapshots_reading_takes_the_fixed_bulk_energy() {
+        let active = medium(|material| {
+            material.restoring = RestoringLaw::KleinGordon {
+                omega0: ScalarField::constant(3.0),
+            };
+        });
         let temporal = active.canonical_temporal_operator.as_ref().unwrap();
         assert!(
             temporal.has_restoring() && !temporal.has_temporal_laws() && !temporal.has_field_laws()
         );
-        let operator = &active.canonical_operator;
-        let nodes = operator.degrees_of_freedom();
-        let primary = (0..nodes)
-            .map(|node| 0.01 * (node as f64 * 0.37).sin())
-            .collect::<Vec<_>>();
-        let complementary = (0..operator.complementary_degrees_of_freedom())
-            .map(|sample| {
-                Point2::new((sample as f64 * 0.11).cos(), (sample as f64 * 0.23).sin()) * 0.01
-            })
-            .collect::<Vec<_>>();
-        let integrated = (0..nodes)
-            .map(|node| (node as f64 * 0.19).cos())
-            .collect::<Vec<_>>();
-        let auxiliary = operator.thin_gap_samples().len()
-            + operator
-                .outgoing_boundary()
-                .map_or(0, |boundary| boundary.auxiliary_count());
-        let breakdown =
-            canonical_energy_breakdown(operator, &primary, &complementary, &vec![0.0; auxiliary])
-                .unwrap();
-        let runtime = temporal.initial_runtime();
-        let read = |integrated: &[f64]| {
-            super::snapshot_energy(
-                Some(breakdown),
-                Some((&**temporal, &runtime, 1.0)),
-                &primary,
-                &complementary,
-                integrated,
-            )
-        };
-        let energy = read(&integrated).unwrap();
-        let store = temporal.restoring_energy(&integrated);
-        let through_maps = temporal
-            .energy_at(&primary, &complementary, 1.0, &runtime)
-            .unwrap()
-            + store;
+        let fields = snapshot_fields(&active, 0.01);
+        let (primary, complementary, auxiliary, integrated) = &fields;
+        let breakdown = canonical_energy_breakdown(
+            &active.canonical_operator,
+            primary,
+            complementary,
+            auxiliary,
+        )
+        .unwrap();
+        let store = temporal.restoring_energy(integrated);
+        let (energy, strengths) = read_in_units(&active, &fields, 1.0, &[EnergyJob::UNIT]);
+        let energy = energy.unwrap();
+        assert_eq!(
+            energy,
+            breakdown.primary
+                + breakdown.complementary
+                + breakdown.thin_gap
+                + breakdown.outgoing
+                + store
+        );
         assert!(store > 1.0e-2 * energy, "a store of {store} in {energy}");
+        let through_maps = temporal
+            .energy_at(primary, complementary, 1.0, &temporal.initial_runtime())
+            .unwrap()
+            + breakdown.thin_gap
+            + breakdown.outgoing
+            + store;
         assert!(
             (energy - through_maps).abs() <= 1.0e-12 * energy,
             "read {energy}, through the maps {through_maps}"
         );
-        assert_eq!(read(&[]), None, "a snapshot without its r has none");
+        assert!(strengths.is_empty());
+        let without_r = (
+            primary.clone(),
+            complementary.clone(),
+            auxiliary.clone(),
+            Vec::new(),
+        );
+        assert_eq!(
+            read_in_units(&active, &without_r, 1.0, &[EnergyJob::UNIT]).0,
+            None
+        );
+    }
+
+    /// The reading spread over frames reports what the one-pass readouts it
+    /// replaced did, bit for bit, however it is cut: the fixed breakdown on
+    /// an authored medium, and the maps' energy and the strengths on a
+    /// pumped medium and on a Kerr one.
+    #[test]
+    fn a_reading_cut_into_units_reports_what_the_one_pass_readouts_did() {
+        let preset = |name: &str| {
+            law_presets()
+                .iter()
+                .find(|preset| preset.name == name && preset.row == LawPresetRow::Mass)
+                .unwrap()
+        };
+        let media = [
+            ("authored", medium(|_| {})),
+            (
+                "pumped",
+                medium(|material| {
+                    *material = apply_law_preset(preset("Parametric pump"), material).unwrap();
+                }),
+            ),
+            (
+                "Kerr",
+                medium(|material| {
+                    *material = apply_law_preset(preset("Kerr medium"), material).unwrap();
+                }),
+            ),
+        ];
+        let time = 0.37;
+        for (name, active) in &media {
+            let fields = snapshot_fields(active, 0.6);
+            let (primary, complementary, auxiliary, _) = &fields;
+            let breakdown = canonical_energy_breakdown(
+                &active.canonical_operator,
+                primary,
+                complementary,
+                auxiliary,
+            )
+            .unwrap();
+            let (energy, strengths) = match &active.canonical_temporal_operator {
+                None => (breakdown.total(), Vec::new()),
+                Some(temporal) => {
+                    let runtime = temporal.initial_runtime();
+                    let bulk = temporal
+                        .energy_at(primary, complementary, time, &runtime)
+                        .unwrap();
+                    (
+                        bulk + breakdown.thin_gap + breakdown.outgoing + 0.0,
+                        temporal
+                            .nonlinear_strength(primary, complementary, time, &runtime)
+                            .unwrap(),
+                    )
+                }
+            };
+            assert_eq!(
+                *name == "Kerr",
+                !strengths.is_empty(),
+                "{name}: a field law's strengths and no other's"
+            );
+            if *name == "pumped" {
+                assert!(
+                    (energy - breakdown.total()).abs() > 1.0e-6 * energy,
+                    "the pump moves the mass at {time}"
+                );
+            }
+            for units in [
+                &[1][..],
+                &[7],
+                &[EnergyJob::UNIT],
+                &[usize::MAX],
+                &[7, usize::MAX],
+            ] {
+                let read = read_in_units(active, &fields, time, units);
+                assert_eq!(
+                    read,
+                    (Some(energy), strengths.clone()),
+                    "{name} in units of {units:?}"
+                );
+            }
+        }
+    }
+
+    /// A reading of a generation no longer running is dropped, never
+    /// reported or fed to the AMR peak.
+    #[test]
+    fn a_reading_of_a_generation_no_longer_running_is_dropped() {
+        let mut state = Playground::default();
+        let active = activate(&mut state);
+        let fields = snapshot_fields(&active, 0.6);
+        let job = || {
+            EnergyJob::new(
+                active.clone(),
+                4,
+                None,
+                fields.0.clone(),
+                fields.1.clone(),
+                fields.2.clone(),
+                fields.3.clone(),
+            )
+        };
+        state.energy.job = Some(job());
+        state.read_energy(5);
+        assert!(state.energy.job.is_none());
+        assert_eq!(state.energy.total, None, "a stale reading reported");
+        assert_eq!(state.adaptation.controller.energy_peak, 0.0);
+        state.energy.job = Some(job());
+        state.read_energy(4);
+        assert!(
+            state.energy.job.is_none(),
+            "a small reading ends in its frame"
+        );
+        assert!(state.energy.total.is_some_and(|energy| energy > 0.0));
+        assert!(state.adaptation.controller.energy_peak > 0.0);
     }
 
     /// GPU-7 of the 2026-10-20 review: a candidate with a buffer past what

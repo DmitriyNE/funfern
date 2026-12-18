@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/energy.rs
++++ b/crates/funfern-app/src/ui/energy.rs
+@@ -99,7 +99,7 @@
+         generation: u64,
+     ) -> bool {
+         active.is_some_and(|active| Arc::ptr_eq(active, &self.active))
+-            && generation == self.generation
++            || generation == self.generation
+     }
+ 
+     /// Reads `units` more; true once the reading is done.

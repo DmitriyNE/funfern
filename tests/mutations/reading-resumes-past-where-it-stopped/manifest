@@ -1,0 +1,4 @@
+about: an energy reading spread over frames resumes a node past where it stopped, so the nodes at the cuts go unread and the energy depends on how the frames cut it
+test: cargo test --release -p funfern-app --lib -- ui::runtime::tests::a_reading_cut_into_units_reports_what_the_one_pass_readouts_did
+expect: in units of \[1\]
+needs: cpu

@@ -33,6 +33,9 @@ use crate::{
     canonical_area_contribution, complementary_interpolation_weights,
 };
 
+mod reading;
+pub use reading::*;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CanonicalMaterialDrive {
     MassCoefficient,

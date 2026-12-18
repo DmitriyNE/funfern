@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/canonical_temporal/reading.rs
++++ b/crates/funfern-core/src/canonical_temporal/reading.rs
+@@ -84,7 +84,7 @@
+     ) -> Self {
+         let temporal = maps.map(|maps| maps.operator);
+         let mapped = temporal
+-            .is_some_and(|temporal| temporal.has_temporal_laws() || temporal.has_field_laws());
++            .is_some_and(|temporal| temporal.has_field_laws());
+         let field_laws = temporal.is_some_and(CanonicalTemporalWaveOperator::has_field_laws);
+         let restoring = temporal.is_some_and(CanonicalTemporalWaveOperator::has_restoring);
+         let fits = |operator: &CanonicalWaveOperator| {

@@ -1,0 +1,4 @@
+about: an energy reading of a generation no longer running is reported, and its energy fed to the AMR peak after a Reset cleared it
+test: cargo test --release -p funfern-app --lib -- ui::runtime::tests::a_reading_of_a_generation_no_longer_running_is_dropped
+expect: a stale reading reported
+needs: cpu
