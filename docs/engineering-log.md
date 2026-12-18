@@ -36413,3 +36413,21 @@ the device.
 - **Mutation**, detected: `retime-guard-kept-across-speeds`.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; the device is
   untouched, so no device suite.
+
+## 2026-12-19 — The rejection fixture takes twice the deadline on CI's SwiftShader
+
+- **Found by the nightly** (b673f97's, 50234344690): the `rejection` page,
+  cold and served without the pool, ran past its 1,500 s at "running the
+  corrected generation", where it took 18.4 and 21.0 minutes on the two
+  nights before.
+- **Not the code.** That night every page of the cell ran slower, by 8%
+  (the cavity, 6.3 to 6.8 minutes) up to 72% (`device-loss`, 4.0 to 6.9),
+  and whole jobs vary up to threefold from night to night. The fixture is
+  a Kerr cavity, the medium b673f97 and 7ef19bf touch, so it was timed on
+  the M1 Max's SwiftShader in Chrome, served so, cold: 10 min 30 s at
+  b673f97's parent (24d6108) and 10 min 26 s at 7278c89, the same refusal
+  at step 788 and the same endpoint hash after 1,044.
+- **Change.** `rejection` takes twice the deadline in the spec's
+  `runLength`, as `neutral-remesh` did for the same reason; a page that
+  hangs is still caught at 50 minutes.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

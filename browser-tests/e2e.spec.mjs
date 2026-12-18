@@ -93,6 +93,13 @@ const runLength = {
   // the pool: its warm start ran out of 1,500 s on CI's SwiftShader once,
   // passing on the nights before (2026-11-20).
   "neutral-remesh": 2,
+  // A Kerr cavity run to its refusal, retried, raised and run on, with the
+  // reference beside it on the main thread where the page has no pool: 18.4
+  // and 21.0 minutes cold on CI's SwiftShader, then past its 25 on a night
+  // when every page of its cell ran slower (2026-12-18). The M1 Max's
+  // SwiftShader takes 10.5 both at that night's commit's parent and at
+  // 7278c89, so the page did not slow down: the runner did.
+  rejection: 2,
   "handoff-memory-running-late": 2,
   observables: 6,
   observers: 2,
