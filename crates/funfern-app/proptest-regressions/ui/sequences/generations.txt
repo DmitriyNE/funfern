@@ -4,3 +4,4 @@
 #
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
+cc ba0fd03c79da7ce71e42fd69968b3e8f579fd0ee1ebaa8ef0fdde3f34c3a3888 # shrinks to 2x asked a retime, 0.25x set while it prepared, 2x again (CI, 2026-12-18)

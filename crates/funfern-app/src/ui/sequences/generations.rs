@@ -1722,6 +1722,33 @@ fn a_refused_retime_is_not_asked_again() {
     );
 }
 
+/// Found by the runtime sequences on CI: 2x asked a retime and kept the step
+/// and speed it asked at, 0.25x was set while the retimed candidate prepared,
+/// and the candidate landed in place at 0.25x's step. Every frame at 0.25x
+/// waited on the preparation, so none forgot the guard, and 2x set again
+/// found it and never asked: the run kept 0.25x's step at 2x. Another speed
+/// lets a retime ask again, as the model's `Step::Speed` does.
+#[test]
+fn a_speed_left_and_set_again_while_its_retime_prepares_asks_again() {
+    let quarter = Act::Speed(0);
+    let double = Act::Speed(2);
+    let mut session = Session::start();
+    session.step(&Act::Validate);
+    session.step(&quarter);
+    for _ in 0..5 {
+        session.step(&Act::Frame(Some(3)));
+    }
+    session.step(&Act::Readbacks(0));
+    session.step(&double);
+    session.step(&Act::Frame(Some(0)));
+    session.step(&Act::Frame(Some(0)));
+    session.step(&quarter);
+    session.step(&Act::Frame(Some(0)));
+    session.step(&Act::Frame(None));
+    session.step(&double);
+    session.quiesce();
+}
+
 /// Found by the runtime sequences: a scene whose draft an edit made invalid
 /// before its first validation never ran, since nothing was prepared while
 /// the draft was invalid, and neither did one opened with an invalid draft.

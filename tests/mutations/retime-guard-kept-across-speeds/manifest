@@ -1,0 +1,4 @@
+about: a retime's guard is forgotten only once nothing is in flight, so a speed left and set again while its retime prepares never asks again
+test: cargo test --release -p funfern-app --lib -- a_speed_left_and_set_again_while_its_retime_prepares_asks_again
+expect: the step [0-9.e-]+ is not the speed's
+needs: cpu

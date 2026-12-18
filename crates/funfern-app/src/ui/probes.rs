@@ -652,6 +652,19 @@ impl Playground {
     /// time it runs. Clearing the requested revision is the lever a document
     /// load pulls.
     pub(super) fn retime_for_speed(&mut self) {
+        // Another speed set lets a retime ask again, as the model's
+        // `Step::Speed` does, even while the last one still prepares. The
+        // guard was forgotten only past the waits below: 2x asked, 0.25x set
+        // while it prepared and met in place, and 2x again found 2x's guard
+        // and never asked, so the run kept 0.25x's step.
+        let speed = self.editor.document.presentation.simulation_speed;
+        if self
+            .coordinator
+            .retimed
+            .is_some_and(|(_, asked)| asked != speed)
+        {
+            self.coordinator.retimed = None;
+        }
         if self.coordinator.uploaded_time_step <= 0.0
             || self.coordinator.uploading.is_some()
             || self.preparation_in_progress()
@@ -669,20 +682,14 @@ impl Playground {
         // revision and prepared the whole generation again - the phase label
         // churned, adaptation never got a settled generation to analyse, and
         // the frame rate went with it.
-        let wanted = paced_time_step(
-            active.recommended_time_step(),
-            self.editor.document.presentation.simulation_speed,
-        );
+        let wanted = paced_time_step(active.recommended_time_step(), speed);
         if (wanted / self.coordinator.uploaded_time_step - 1.0).abs() > TIME_STEP_HYSTERESIS {
             // Asked once from a step at a speed. A retimed candidate that
             // fails leaves the step where it was, and asking again prepared,
             // packed and failed every frame, each error replacing the last
             // (RT-11 of the 2026-10-20 review). Once the speed is met, by
             // another step or another speed, it may ask again.
-            let asked = (
-                self.coordinator.uploaded_time_step,
-                self.editor.document.presentation.simulation_speed,
-            );
+            let asked = (self.coordinator.uploaded_time_step, speed);
             if self.coordinator.retimed == Some(asked) {
                 return;
             }

@@ -36387,3 +36387,29 @@ the device.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH, after clippy
   asked the recovery test to build its scene in one literal; the device is
   untouched, so no device suite.
+
+## 2026-12-18 — Another speed lets a retime ask again, even while the last one prepares
+
+- **Found by the runtime sequences on CI** (7ef19bf's push, nothing of that
+  commit's): `the_host_and_the_device_agree_on_what_runs` did not come to
+  rest, the step 2.08e-3 where 2x asks for 6.08e-3. Its seed fails the same
+  way on macOS, and on b673f97.
+- **Cause.** `retime_for_speed` keeps the step and the speed a retime was
+  asked at (RT-11), and forgot them only on a frame that got past its waits
+  and found the speed met. 2x asked from 0.25x's step; 0.25x was set while
+  the retimed candidate prepared, and the candidate landed in place at
+  0.25x's step. Every frame at 0.25x waited on the preparation, so none
+  forgot the guard, and 2x set again found 2x's guard and never asked. In
+  the app: the speed changed and changed back while a retime prepares, the
+  run keeps the other speed's step. The model forgets the guard at any
+  `Step::Speed`; the runtime held it longer, which the proofs allow, as
+  they do not hold a retime to be asked.
+- **Fix.** A guard asked at another speed than the document's is forgotten
+  before the waits. A refused retime at an unchanged speed is still asked
+  once (`a_refused_retime_is_not_asked_again` passes unchanged).
+- **Tests.** `a_speed_left_and_set_again_while_its_retime_prepares_asks_again`
+  replays the shrunk sequence, and fails without the fix. The CI seed is in
+  `proptest-regressions/ui/sequences/generations.txt`.
+- **Mutation**, detected: `retime-guard-kept-across-speeds`.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; the device is
+  untouched, so no device suite.

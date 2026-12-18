@@ -1,0 +1,16 @@
+--- a/crates/funfern-app/src/ui/probes.rs
++++ b/crates/funfern-app/src/ui/probes.rs
+@@ -658,13 +658,6 @@
+         // while it prepared and met in place, and 2x again found 2x's guard
+         // and never asked, so the run kept 0.25x's step.
+         let speed = self.editor.document.presentation.simulation_speed;
+-        if self
+-            .coordinator
+-            .retimed
+-            .is_some_and(|(_, asked)| asked != speed)
+-        {
+-            self.coordinator.retimed = None;
+-        }
+         if self.coordinator.uploaded_time_step <= 0.0
+             || self.coordinator.uploading.is_some()
+             || self.preparation_in_progress()
