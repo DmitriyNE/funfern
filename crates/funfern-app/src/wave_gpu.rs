@@ -1265,7 +1265,7 @@ pub struct WaveDisplay {
     /// consumers.
     pub complementary_flux: Vec<[f32; 2]>,
     /// The step of the latest aligned full canonical snapshot, whose field
-    /// AMR reads when it takes an estimate (`snapshot_field`), rather than
+    /// an AMR estimate reads on its own thread, rather than
     /// mixing a lower-cadence complementary field with the live primary
     /// display stream.
     pub snapshot_completed_steps: u64,

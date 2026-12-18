@@ -518,8 +518,7 @@ fn estimated(
             IndicatorSnapshots::of_temporal_run(prepared, operator, state, before)
         }
         _ => return Err("the run and the state a step before disagree".into()),
-    }
-    .map_err(|error| error.to_string())?;
+    };
     controller.observe_energy(run.energy(prepared)?);
     let mut estimate = controller.estimate(prepared, snapshots, presentation);
     loop {

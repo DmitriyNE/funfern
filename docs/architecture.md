@@ -1785,12 +1785,16 @@ tagged with the state it read; the live copy carries those words after the
 primary ones. A copy whose words do not all name its own state, read before,
 never read, or with a node whose inverse failed, is read on the host as before,
 which reports the fallback. The latest copy's field is read on the host only until
-a generation's first picture plays out, and the full snapshot's only when AMR
-takes an estimate. A full primary/complementary/auxiliary
+a generation's first picture plays out. A full primary/complementary/auxiliary
 snapshot is requested at the slower diagnostic/AMR cadence; the vector overlay's
 compact consumer is independent of it. AMR starts only from an aligned full
-snapshot. Accepted endpoint rate and acceleration are derived at that cadence,
-not on every painted frame. The established scalar
+snapshot. The frame that starts an estimate only copies the snapshot's lanes;
+the estimate job reads the field once, in its first slice, as the display
+would paint it, then the endpoint rate, then the canonical supplement, which
+reads the same field, a slice each on whichever thread runs the job: the AMR
+worker, or the main thread's cooperative frames without one. The acceleration
+is left at zero, since the canonical estimator excludes the scalar strong
+residual that would read it. The established scalar
 spatial estimator retains recovered-flux, strong interior, interface-jump and
 ordinary boundary terms, with primary loss included in the acceleration adapter.
 A canonical supplement adds direct primary/complementary energy normalization,

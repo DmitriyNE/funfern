@@ -2143,8 +2143,16 @@ mod tests {
             .collect::<Vec<_>>();
         canonical.hold_full_snapshot_flux(&flux);
 
-        let (snapshot, fell_back) = super::super::snapshot_field(&active, &canonical);
-        assert!(!fell_back);
+        let snapshots = super::super::amr::indicator_snapshots(
+            &active,
+            &canonical,
+            canonical.full_snapshot_completed_steps(),
+            f64::from(clock.time_step),
+            clock.absolute_seconds,
+        )
+        .expect("a snapshot at its clock's epoch reads");
+        let operator = &active.canonical_operator;
+        let snapshot = snapshots.displacement(&snapshots.field(operator).unwrap());
         let runtime = canonical
             .accepted_material_runtime(&temporal.initial_runtime())
             .unwrap();
@@ -2156,10 +2164,7 @@ mod tests {
         let (at_snapshot, at_clock) = (at(0.0), at(clock.absolute_seconds));
         assert_eq!(snapshot.len(), at_snapshot.len());
         for (read, held) in snapshot.iter().zip(&at_snapshot) {
-            assert!(
-                (f64::from(*read) - held).abs() < 1.0e-5,
-                "{read} for {held}"
-            );
+            assert!((read - held).abs() < 1.0e-5, "{read} for {held}");
         }
         assert!(
             (at_clock[0] - at_snapshot[0]).abs() > 0.1,

@@ -1219,6 +1219,50 @@ pub fn canonical_temporal_indicator_supplement(
     runtime: &CanonicalMaterialRuntimeState,
     resolved_frequency_hz: f64,
 ) -> Result<CanonicalIndicatorSupplement, WaveError> {
+    temporal_indicator_supplement(
+        mesh,
+        operator,
+        forcing,
+        snapshot,
+        runtime,
+        resolved_frequency_hz,
+        None,
+    )
+}
+
+/// [`canonical_temporal_indicator_supplement`], given `current_field`, the
+/// field [`CanonicalTemporalWaveOperator::primary_field_at`] reads from the
+/// snapshot's flux at its time under `runtime`, which an estimate has read
+/// already for its snapshot and its rate: the same numbers, one read fewer.
+pub fn canonical_temporal_indicator_supplement_with_field(
+    mesh: &TriMesh,
+    operator: &CanonicalTemporalWaveOperator,
+    forcing: &CanonicalForcing,
+    snapshot: &CanonicalIndicatorSnapshot,
+    runtime: &CanonicalMaterialRuntimeState,
+    resolved_frequency_hz: f64,
+    current_field: &[f64],
+) -> Result<CanonicalIndicatorSupplement, WaveError> {
+    temporal_indicator_supplement(
+        mesh,
+        operator,
+        forcing,
+        snapshot,
+        runtime,
+        resolved_frequency_hz,
+        Some(current_field),
+    )
+}
+
+fn temporal_indicator_supplement(
+    mesh: &TriMesh,
+    operator: &CanonicalTemporalWaveOperator,
+    forcing: &CanonicalForcing,
+    snapshot: &CanonicalIndicatorSnapshot,
+    runtime: &CanonicalMaterialRuntimeState,
+    resolved_frequency_hz: f64,
+    current_field: Option<&[f64]>,
+) -> Result<CanonicalIndicatorSupplement, WaveError> {
     let base = operator.base();
     let node_count = base.degrees_of_freedom();
     let sample_count = base.complementary_degrees_of_freedom();
@@ -1262,7 +1306,13 @@ pub fn canonical_temporal_indicator_supplement(
     // Each endpoint field divides by the mass in force at that endpoint. The
     // average of the two is the estimator's midpoint proxy, as on the fixed
     // path; what changes is that the two masses now differ.
-    let current_field = operator.primary_field_at(&snapshot.primary_flux, time, runtime)?;
+    let current_field: std::borrow::Cow<[f64]> = match current_field {
+        Some(field) if field.len() == node_count => field.into(),
+        Some(_) => return Err(WaveError::InvalidState),
+        None => operator
+            .primary_field_at(&snapshot.primary_flux, time, runtime)?
+            .into(),
+    };
     let previous_field =
         operator.primary_field_at(&snapshot.previous_primary_flux, previous_time, runtime)?;
     let midpoint_field = current_field
@@ -1723,6 +1773,30 @@ pub fn canonical_temporal_primary_rate(
     snapshot: &CanonicalIndicatorSnapshot,
     runtime: &CanonicalMaterialRuntimeState,
 ) -> Result<Vec<f64>, WaveError> {
+    temporal_primary_rate(operator, forcing, snapshot, runtime, None)
+}
+
+/// [`canonical_temporal_primary_rate`], given `field`, the field
+/// [`CanonicalTemporalWaveOperator::primary_field_at`] reads from the
+/// snapshot's flux at its time under `runtime`, which an estimate has read
+/// already for its snapshot: the same numbers, one read fewer.
+pub fn canonical_temporal_primary_rate_with_field(
+    operator: &CanonicalTemporalWaveOperator,
+    forcing: &CanonicalForcing,
+    snapshot: &CanonicalIndicatorSnapshot,
+    runtime: &CanonicalMaterialRuntimeState,
+    field: &[f64],
+) -> Result<Vec<f64>, WaveError> {
+    temporal_primary_rate(operator, forcing, snapshot, runtime, Some(field))
+}
+
+fn temporal_primary_rate(
+    operator: &CanonicalTemporalWaveOperator,
+    forcing: &CanonicalForcing,
+    snapshot: &CanonicalIndicatorSnapshot,
+    runtime: &CanonicalMaterialRuntimeState,
+    field: Option<&[f64]>,
+) -> Result<Vec<f64>, WaveError> {
     let base = operator.base();
     let node_count = base.degrees_of_freedom();
     let gap_count = base.thin_gap_samples().len();
@@ -1747,7 +1821,11 @@ pub fn canonical_temporal_primary_rate(
     let flux = &snapshot.primary_flux;
     // A pinned node's field is its signal, which is what the step's own
     // field-reading terms see there.
-    let mut field = operator.primary_field_at(flux, time, runtime)?;
+    let mut field = match field {
+        Some(field) if field.len() == node_count => field.to_vec(),
+        Some(_) => return Err(WaveError::InvalidState),
+        None => operator.primary_field_at(flux, time, runtime)?,
+    };
     for (value, signal) in field.iter_mut().zip(forcing.prescribed()) {
         if let Some(signal) = signal {
             *value = signal.value(time);

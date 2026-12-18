@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/adaptation.rs
++++ b/crates/funfern-app/src/adaptation.rs
+@@ -458,7 +458,7 @@
+                             // validated; the size rule's frequency is a
+                             // separate option on the job.
+                             0.0,
+-                            &field,
++                            &snapshots.displacement(&field),
+                         )
+                     }
+                     None => canonical_indicator_supplement(

@@ -1,0 +1,4 @@
+about: the estimate hands its rate the field as the display paints it, narrowed to f32, rather than the field the solver's maps read
+test: cargo test --release -p funfern-app --lib -- ui::amr::tests::the_estimators_snapshots_are_the_pair_the_displays_hold
+expect: the estimate's own read reports
+needs: cpu

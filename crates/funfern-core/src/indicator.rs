@@ -1307,6 +1307,15 @@ impl SolutionIndicatorJob {
         self
     }
 
+    /// Gives the snapshot its field and rate. A caller that reads them on the
+    /// thread the job runs on builds the job without them, and hands them
+    /// over before its first slice; the job checks their lengths then.
+    pub fn with_primary_fields(mut self, displacement: Vec<f64>, velocity: Vec<f64>) -> Self {
+        self.snapshot.displacement = displacement;
+        self.snapshot.velocity = velocity;
+        self
+    }
+
     /// Samples every material at the instant the snapshot belongs to rather
     /// than at its authored coefficients.
     ///

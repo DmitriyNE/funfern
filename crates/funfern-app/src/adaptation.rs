@@ -214,67 +214,120 @@ pub fn highest_forcing(
     frequency
 }
 
-/// The estimator's two snapshots of one accepted state, and the runtime a
-/// driven one was stepped under.
+/// How an estimate reads its scalar snapshot's field from the canonical
+/// snapshot's flux.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldRead {
+    /// As the solver reads it, in f64: a run stepped on the CPU.
+    Solver,
+    /// As the field display paints a device snapshot, narrowed to the f32
+    /// it holds. The estimate read the display's field until it read its
+    /// own; narrowing it the same way keeps its numbers.
+    Painted,
+}
+
+/// The estimator's snapshot of one accepted state, the runtime a driven one
+/// was stepped under, and how its scalar field is read. The estimate reads
+/// that field and its rate on the thread it runs on, before anything else.
 pub struct IndicatorSnapshots {
-    pub scalar: QuadraticSolutionSnapshot,
     pub canonical: CanonicalIndicatorSnapshot,
+    /// Present when the generation is driven, in which case the estimate is
+    /// built from it instead: the fixed supplement's residual, energy and
+    /// recovery all read authored coefficients, and on a driven medium that
+    /// charges the estimator for the medium's own modulation.
+    ///
+    /// It travels with the runtime the accepted state was stepped under -
+    /// carrier phases and Switch trajectories as the solver holds them - not
+    /// the operator's authored one. A handoff carries a live carrier's phase
+    /// into the new generation and re-anchors it, so after a drive edit the
+    /// authored anchors describe a coefficient the field never saw.
     pub temporal: Option<(
         Arc<CanonicalTemporalWaveOperator>,
         CanonicalMaterialRuntimeState,
     )>,
+    pub field_read: FieldRead,
 }
 
 impl IndicatorSnapshots {
-    /// The snapshots of `canonical`, a state of `active` and the state a step
-    /// earlier, whose primary field at the state's time is `displacement`:
-    /// the scalar one carries that field and the rate the generation's own
-    /// operator gives the pair, under `temporal`'s runtime for a driven one.
-    pub fn new(
-        active: &PreparedTopology,
-        canonical: CanonicalIndicatorSnapshot,
-        displacement: Vec<f64>,
-        temporal: Option<(
-            Arc<CanonicalTemporalWaveOperator>,
-            CanonicalMaterialRuntimeState,
-        )>,
-    ) -> Result<Self, WaveError> {
-        let dofs = active.operator.degrees_of_freedom();
-        // A driven generation's rate is its own: the fixed operator's reads
-        // the authored mass and force, and knows no loss law or restoring
-        // force, which is not the field the solver stepped.
-        let velocity = match &temporal {
-            Some((operator, runtime)) => canonical_temporal_primary_rate(
-                operator,
-                &active.canonical_forcing,
-                &canonical,
+    /// The primary field at the snapshot's time, as the solver's maps read it
+    /// under the runtime it was stepped with; `operator` is the generation's
+    /// fixed one. The rate and the supplement read this same field.
+    pub fn field(&self, operator: &CanonicalWaveOperator) -> Result<Vec<f64>, WaveError> {
+        let flux = &self.canonical.primary_flux;
+        match &self.temporal {
+            Some((temporal, runtime)) => {
+                temporal.primary_field_at(flux, self.canonical.time, runtime)
+            }
+            None => operator.primary_field(flux),
+        }
+    }
+
+    /// The scalar snapshot's field, of the solver's `field`.
+    pub fn displacement(&self, field: &[f64]) -> Vec<f64> {
+        match self.field_read {
+            FieldRead::Solver => field.to_vec(),
+            FieldRead::Painted => field.iter().map(|value| f64::from(*value as f32)).collect(),
+        }
+    }
+
+    /// The field's rate the generation's own operator gives the snapshot's
+    /// pair, of the solver's `field`. A driven generation's rate is its own:
+    /// the fixed operator's reads the authored mass and force, and knows no
+    /// loss law or restoring force, which is not the field the solver stepped.
+    pub fn velocity(
+        &self,
+        operator: &CanonicalWaveOperator,
+        forcing: &CanonicalForcing,
+        field: &[f64],
+    ) -> Result<Vec<f64>, WaveError> {
+        match &self.temporal {
+            Some((temporal, runtime)) => canonical_temporal_primary_rate_with_field(
+                temporal,
+                forcing,
+                &self.canonical,
                 runtime,
+                field,
             ),
-            None => canonical_primary_rate(
-                &active.canonical_operator,
-                &active.canonical_forcing,
-                &canonical,
-            ),
-        }?;
+            None => canonical_primary_rate(operator, forcing, &self.canonical),
+        }
+    }
+
+    /// The scalar snapshot of `active`'s state, read at once: what an
+    /// estimate reads in its first slices.
+    pub fn scalar(
+        &self,
+        active: &PreparedTopology,
+    ) -> Result<QuadraticSolutionSnapshot, WaveError> {
+        let operator = &active.canonical_operator;
+        let field = self.field(operator)?;
+        let velocity = self.velocity(operator, &active.canonical_forcing, &field)?;
+        Ok(self.scalar_snapshot(
+            active.operator.degrees_of_freedom(),
+            self.displacement(&field),
+            velocity,
+        ))
+    }
+
+    fn scalar_snapshot(
+        &self,
+        dofs: usize,
+        displacement: Vec<f64>,
+        velocity: Vec<f64>,
+    ) -> QuadraticSolutionSnapshot {
         // The canonical estimator deliberately excludes the scalar strong cell
         // residual: applying the semidiscrete stiffness and feeding it back as
         // a pointwise acceleration produced a nonconvergent residual floor.
         // Keep shape-valid placeholders for the shared resumable job instead
         // of paying for an unused sparse multiply at every estimate.
-        let scalar = QuadraticSolutionSnapshot {
-            mesh_revision: active.mesh.mesh_revision,
+        QuadraticSolutionSnapshot {
+            mesh_revision: self.canonical.mesh_revision,
             displacement,
             velocity,
             acceleration: vec![0.0; dofs],
             volume_acceleration: vec![0.0; dofs],
-            time: canonical.time,
-            time_step: canonical.time_step,
-        };
-        Ok(Self {
-            scalar,
-            canonical,
-            temporal,
-        })
+            time: self.canonical.time,
+            time_step: self.canonical.time_step,
+        }
     }
 
     /// The snapshots of a fixed generation's run stepped on the CPU, from its
@@ -284,7 +337,7 @@ impl IndicatorSnapshots {
         active: &PreparedTopology,
         state: &CanonicalWaveState,
         previous: &CanonicalWaveState,
-    ) -> Result<Self, WaveError> {
+    ) -> Self {
         let history = |state: &CanonicalWaveState| match state.auxiliaries() {
             CanonicalAuxiliaryState::Linear(auxiliaries) => auxiliaries
                 .thin_gap_jump()
@@ -307,8 +360,11 @@ impl IndicatorSnapshots {
             time: state.time(),
             time_step: state.time_step(),
         };
-        let displacement = state.primary_field(&active.canonical_operator)?;
-        Self::new(active, canonical, displacement, None)
+        Self {
+            canonical,
+            temporal: None,
+            field_read: FieldRead::Solver,
+        }
     }
 
     /// The snapshots of a driven generation's run stepped on the CPU under
@@ -319,7 +375,7 @@ impl IndicatorSnapshots {
         operator: &Arc<CanonicalTemporalWaveOperator>,
         state: &CanonicalTemporalWaveState,
         previous: &CanonicalTemporalWaveState,
-    ) -> Result<Self, WaveError> {
+    ) -> Self {
         let history = |state: &CanonicalTemporalWaveState| {
             state
                 .thin_gap_jump()
@@ -341,38 +397,88 @@ impl IndicatorSnapshots {
             time: state.time(),
             time_step: state.time_step(),
         };
-        let displacement =
-            operator.primary_field_at(state.primary_flux(), state.time(), state.runtime())?;
-        Self::new(
-            active,
+        Self {
             canonical,
-            displacement,
-            Some((operator.clone(), state.runtime().clone())),
-        )
+            temporal: Some((operator.clone(), state.runtime().clone())),
+            field_read: FieldRead::Solver,
+        }
     }
 }
 
 /// What the estimate needs beside the scalar job: the solver's own state, of
-/// which the canonical supplement is made on the thread the job runs on.
+/// which the scalar snapshot's field and rate and the canonical supplement
+/// are made on the thread the job runs on, one read a slice. A main-thread
+/// estimate spreads them over frames: on an 87k-node Kerr slab the field
+/// took 17 ms, its rate 24 and the supplement 160 (2026-12-18).
 struct CanonicalAmrPreparation {
     mesh: Arc<TriMesh>,
     operator: Arc<CanonicalWaveOperator>,
-    /// Present when the generation is driven, in which case the estimate is
-    /// built from it instead: the fixed supplement's residual, energy and
-    /// recovery all read authored coefficients, and on a driven medium that
-    /// charges the estimator for the medium's own modulation.
-    ///
-    /// It travels with the runtime the accepted state was stepped under -
-    /// carrier phases and Switch trajectories as the solver holds them - not
-    /// the operator's authored one. A handoff carries a live carrier's phase
-    /// into the new generation and re-anchors it, so after a drive edit the
-    /// authored anchors describe a coefficient the field never saw.
-    temporal: Option<(
-        Arc<CanonicalTemporalWaveOperator>,
-        CanonicalMaterialRuntimeState,
-    )>,
     forcing: Arc<CanonicalForcing>,
-    snapshot: CanonicalIndicatorSnapshot,
+    snapshots: IndicatorSnapshots,
+    reading: PreparationRead,
+}
+
+/// The preparation's next read, and the field the reads before it took.
+enum PreparationRead {
+    Field,
+    Rate(Vec<f64>),
+    Supplement(Vec<f64>),
+}
+
+impl CanonicalAmrPreparation {
+    /// Takes the next read into `job`; `true` once the supplement, the last,
+    /// is in.
+    fn advance(&mut self, job: &mut Option<SolutionIndicatorJob>) -> Result<bool, WaveError> {
+        let snapshots = &self.snapshots;
+        match std::mem::replace(&mut self.reading, PreparationRead::Field) {
+            PreparationRead::Field => {
+                self.reading = PreparationRead::Rate(snapshots.field(&self.operator)?);
+                Ok(false)
+            }
+            PreparationRead::Rate(field) => {
+                let velocity = snapshots.velocity(&self.operator, &self.forcing, &field)?;
+                let displacement = snapshots.displacement(&field);
+                *job = job
+                    .take()
+                    .map(|job| job.with_primary_fields(displacement, velocity));
+                self.reading = PreparationRead::Supplement(field);
+                Ok(false)
+            }
+            PreparationRead::Supplement(field) => {
+                let supplement = match &snapshots.temporal {
+                    Some((temporal, runtime)) => {
+                        canonical_temporal_indicator_supplement_with_field(
+                            &self.mesh,
+                            temporal,
+                            &self.forcing,
+                            &snapshots.canonical,
+                            runtime,
+                            // The spectral scale the supplement's own recovery
+                            // uses. Zero is what the calibration sweep
+                            // validated; the size rule's frequency is a
+                            // separate option on the job.
+                            0.0,
+                            &field,
+                        )
+                    }
+                    None => canonical_indicator_supplement(
+                        &self.mesh,
+                        &self.operator,
+                        &self.forcing,
+                        &snapshots.canonical,
+                    ),
+                }?;
+                *job = job.take().map(|job| {
+                    let job = job.with_canonical_supplement(supplement);
+                    match &snapshots.temporal {
+                        Some((_, runtime)) => job.with_instantaneous_materials(runtime.clone()),
+                        None => job,
+                    }
+                });
+                Ok(true)
+            }
+        }
+    }
 }
 
 /// An error estimate of one accepted state, resumable in slices of work.
@@ -382,25 +488,24 @@ pub struct AmrIndicatorJob {
 }
 
 impl AmrIndicatorJob {
+    /// The estimate `job` makes of `snapshots`, a state of the generation
+    /// `mesh`, `operator` and `forcing` belong to. The job's snapshot takes
+    /// its field and rate from the first slices, whatever it was built with.
     pub fn with_canonical(
         job: SolutionIndicatorJob,
         mesh: Arc<TriMesh>,
         operator: Arc<CanonicalWaveOperator>,
-        temporal: Option<(
-            Arc<CanonicalTemporalWaveOperator>,
-            CanonicalMaterialRuntimeState,
-        )>,
         forcing: Arc<CanonicalForcing>,
-        snapshot: CanonicalIndicatorSnapshot,
+        snapshots: IndicatorSnapshots,
     ) -> Self {
         Self {
             job: Some(job),
             canonical: Some(CanonicalAmrPreparation {
                 mesh,
                 operator,
-                temporal,
                 forcing,
-                snapshot,
+                snapshots,
+                reading: PreparationRead::Field,
             }),
         }
     }
@@ -419,44 +524,16 @@ impl AmrIndicatorJob {
         &mut self,
         budget: usize,
     ) -> Option<Result<SolutionIndicatorResult, AmrIndicatorError>> {
-        if let Some(canonical) = self.canonical.take() {
-            let runtime = canonical
-                .temporal
-                .as_ref()
-                .map(|(_, runtime)| runtime.clone());
-            let supplement = match (&canonical.temporal, &runtime) {
-                (Some((temporal, _)), Some(runtime)) => canonical_temporal_indicator_supplement(
-                    &canonical.mesh,
-                    temporal,
-                    &canonical.forcing,
-                    &canonical.snapshot,
-                    runtime,
-                    // The spectral scale the supplement's own recovery uses.
-                    // Zero is what the calibration sweep validated; the size
-                    // rule's frequency is a separate option on the job.
-                    0.0,
-                ),
-                _ => canonical_indicator_supplement(
-                    &canonical.mesh,
-                    &canonical.operator,
-                    &canonical.forcing,
-                    &canonical.snapshot,
-                ),
-            };
-            let supplement = match supplement {
-                Ok(supplement) => supplement,
+        if let Some(canonical) = &mut self.canonical {
+            match canonical.advance(&mut self.job) {
+                Ok(true) => self.canonical = None,
+                Ok(false) => return None,
                 Err(error) => {
                     self.job = None;
+                    self.canonical = None;
                     return Some(Err(AmrIndicatorError::Canonical(error)));
                 }
-            };
-            self.job = self.job.take().map(|job| {
-                let job = job.with_canonical_supplement(supplement);
-                match runtime {
-                    Some(runtime) => job.with_instantaneous_materials(runtime),
-                    None => job,
-                }
-            });
+            }
         }
         self.job
             .as_mut()
@@ -600,12 +677,7 @@ impl AdaptationController {
         presentation: &PresentationSettings,
     ) -> AmrIndicatorJob {
         let settings = presentation.adaptation;
-        let IndicatorSnapshots {
-            scalar: snapshot,
-            canonical: canonical_snapshot,
-            temporal,
-        } = snapshots;
-        let time = canonical_snapshot.time;
+        let time = snapshots.canonical.time;
         let horizon = self.reach_horizon(time, presentation.simulation_speed);
         self.last_estimate_time = Some(time);
         // The drives' and field laws' floors bound how far under the authored
@@ -626,7 +698,8 @@ impl AdaptationController {
             active.operator.clone(),
             &active.bundle.plan,
             active.bundle.model(),
-            snapshot,
+            // Its field and rate are read on the thread the job runs on.
+            snapshots.scalar_snapshot(active.operator.degrees_of_freedom(), Vec::new(), Vec::new()),
             SolutionIndicatorOptions {
                 minimum_edge_length: settings.minimum_edge,
                 maximum_edge_length: settings.maximum_edge,
@@ -663,9 +736,8 @@ impl AdaptationController {
             job,
             active.mesh.clone(),
             active.canonical_operator.clone(),
-            temporal,
             active.canonical_forcing.clone(),
-            canonical_snapshot,
+            snapshots,
         )
     }
 

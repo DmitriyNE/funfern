@@ -2,8 +2,8 @@
 
 use crate::adaptation::{
     AMR_ESTIMATE_SECONDS, AMR_ESTIMATE_STEPS, AdaptationController, AdaptationStep,
-    AmrIndicatorError, AmrIndicatorJob, IndicatorSnapshots, PRESENTATION_QUIET_AMPLITUDE_RATIO,
-    highest_forcing, size_rule_refines, target_accuracy,
+    AmrIndicatorError, AmrIndicatorJob, FieldRead, IndicatorSnapshots,
+    PRESENTATION_QUIET_AMPLITUDE_RATIO, highest_forcing, size_rule_refines, target_accuracy,
 };
 #[cfg(test)]
 use crate::adaptation::{AmrDecision, DORMANT_ENERGY_RATIO, adaptation_decision, adaptation_field};
@@ -2612,22 +2612,6 @@ fn refresh_canonical_wave_display(
     }
     display.readbacks = canonical.readbacks;
     fell_back
-}
-
-/// The latest full snapshot's field, through the maps at its own step, as
-/// the rest of an AMR estimate is read: the live field is read at the latest
-/// clock, which a pumped medium's mass has moved on from by a snapshot's
-/// lag. Read when an estimate is taken rather than for every snapshot, under
-/// the snapshot's own runtime, which an estimate waits for. Answers whether
-/// it fell back to the linear `Q/M` too (UI-19).
-fn snapshot_field(active: &PreparedTopology, canonical: &CanonicalGpuDisplay) -> (Vec<f32>, bool) {
-    primary_field(
-        active,
-        canonical,
-        None,
-        &canonical.primary_flux,
-        canonical.full_snapshot_seconds(),
-    )
 }
 
 /// The latest clock's time, at which the live field is read: a played-out

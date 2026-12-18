@@ -418,24 +418,15 @@ impl Playground {
             self.adaptation.status = "monitoring solution".into();
             return;
         }
-        let snapshots = match indicator_snapshots(
+        let Some(snapshots) = indicator_snapshots(
             active,
             canonical,
             step,
             self.solver_time_step(),
             self.simulated_time(),
-            &mut self.field_display.fell_back,
-        ) {
-            Ok(Some(snapshots)) => snapshots,
-            Ok(None) => {
-                self.adaptation.status = "waiting for aligned readback".into();
-                return;
-            }
-            Err(error) => {
-                self.adaptation.status = "canonical estimate failed".into();
-                self.adaptation.error = Some(error.to_string());
-                return;
-            }
+        ) else {
+            self.adaptation.status = "waiting for aligned readback".into();
+            return;
         };
         let job = self.adaptation.controller.estimate(
             active,
@@ -471,35 +462,34 @@ fn frame_slices<T>(
     result
 }
 
-/// Builds the estimator's snapshots from what the display holds of the latest
-/// full readback, of the solver's `step`: the canonical one from its state
-/// and the state a step earlier, the scalar one from its field, read here
-/// (`snapshot_field`), whose fallback to `Q/M` it adds to `fell_back`, and
-/// the rate the generation's own operator gives that pair. `None` while the snapshot
-/// cannot be read yet: a driven generation's runtime before a snapshot and a
-/// clock agree on its epoch, or a step that is not positive. The caller has
-/// checked the lanes belong to one generation and one snapshot.
-fn indicator_snapshots(
+/// Builds the estimator's snapshot from what the display holds of the latest
+/// full readback, of the solver's `step`: its state and the state a step
+/// earlier, at the step's time, under the runtime a driven generation was
+/// stepped with. The estimate reads its field and rate itself, as the field
+/// display paints the snapshot. `None` while the snapshot cannot be read
+/// yet: a driven generation's runtime before a snapshot and a clock agree on
+/// its epoch, or a step that is not positive. The caller has checked the
+/// lanes belong to one generation and one snapshot.
+pub(super) fn indicator_snapshots(
     active: &PreparedTopology,
     canonical: &CanonicalGpuDisplay,
     step: u64,
     time_step: f64,
     simulated_time: f64,
-    fell_back: &mut bool,
-) -> Result<Option<IndicatorSnapshots>, WaveError> {
+) -> Option<IndicatorSnapshots> {
     // A driven estimate is taken under the runtime the solver stepped the
     // field with, decoded from the same snapshot. Until a snapshot and a
     // clock agree on its epoch there is nothing safe to decode it against.
     let temporal = match &active.canonical_temporal_operator {
         Some(operator) => match canonical.accepted_material_runtime(&operator.initial_runtime()) {
             Some(runtime) => Some((operator.clone(), runtime)),
-            None => return Ok(None),
+            None => return None,
         },
         None => None,
     };
     let dt = time_step;
     if !dt.is_finite() || dt <= 0.0 {
-        return Ok(None);
+        return None;
     }
     let time = canonical.clock.map_or(simulated_time, |clock| {
         clock.absolute_seconds
@@ -552,13 +542,11 @@ fn indicator_snapshots(
         time,
         time_step: dt,
     };
-    let (field, fallen) = super::snapshot_field(active, canonical);
-    *fell_back |= fallen;
-    let displacement = field
-        .iter()
-        .map(|value| f64::from(*value))
-        .collect::<Vec<_>>();
-    IndicatorSnapshots::new(active, canonical_snapshot, displacement, temporal).map(Some)
+    Some(IndicatorSnapshots {
+        canonical: canonical_snapshot,
+        temporal,
+        field_read: FieldRead::Painted,
+    })
 }
 
 /// Whether `generation` has taken a step since the estimator first saw it at
@@ -1085,36 +1073,43 @@ mod tests {
     /// them with the clock run on past them, refresh the wave display, and the
     /// builder reads back the pair as held, the snapshot's time and the
     /// runtime the generation stepped under, and the field and its rate to
-    /// 6e-8 and 1e-6, the f32 rounding; the estimate made from them is the
-    /// reference's own pair's to 3e-8. On the default scene, whose walls are
-    /// second-order outgoing so the pair carries their memory, and with the
+    /// 8e-8 and 1.5e-6, the f32 rounding; the estimate made from them is the
+    /// reference's own pair's to 7e-8. On the default scene, whose walls are
+    /// second-order outgoing so the pair carries their memory, with the
     /// parametric pump on its medium, which drives the generation and moves
-    /// its field's maps between the snapshot and the clock.
+    /// its field's maps between the snapshot and the clock, and with a Kerr
+    /// medium, whose field is the inverse of its map.
+    ///
+    /// The estimate reads the snapshot's field once, for its scalar snapshot,
+    /// its rate and its supplement, each in a slice of its own; what it
+    /// reports is, bit for bit, what it reported when the field display read
+    /// the field and the rate and the supplement each read it again.
     #[test]
     fn the_estimators_snapshots_are_the_pair_the_displays_hold() {
-        for pumped in [false, true] {
+        for medium in [None, Some("Parametric pump"), Some("Kerr medium")] {
             let mut state = Playground::default();
-            if pumped {
+            if let Some(medium) = medium {
                 let material = state.editor.document.model.draft.materials[0].clone();
-                let pump = law_presets()
+                let preset = law_presets()
                     .iter()
-                    .find(|preset| {
-                        preset.name == "Parametric pump" && preset.row == LawPresetRow::Mass
-                    })
+                    .find(|preset| preset.name == medium && preset.row == LawPresetRow::Mass)
                     .unwrap();
                 state
                     .editor
-                    .update_material(apply_law_preset(pump, &material).unwrap())
+                    .update_material(apply_law_preset(preset, &material).unwrap())
                     .unwrap();
                 settle(&mut state.editor);
             }
             let active = activate(&mut state);
             assert!(active.canonical_operator.outgoing_boundary().is_some());
-            assert_eq!(active.canonical_temporal_operator.is_some(), pumped);
+            assert_eq!(
+                active.canonical_temporal_operator.is_some(),
+                medium.is_some()
+            );
             // A step the display's f32 clock holds exactly, so the
             // snapshot's time is the reference's.
             let dt = f64::from(active.recommended_time_step() as f32);
-            let steps = 60_u32;
+            let steps = 80_u32;
             let bump = active
                 .canonical_operator
                 .node_points()
@@ -1168,7 +1163,7 @@ mod tests {
                         state.primary_field(operator).unwrap(),
                         state.time(),
                         None,
-                        IndicatorSnapshots::of_fixed_run(&active, &state, &previous).unwrap(),
+                        IndicatorSnapshots::of_fixed_run(&active, &state, &previous),
                     )
                 }
                 Some(temporal) => {
@@ -1201,8 +1196,7 @@ mod tests {
                             .unwrap(),
                         state.time(),
                         Some(state.runtime().clone()),
-                        IndicatorSnapshots::of_temporal_run(&active, temporal, &state, &previous)
-                            .unwrap(),
+                        IndicatorSnapshots::of_temporal_run(&active, temporal, &state, &previous),
                     )
                 }
             };
@@ -1269,9 +1263,7 @@ mod tests {
                 display.snapshot_completed_steps,
                 dt,
                 0.0,
-                &mut false,
             )
-            .unwrap()
             .expect("a full snapshot at its clock reads");
 
             // The pair as held, and the snapshot's time.
@@ -1305,7 +1297,9 @@ mod tests {
                 "{} for {time}",
                 snapshot.time
             );
-            assert_eq!(built.scalar.time, snapshot.time);
+            let (built_scalar, cpu_scalar) =
+                (built.scalar(&active).unwrap(), cpu.scalar(&active).unwrap());
+            assert_eq!(built_scalar.time, snapshot.time);
             assert_eq!(
                 built.temporal.as_ref().map(|(_, runtime)| runtime),
                 runtime.as_ref()
@@ -1334,8 +1328,8 @@ mod tests {
             .unwrap();
             // A run on the CPU gives its own pair the same way.
             assert_eq!(cpu.canonical, reference);
-            assert_eq!(cpu.scalar.displacement, field);
-            assert_eq!(cpu.scalar.velocity, rate);
+            assert_eq!(cpu_scalar.displacement, field);
+            assert_eq!(cpu_scalar.velocity, rate);
             assert_eq!(
                 cpu.temporal.as_ref().map(|(_, runtime)| runtime),
                 runtime.as_ref()
@@ -1350,54 +1344,184 @@ mod tests {
                     .fold(0.0_f64, f64::max)
                     / scale
             };
-            let field_error = relative(&built.scalar.displacement, &field);
-            let rate_error = relative(&built.scalar.velocity, &rate);
+            let field_error = relative(&built_scalar.displacement, &field);
+            let rate_error = relative(&built_scalar.velocity, &rate);
 
-            // The estimate, from the built snapshots and from the reference's.
-            let estimate = |scalar: QuadraticSolutionSnapshot,
-                            canonical: CanonicalIndicatorSnapshot| {
-                let mut job = AmrIndicatorJob::with_canonical(
-                    SolutionIndicatorJob::new_topology(
-                        active.mesh.clone(),
-                        active.operator.clone(),
-                        &active.bundle.plan,
-                        active.bundle.model(),
-                        scalar,
-                        SolutionIndicatorOptions::default(),
-                    ),
-                    active.mesh.clone(),
-                    active.canonical_operator.clone(),
-                    built.temporal.clone(),
-                    active.canonical_forcing.clone(),
-                    canonical,
+            // The estimate as the field display read the field, and a rate and
+            // a supplement each read it again.
+            let painted = {
+                let (field, fell_back) = super::super::primary_field(
+                    &active,
+                    &canonical,
+                    None,
+                    &canonical.primary_flux,
+                    canonical.full_snapshot_seconds(),
                 );
-                loop {
-                    if let Some(result) = job.advance(1 << 16) {
-                        break result.unwrap().report.global_indicator;
-                    }
+                assert!(!fell_back);
+                field
+                    .iter()
+                    .map(|value| f64::from(*value))
+                    .collect::<Vec<_>>()
+            };
+            let (velocity, supplement) = match &built.temporal {
+                Some((temporal, runtime)) => (
+                    canonical_temporal_primary_rate(temporal, forcing, snapshot, runtime),
+                    canonical_temporal_indicator_supplement(
+                        &active.mesh,
+                        temporal,
+                        forcing,
+                        snapshot,
+                        runtime,
+                        0.0,
+                    ),
+                ),
+                None => (
+                    canonical_primary_rate(&active.canonical_operator, forcing, snapshot),
+                    canonical_indicator_supplement(
+                        &active.mesh,
+                        &active.canonical_operator,
+                        forcing,
+                        snapshot,
+                    ),
+                ),
+            };
+            let (held_time, held_step) = (snapshot.time, snapshot.time_step);
+            let dofs = active.operator.degrees_of_freedom();
+            let scalar = |displacement: Vec<f64>, velocity: Vec<f64>| QuadraticSolutionSnapshot {
+                mesh_revision: active.mesh.mesh_revision,
+                displacement,
+                velocity,
+                acceleration: vec![0.0; dofs],
+                volume_acceleration: vec![0.0; dofs],
+                time: held_time,
+                time_step: held_step,
+            };
+            let job = |scalar: QuadraticSolutionSnapshot| {
+                SolutionIndicatorJob::new_topology(
+                    active.mesh.clone(),
+                    active.operator.clone(),
+                    &active.bundle.plan,
+                    active.bundle.model(),
+                    scalar,
+                    // A frequency the field oscillates at, with which a field
+                    // law's envelope reads the rate as well as the field.
+                    SolutionIndicatorOptions {
+                        forcing_frequency_hz: 2.0,
+                        ..Default::default()
+                    },
+                )
+            };
+            let mut separately = job(scalar(painted, velocity.unwrap()))
+                .with_canonical_supplement(supplement.unwrap());
+            if let Some((_, runtime)) = &built.temporal {
+                separately = separately.with_instantaneous_materials(runtime.clone());
+            }
+            let finish = |advance: &mut dyn FnMut() -> Option<SolutionIndicatorResult>| loop {
+                if let Some(result) = advance() {
+                    break result;
                 }
             };
-            let from_displays = estimate(built.scalar.clone(), built.canonical.clone());
-            let from_reference = estimate(
-                QuadraticSolutionSnapshot {
-                    mesh_revision: active.mesh.mesh_revision,
-                    displacement: field.clone(),
-                    velocity: rate.clone(),
-                    acceleration: vec![0.0; field.len()],
-                    volume_acceleration: vec![0.0; field.len()],
-                    time,
-                    time_step: dt,
-                },
-                reference,
+            let separately = finish(&mut || separately.advance(1 << 16).map(Result::unwrap));
+
+            // The estimate, from the built snapshots and from the reference's,
+            // each reading its own field and rate, whatever its job was built
+            // with.
+            let estimate = |snapshots: IndicatorSnapshots| {
+                let mut job = AmrIndicatorJob::with_canonical(
+                    job(scalar(Vec::new(), Vec::new())),
+                    active.mesh.clone(),
+                    active.canonical_operator.clone(),
+                    active.canonical_forcing.clone(),
+                    snapshots,
+                );
+                // The field, then its rate, a slice each.
+                for _ in 0..2 {
+                    assert!(job.advance(usize::MAX).is_none());
+                    assert_eq!(job.phase(), "Preparing canonical AMR estimate");
+                }
+                finish(&mut || job.advance(1 << 16).map(Result::unwrap))
+            };
+            let from_reference = estimate(IndicatorSnapshots {
+                canonical: reference,
+                temporal: built.temporal.clone(),
+                field_read: FieldRead::Solver,
+            })
+            .report
+            .global_indicator;
+            let read = estimate(built);
+            let bits = |values: &[f64]| {
+                values
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>()
+            };
+            assert!(
+                read.report == separately.report
+                    && bits(&read.element_indicators) == bits(&separately.element_indicators)
+                    && bits(&read.element_targets) == bits(&separately.element_targets)
+                    && read.coarsen_elements == separately.coarsen_elements,
+                "{medium:?}: the estimate's own read reports {:e}, the display's {:e}",
+                read.report.global_indicator,
+                separately.report.global_indicator
             );
+            let from_displays = read.report.global_indicator;
             let estimate_error = (from_displays - from_reference).abs() / from_reference;
             eprintln!(
-                "pumped {pumped}: field {field_error:.2e}, rate {rate_error:.2e}, \
+                "{medium:?}: field {field_error:.2e}, rate {rate_error:.2e}, \
                  estimate {from_displays:.6e} for {from_reference:.6e} ({estimate_error:.2e})"
             );
             assert!(field_error < 5.0e-7, "field {field_error:e}");
             assert!(rate_error < 5.0e-6, "rate {rate_error:e}");
             assert!(estimate_error < 1.0e-6, "estimate {estimate_error:e}");
         }
+    }
+
+    /// Starting an estimate reads nothing of its snapshot: the field, its
+    /// rate and the supplement are read by the job, on the thread it runs on,
+    /// where they took 60 ms of the frame that started an estimate on an
+    /// 87k-node Kerr slab (2026-12-18). A snapshot whose field the maps
+    /// cannot read starts an estimate all the same, which fails in its first
+    /// slice.
+    #[test]
+    fn an_estimate_reads_its_snapshot_in_its_own_slices() {
+        let mut state = Playground::default();
+        let mut material = state.editor.document.model.draft.materials[0].clone();
+        material.mass_law.field = FieldLaw::Polynomial {
+            chi1: ScalarField::constant(0.0),
+            chi2: ScalarField::constant(-0.2),
+            amplitude_bound: Some(ScalarField::constant(1.0)),
+        };
+        state.editor.update_material(material).unwrap();
+        settle(&mut state.editor);
+        let active = activate(&mut state);
+        let temporal = active.canonical_temporal_operator.as_ref().unwrap();
+        assert!(temporal.has_field_laws());
+        let mut canonical = CanonicalGpuDisplay::default();
+        canonical.hold_switched_snapshot(1, temporal.initial_runtime().records().len());
+        let wild = active
+            .canonical_operator
+            .primary_mass()
+            .iter()
+            .map(|mass| (50.0 * mass) as f32)
+            .collect::<Vec<_>>();
+        canonical.hold_full_snapshot_flux(&wild);
+        let clock = canonical.clock.unwrap();
+        let snapshots = indicator_snapshots(
+            &active,
+            &canonical,
+            canonical.full_snapshot_completed_steps(),
+            f64::from(clock.time_step),
+            clock.absolute_seconds,
+        )
+        .expect("a snapshot at its clock's epoch starts an estimate");
+        let mut job = AdaptationController::default().estimate(
+            &active,
+            snapshots,
+            &state.editor.document.presentation,
+        );
+        assert!(matches!(
+            job.advance(usize::MAX),
+            Some(Err(AmrIndicatorError::Canonical(_)))
+        ));
     }
 }

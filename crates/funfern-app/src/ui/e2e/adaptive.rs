@@ -1705,8 +1705,7 @@ impl Follower {
                     ));
                 };
                 let active = &track.reference.active;
-                let snapshots = IndicatorSnapshots::of_fixed_run(active, now, before)
-                    .map_err(|error| error.to_string())?;
+                let snapshots = IndicatorSnapshots::of_fixed_run(active, now, before);
                 let mut controller = *controller;
                 let mut job = controller.estimate(active, snapshots, &presentation);
                 let result = loop {

@@ -1,0 +1,12 @@
+--- a/crates/funfern-app/src/adaptation.rs
++++ b/crates/funfern-app/src/adaptation.rs
+@@ -436,8 +436,8 @@
+                 Ok(false)
+             }
+             PreparationRead::Rate(field) => {
+-                let velocity = snapshots.velocity(&self.operator, &self.forcing, &field)?;
+                 let displacement = snapshots.displacement(&field);
++                let velocity = snapshots.velocity(&self.operator, &self.forcing, &displacement)?;
+                 *job = job
+                     .take()
+                     .map(|job| job.with_primary_fields(displacement, velocity));

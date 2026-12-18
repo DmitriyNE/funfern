@@ -36289,3 +36289,61 @@ the device.
   frame of its main-thread edit 247.7 ms, waiting on a preparation, whose
   slices stayed under 8 ms; alone again it passed, that act's busiest frame
   13.3 ms.
+
+## 2026-12-18 — An estimate reads its snapshot's field and rate in its own slices
+
+- **Why.** The frame that started an AMR estimate read the full snapshot's
+  field and its rate before handing the job on, with or without a worker:
+  natively at 87,000 nodes on the Kerr slab 19 to 21 ms for the field
+  (`snapshot_field`) and 41 to 45 for `IndicatorSnapshots::new`, whose rate
+  read the same field again (17 ms) beside the force (7), the flux rate and
+  the short wave (1.5) and the field law's tangent (15). The job's first
+  slice, the canonical supplement, read it a third time in its 180 ms: on
+  the worker natively and on an isolated page, in one main-thread frame
+  without one (the double slit's 119, the time crystal's 134).
+- **Change.** The frame copies the snapshot's lanes, and `IndicatorSnapshots`
+  carries them with the runtime and how the scalar field is read
+  (`FieldRead`): `Painted`, narrowed to the f32 the field display held,
+  which the estimate read until now, so its numbers stay; `Solver` for a
+  run stepped on the CPU, which reads it in f64 as before. The job
+  (`CanonicalAmrPreparation`) reads the field in its first slice, the rate
+  in its second and the supplement in its third, which take the field
+  (`canonical_temporal_primary_rate_with_field`,
+  `canonical_temporal_indicator_supplement_with_field`; the old entry
+  points read it themselves and wrap the new ones), and hands the scalar
+  job its field and rate (`SolutionIndicatorJob::with_primary_fields`). A
+  field the maps cannot read fails the estimate in its first slice, as
+  `Canonical AMR estimate failed`, where the frame before reported the
+  rate's error itself and the display's fallback to `Q/M`. A driven
+  operator is built over the fixed one, so a medium neither driven nor
+  field-dependent reads `Q/M` through either; `FieldRead::Painted` narrows
+  the field the solver read in every case. `snapshot_field` is gone; the
+  CPU snapshot builders no longer fail.
+- **Measured**, natively, a scratch test at the 0.025 edge, three rounds
+  each: the frame that starts an estimate 0.4 to 1.4 ms, from about 60 on
+  the Kerr slab; the job's field 17 to 19 ms, its rate 23 to 24, the
+  supplement 150 to 161 (from 180), then 5,218 slices of at most 6.1; the
+  whole estimate about 300 ms where frame and job took about 345. The
+  double slit: 0.1, 3.2 to 3.8 and 111 to 117; the time crystal 5.4, 12.4
+  to 13.1 and 125 to 126. Without a worker the supplement's slice is now a
+  frame's worst.
+- **Found.** With the canonical supplement the estimate reads the scalar
+  rate only for a field law's envelope (`field_response`), and only at a
+  forcing frequency above zero: the default options' zero read none, so
+  the snapshot test now gives its jobs 2 Hz.
+- **Tests.** `the_estimators_snapshots_are_the_pair_the_displays_hold` adds
+  a Kerr medium beside the fixed and pumped ones, and 80 steps where 60
+  left the Kerr pulse short of the wall (9.8e-7 of memory there, against
+  the 1e-6 it asks); the job reads the field and the rate a slice each, and
+  reports, bit for bit, what a job given the display's field, the rate and
+  the field-reading supplement reports. The field and rate to 8e-8 and
+  1.5e-6, the estimate the reference's to 7e-8.
+  `an_estimate_reads_its_snapshot_in_its_own_slices`: a snapshot past a
+  field law's bound starts an estimate, which fails in its first slice.
+  `a_snapshot_field_is_read_at_the_snapshots_step` reads the estimate's own
+  field.
+- **Mutations**, detected: `estimate-rate-reads-the-painted-field` and
+  `estimate-supplement-reads-the-painted-field`.
+- **Docs.** architecture.md's readback paragraph.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; the device
+  is untouched, so no device suite.

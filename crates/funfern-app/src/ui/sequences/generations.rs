@@ -663,7 +663,9 @@ impl Session {
                 run.step_with_forcing(temporal, forcing).ok()?;
                 let previous = run.clone();
                 run.step_with_forcing(temporal, forcing).ok()?;
-                IndicatorSnapshots::of_temporal_run(&active, temporal, &run, &previous).ok()
+                Some(IndicatorSnapshots::of_temporal_run(
+                    &active, temporal, &run, &previous,
+                ))
             })(),
             None => (|| {
                 let operator = &active.canonical_operator;
@@ -673,7 +675,7 @@ impl Session {
                 run.step_with_forcing(operator, forcing).ok()?;
                 let previous = run.clone();
                 run.step_with_forcing(operator, forcing).ok()?;
-                IndicatorSnapshots::of_fixed_run(&active, &run, &previous).ok()
+                Some(IndicatorSnapshots::of_fixed_run(&active, &run, &previous))
             })(),
         };
         let Some(snapshots) = snapshots else {

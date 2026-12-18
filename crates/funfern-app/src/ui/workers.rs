@@ -1484,9 +1484,12 @@ mod tests {
             ),
             Arc::new(mesh.mesh.clone()),
             canonical,
-            None,
             forcing,
-            canonical_snapshot,
+            IndicatorSnapshots {
+                canonical: canonical_snapshot,
+                temporal: None,
+                field_read: FieldRead::Solver,
+            },
         );
         assert_eq!(job.phase(), "Preparing canonical AMR estimate");
 
