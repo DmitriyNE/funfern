@@ -1,0 +1,4 @@
+about: the recovery keeps one sum at each vertex whatever the regions meeting there, averaging the field across a material's rim
+test: cargo test --release -p funfern-core --lib -- indicator::tests::the_recovery_averages_within_each_region
+expect: the recovery read
+needs: cpu

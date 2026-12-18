@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/indicator.rs
++++ b/crates/funfern-core/src/indicator.rs
+@@ -240,7 +240,7 @@
+             .iter()
+             .position(|vertex| *vertex == end_vertex)
+             .ok_or(WaveError::InvalidMesh("a face is not on its own element"))?;
+-        let interpolation = face_weights[local_start][local_end][slot];
++        let interpolation = face_weights[local_end][local_start][slot];
+         let start = element * 6;
+         let mut flux = Point2::default();
+         let mut map = SymmetricTensor2::default();

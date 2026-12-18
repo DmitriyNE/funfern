@@ -1,0 +1,20 @@
+--- a/crates/funfern-core/src/indicator.rs
++++ b/crates/funfern-core/src/indicator.rs
+@@ -112,7 +112,7 @@
+     /// Adds `value` over `area` to `vertex`'s sum in `region`.
+     pub(crate) fn add(&mut self, vertex: usize, region: RegionId, value: Point2, area: f64) {
+         let sums = &mut self.vertices[vertex];
+-        let index = match sums.iter().position(|(owner, _)| *owner == region) {
++        let index = match sums.iter().position(|_| true) {
+             Some(index) => index,
+             None => {
+                 sums.push((region, (Point2::default(), 0.0)));
+@@ -129,7 +129,7 @@
+         let at = |vertex: usize| {
+             self.vertices[vertex]
+                 .iter()
+-                .find(|(owner, _)| *owner == triangle.region)
++                .next()
+                 .map(|(_, entry)| *entry)
+                 .ok_or(WaveError::InvalidState)
+         };

@@ -1,0 +1,13 @@
+--- a/crates/funfern-core/src/indicator.rs
++++ b/crates/funfern-core/src/indicator.rs
+@@ -212,8 +212,8 @@
+         for local_end in (0..3).filter(|local_end| *local_end != local_start) {
+             for (slot, (fraction, _)) in FACE_GAUSS.into_iter().enumerate() {
+                 let mut barycentric = [0.0; 3];
+-                barycentric[local_start] = 1.0 - fraction;
+-                barycentric[local_end] = fraction;
++                barycentric[local_start] = 1.0 - FACE_GAUSS[0].0;
++                barycentric[local_end] = FACE_GAUSS[0].0;
+                 face_weights[local_start][local_end][slot] =
+                     complementary_interpolation_weights(sample_points, barycentric)?;
+             }

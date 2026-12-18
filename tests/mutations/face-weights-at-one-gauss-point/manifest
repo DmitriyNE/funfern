@@ -1,0 +1,4 @@
+about: every Gauss point along a face takes the first one's interpolation weights
+test: cargo test --release -p funfern-core --lib -- canonical_temporal::tests::the_wall_flux_is_the_outward_normal_flux
+expect: against
+needs: cpu

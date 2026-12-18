@@ -7,7 +7,7 @@ use crate::wave::TimedDirectionalWaveCoefficients;
 use crate::{
     BoundaryLabel, CanonicalForcing, CanonicalMaterialRuntimeState, CanonicalRateDrive,
     CanonicalWaveOperator, DirectionalWaveCoefficients, FaceBoundaryCondition,
-    InternalBoundaryCoupling, MaterialId, MeshSizeField, OuterBoundaryCondition,
+    InternalBoundaryCoupling, MaterialId, MeshSizeField, MeshTriangle, OuterBoundaryCondition,
     OwnedTopologyWaveModel, PlannedBoundarySource, Point2, QuadraticWaveOperator, RegionId,
     SOURCE_ANCHOR_TIME, SpanBehavior, TopologyMeshPlan, TopologyWaveModel, TriMesh, WaveError,
     enriched_quadratic_basis, enriched_quadratic_basis_gradients,
@@ -94,6 +94,71 @@ pub(crate) struct CanonicalFaceTerms {
     pub wall_flux: BTreeMap<(usize, usize), CanonicalWallFlux>,
 }
 
+/// Area-weighted sums at mesh vertices, one for each region that meets
+/// there: what a recovery averages. A vertex meets one region or a few, so
+/// each keeps a short list of its own, where one ordered map of them all took
+/// 27 ms of the 87k-node double slit's estimate (2026-12-18).
+pub(crate) struct VertexRegionSums {
+    vertices: Vec<Vec<(RegionId, (Point2, f64))>>,
+}
+
+impl VertexRegionSums {
+    pub(crate) fn new(vertex_count: usize) -> Self {
+        Self {
+            vertices: vec![Vec::new(); vertex_count],
+        }
+    }
+
+    /// Adds `value` over `area` to `vertex`'s sum in `region`.
+    pub(crate) fn add(&mut self, vertex: usize, region: RegionId, value: Point2, area: f64) {
+        let sums = &mut self.vertices[vertex];
+        let index = match sums.iter().position(|(owner, _)| *owner == region) {
+            Some(index) => index,
+            None => {
+                sums.push((region, (Point2::default(), 0.0)));
+                sums.len() - 1
+            }
+        };
+        let entry = &mut sums[index].1;
+        entry.0 = entry.0 + value * area;
+        entry.1 += area;
+    }
+
+    /// The sums at `triangle`'s three vertices, in its region.
+    pub(crate) fn of(&self, triangle: &MeshTriangle) -> Result<[(Point2, f64); 3], WaveError> {
+        let at = |vertex: usize| {
+            self.vertices[vertex]
+                .iter()
+                .find(|(owner, _)| *owner == triangle.region)
+                .map(|(_, entry)| *entry)
+                .ok_or(WaveError::InvalidState)
+        };
+        Ok([
+            at(triangle.vertices[0])?,
+            at(triangle.vertices[1])?,
+            at(triangle.vertices[2])?,
+        ])
+    }
+}
+
+/// The elements each node belongs to, in increasing order: a boundary defect
+/// measured at a node is shared among them, the elements a refinement for it
+/// would split.
+pub(crate) fn node_elements(operator: &CanonicalWaveOperator) -> Vec<Vec<usize>> {
+    let mut node_elements = vec![Vec::<usize>::new(); operator.degrees_of_freedom()];
+    if operator.thin_gap_samples().is_empty() && operator.outgoing_boundary().is_none() {
+        return node_elements;
+    }
+    for (element, nodes) in operator.element_nodes().iter().enumerate() {
+        for node in nodes {
+            if !node_elements[*node as usize].contains(&element) {
+                node_elements[*node as usize].push(element);
+            }
+        }
+    }
+    node_elements
+}
+
 /// `physical_at` is the physical complementary field at a sample and `map_at`
 /// the map that produced it from the flux, in force at the snapshot: the
 /// authored one on a fixed generation, the instantaneous or tangent one on a
@@ -121,29 +186,46 @@ pub(crate) fn canonical_face_terms(
     // inverts at that element's own six samples, so no nodal mass enters it.
     let element_count = mesh.triangles.len();
     let mut element_complementary_jump = vec![0.0; element_count];
-    let mut faces = BTreeMap::<(usize, usize), Vec<usize>>::new();
+    // Each face with the elements on it, in the order of its vertices and
+    // then of the elements.
+    let mut faces = Vec::with_capacity(3 * element_count);
     for (element, triangle) in mesh.triangles.iter().enumerate() {
         for local in 0..3 {
             let start = triangle.vertices[local];
             let end = triangle.vertices[(local + 1) % 3];
-            faces
-                .entry((start.min(end), start.max(end)))
-                .or_default()
-                .push(element);
+            faces.push(((start.min(end), start.max(end)), element));
         }
     }
+    faces.sort_unstable();
+    let face_sides = || faces.chunk_by(|left, right| left.0 == right.0);
     const FACE_GAUSS: [(f64, f64); 3] = [
         (0.112_701_665_379_258_3, 5.0 / 18.0),
         (0.5, 8.0 / 18.0),
         (0.887_298_334_620_741_7, 5.0 / 18.0),
     ];
-    // One element's physical complementary field at a point `fraction` of the
-    // way along its face from `start_vertex`, and the scale that normalizes a
+    // Every element's samples sit where the first one's do, so a face
+    // point's interpolation weights depend only on the edge it lies on, which
+    // way along it, and which Gauss point it is: eighteen solves, where one a
+    // point took 42 ms of the 87k-node Kerr slab's estimate (2026-12-18).
+    let mut face_weights = [[[[0.0; 6]; 3]; 3]; 3];
+    for local_start in 0..3 {
+        for local_end in (0..3).filter(|local_end| *local_end != local_start) {
+            for (slot, (fraction, _)) in FACE_GAUSS.into_iter().enumerate() {
+                let mut barycentric = [0.0; 3];
+                barycentric[local_start] = 1.0 - fraction;
+                barycentric[local_end] = fraction;
+                face_weights[local_start][local_end][slot] =
+                    complementary_interpolation_weights(sample_points, barycentric)?;
+            }
+        }
+    }
+    // One element's physical complementary field at the Gauss point `slot`
+    // along its face from `start_vertex`, and the scale that normalizes a
     // flux there.
     let face_point = |element: usize,
                       start_vertex: usize,
                       end_vertex: usize,
-                      fraction: f64|
+                      slot: usize|
      -> Result<(Point2, f64), WaveError> {
         let triangle = mesh.triangles[element];
         // The point sits on one of this element's own edges, so its
@@ -158,10 +240,7 @@ pub(crate) fn canonical_face_terms(
             .iter()
             .position(|vertex| *vertex == end_vertex)
             .ok_or(WaveError::InvalidMesh("a face is not on its own element"))?;
-        let mut barycentric = [0.0; 3];
-        barycentric[local_start] = 1.0 - fraction;
-        barycentric[local_end] = fraction;
-        let interpolation = complementary_interpolation_weights(sample_points, barycentric)?;
+        let interpolation = face_weights[local_start][local_end][slot];
         let start = element * 6;
         let mut flux = Point2::default();
         let mut map = SymmetricTensor2::default();
@@ -211,17 +290,17 @@ pub(crate) fn canonical_face_terms(
             Err(WaveError::InvalidMesh("invalid canonical indicator face"))
         }
     };
-    for ((start_vertex, end_vertex), sides) in &faces {
-        let [left, right] = sides[..] else {
+    for sides in face_sides() {
+        let [((start_vertex, end_vertex), left), (_, right)] = *sides else {
             continue;
         };
-        let (ends, length) = face_length(*start_vertex, *end_vertex)?;
+        let (ends, length) = face_length(start_vertex, end_vertex)?;
         let mut integrals = [0.0; 2];
-        for (fraction, weight) in FACE_GAUSS {
+        for (slot, (_, weight)) in FACE_GAUSS.into_iter().enumerate() {
             let mut difference = Point2::default();
             let mut scales = [0.0; 2];
             for (side, element) in [left, right].into_iter().enumerate() {
-                let (flux, scale) = face_point(element, *start_vertex, *end_vertex, fraction)?;
+                let (flux, scale) = face_point(element, start_vertex, end_vertex, slot)?;
                 scales[side] = scale;
                 difference = difference + flux * if side == 0 { 1.0 } else { -1.0 };
             }
@@ -244,15 +323,15 @@ pub(crate) fn canonical_face_terms(
     // time, so `σ = η Rᵀ v`. What each wall imposes on it is the scalar
     // job's to say, since it holds the conditions.
     let mut wall_flux = BTreeMap::new();
-    for ((start_vertex, end_vertex), sides) in &faces {
-        let [element] = sides[..] else {
+    for sides in face_sides() {
+        let [((start_vertex, end_vertex), element)] = *sides else {
             continue;
         };
-        let (ends, length) = face_length(*start_vertex, *end_vertex)?;
+        let (ends, length) = face_length(start_vertex, end_vertex)?;
         let opposite = mesh.triangles[element]
             .vertices
             .into_iter()
-            .find(|vertex| vertex != start_vertex && vertex != end_vertex)
+            .find(|vertex| *vertex != start_vertex && *vertex != end_vertex)
             .ok_or(WaveError::InvalidMesh("a face is not on its own element"))?;
         let tangent = (ends[1] - ends[0]) / length;
         let mut normal = Point2::new(tangent.y, -tangent.x);
@@ -261,13 +340,13 @@ pub(crate) fn canonical_face_terms(
         }
         let mut normal_flux = [0.0; 3];
         let mut scale = [0.0; 3];
-        for (slot, (fraction, _)) in FACE_GAUSS.into_iter().enumerate() {
-            let (flux, point_scale) = face_point(element, *start_vertex, *end_vertex, fraction)?;
+        for slot in 0..FACE_GAUSS.len() {
+            let (flux, point_scale) = face_point(element, start_vertex, end_vertex, slot)?;
             normal_flux[slot] = orientation * (flux.y * normal.x - flux.x * normal.y);
             scale[slot] = point_scale;
         }
         wall_flux.insert(
-            (*start_vertex, *end_vertex),
+            (start_vertex, end_vertex),
             CanonicalWallFlux {
                 element,
                 normal_flux,
@@ -412,7 +491,7 @@ pub fn canonical_indicator_supplement(
     // cancellation-heavy nodal force, and which sits one time derivative above
     // the store: this term used to carry `omega^2` for that, from the forcing's
     // frequency, and read a field of any other frequency off by its ratio.
-    let mut recovered_complementary = BTreeMap::<(usize, RegionId), (Point2, f64)>::new();
+    let mut recovered_complementary = VertexRegionSums::new(mesh.vertices.len());
     let first_samples = operator
         .constitutive_samples()
         .get(..6)
@@ -453,26 +532,22 @@ pub fn canonical_indicator_supplement(
                         * *weight
                 },
             );
-            let entry = recovered_complementary
-                .entry((triangle.vertices[local], triangle.region))
-                .or_default();
-            entry.0 = entry.0 + value * area;
-            entry.1 += area;
+            recovered_complementary.add(triangle.vertices[local], triangle.region, value, area);
         }
     }
     for (element, triangle) in mesh.triangles.iter().enumerate() {
         let start = element * 6;
+        let sums = recovered_complementary.of(triangle)?;
         for (sample_index, sample) in operator.constitutive_samples()[start..start + 6]
             .iter()
             .enumerate()
         {
-            let recovered = triangle.vertices.iter().zip(sample.barycentric).fold(
-                Point2::default(),
-                |sum, (vertex, weight)| {
-                    let entry = recovered_complementary[&(*vertex, triangle.region)];
+            let recovered = sums
+                .iter()
+                .zip(sample.barycentric)
+                .fold(Point2::default(), |sum, (entry, weight)| {
                     sum + entry.0 * (weight / entry.1)
-                },
-            );
+                });
             let physical = sample
                 .complementary_inverse
                 .apply(snapshot.complementary_flux[start + sample_index]);
@@ -535,14 +610,7 @@ pub fn canonical_indicator_supplement(
     }
     let drift_contribution = element_cell_residual.iter().sum();
 
-    let mut node_elements = vec![Vec::<usize>::new(); node_count];
-    for (element, nodes) in operator.element_nodes().iter().enumerate() {
-        for node in nodes {
-            if !node_elements[*node as usize].contains(&element) {
-                node_elements[*node as usize].push(element);
-            }
-        }
-    }
+    let node_elements = node_elements(operator);
     let mut thin_gap_contribution = 0.0;
     for (index, gap) in operator.thin_gap_samples().iter().enumerate() {
         let left = gap.left_node as usize;
@@ -4794,6 +4862,90 @@ mod tests {
                 .element_cell_residual
                 .iter()
                 .any(|value| *value > 0.0)
+        );
+    }
+
+    /// The recovery averages a vertex's field within each region that meets
+    /// there, never across them: a uniform flux, whose physical field steps
+    /// at an inclusion's rim and is uniform on either side, is recovered
+    /// exactly, where an average across the rim reads a defect along it.
+    #[test]
+    fn the_recovery_averages_within_each_region() {
+        let mut scene = TopologyScene {
+            outer_boundaries: OuterBoundaryConditions::uniform(OuterBoundaryCondition::Reflecting),
+            ..TopologyScene::default()
+        };
+        let mut second = scene.materials[0].clone();
+        second.id = MaterialId(2);
+        second.name = "Second".into();
+        second.stiffness = crate::ScalarField::constant(3.0);
+        scene.materials.push(second);
+        scene.regions.push(Region {
+            id: RegionId(2),
+            material: MaterialId(2),
+            frame: crate::MaterialFrame::world(),
+        });
+        add_inclusion(
+            &mut scene,
+            CurveId(1),
+            Point2::new(0.2, 0.1),
+            0.4,
+            RegionId(2),
+        );
+        let mesh = meshed(
+            &scene,
+            91,
+            MeshingOptions {
+                target_edge_length: 0.2,
+                ..MeshingOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            mesh.triangles
+                .iter()
+                .any(|triangle| triangle.region == RegionId(2))
+        );
+        let scalar = assembled(&mesh, &scene, OuterBoundaryCondition::Reflecting).unwrap();
+        let canonical = CanonicalWaveOperator::compile(
+            &mesh,
+            &scalar,
+            TopologyWaveModel::from_topology_scene(&scene),
+            1,
+        )
+        .unwrap();
+        let potential = canonical
+            .node_points()
+            .iter()
+            .map(|point| 0.3 * point.x + 0.1 * point.y)
+            .collect::<Vec<_>>();
+        let flux = canonical.compatible_flux(&potential).unwrap();
+        let snapshot = CanonicalIndicatorSnapshot {
+            mesh_revision: mesh.mesh_revision,
+            primary_flux: vec![0.0; canonical.degrees_of_freedom()],
+            previous_primary_flux: vec![0.0; canonical.degrees_of_freedom()],
+            complementary_flux: flux.clone(),
+            previous_complementary_flux: flux,
+            auxiliary: vec![],
+            previous_auxiliary: vec![],
+            integrated_field: vec![],
+            previous_integrated_field: vec![],
+            time: 0.01,
+            time_step: 0.01,
+        };
+        let supplement = canonical_indicator_supplement(
+            &mesh,
+            &canonical,
+            &CanonicalForcing::none(&canonical),
+            &snapshot,
+        )
+        .unwrap();
+        let energy = supplement.element_energy.iter().sum::<f64>();
+        let recovery = supplement.complementary_recovery_contribution;
+        assert!(energy > 0.0);
+        assert!(
+            recovery <= 1.0e-24 * energy,
+            "the recovery read {recovery:e} of a uniform flux whose energy is {energy:e}"
         );
     }
 

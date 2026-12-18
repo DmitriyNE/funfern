@@ -36347,3 +36347,43 @@ the device.
 - **Docs.** architecture.md's readback paragraph.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; the device
   is untouched, so no device suite.
+
+## 2026-12-18 — The canonical supplement solves its face weights once and keeps its sums per vertex
+
+- **Why.** Profiled natively at about 87,000 nodes, the supplement an
+  estimate reads took 150 to 161 ms of its job on the Kerr slab, 111 to 117
+  on the double slit and about 125 on the time crystal, a single slice
+  without a worker. The face terms took 67 to 80 of it in every scene: 8 for
+  a `BTreeMap` of a `Vec` per face, and 42 for 260,000 six-by-six
+  interpolation solves, one per face point, though every element's samples
+  sit where the first one's do. The recovery's `BTreeMap` keyed by vertex
+  and region took 27 to 28, looked up three times a sample. The node owners
+  took 3 to 4 in scenes with neither a gap nor an outgoing wall to share,
+  and the driven supplement's outgoing owners were deduplicated by a linear
+  `contains`.
+- **Change.** `canonical_face_terms` solves the eighteen weights once, by
+  edge, direction and Gauss point, and walks one sorted list of faces in the
+  map's order. Both supplements keep their recovery sums per vertex, a short
+  list for each region meeting there (`VertexRegionSums`), and read an
+  element's three once. `node_elements` builds the owners only where a gap
+  or an outgoing wall shares a defect, and the driven supplement takes its
+  wall's owners sorted and deduplicated, as the fixed one does. The
+  arithmetic and its order are unchanged.
+- **Measured.** Every gallery scene's supplements at its own edge, the
+  three large ones at the 0.025 edge too, and the default scene, the pump
+  and the Kerr slab with a thin gap added, 54 outputs in all: their Debug
+  text hashes the same before and after (scratch). In the estimate job, the
+  supplement takes 67 to 70 ms on the Kerr slab, 37 to 39 on the double
+  slit and 45 to 47 on the time crystal; the whole job 205 to 216, 114 to
+  118 and 168 to 173, from about 300, 195 and 250. The scalar job's
+  slices are what is left, about 120 ms of the Kerr slab's.
+- **Tests.** `the_wall_flux_is_the_outward_normal_flux` reads a quadratic
+  integrated field, whose flux varies along each wall, at each Gauss
+  point's own place, to 1e-12, where a linear one read the same at all
+  three. `the_recovery_averages_within_each_region`: a uniform flux whose
+  physical field steps at an inclusion's rim is recovered exactly.
+- **Mutations**, detected: `face-weights-counted-from-the-far-end`,
+  `face-weights-at-one-gauss-point` and `recovery-sums-across-regions`.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH, after clippy
+  asked the recovery test to build its scene in one literal; the device is
+  untouched, so no device suite.

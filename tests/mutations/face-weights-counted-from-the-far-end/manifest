@@ -1,0 +1,4 @@
+about: a face point's interpolation weights are taken for the same Gauss point counted from the face's other end
+test: cargo test --release -p funfern-core --lib -- canonical_temporal::tests::the_wall_flux_is_the_outward_normal_flux
+expect: against
+needs: cpu

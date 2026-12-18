@@ -28,9 +28,9 @@ use crate::{
     ElectromagneticPolarization, FieldLawValues, LossChannel, Material, MaterialCoordinates,
     MaterialError, MaterialId, MaterialSwitchRuntime, OwnedTopologyWaveModel, PhysicsModel, Point2,
     QuadraticAreaElement, QuadraticAreaStencil, QuadraticPointStencil, QuadraticWaveOperator,
-    RateLaw, RateLawValues, RegionId, RestoringLaw, RestoringLawValues, SymmetricTensor2,
-    TimeDriveRuntime, TimeDriveValues, TopologyWaveModel, TriMesh, WaveError,
-    canonical_area_contribution, complementary_interpolation_weights,
+    RateLaw, RateLawValues, RestoringLaw, RestoringLawValues, SymmetricTensor2, TimeDriveRuntime,
+    TimeDriveValues, TopologyWaveModel, TriMesh, WaveError, canonical_area_contribution,
+    complementary_interpolation_weights,
 };
 
 mod reading;
@@ -1372,7 +1372,7 @@ fn temporal_indicator_supplement(
     };
 
     let omega = (std::f64::consts::TAU * resolved_frequency_hz).max(1.0);
-    let mut recovered = BTreeMap::<(usize, RegionId), (Point2, f64)>::new();
+    let mut recovered = crate::indicator::VertexRegionSums::new(mesh.vertices.len());
     let sample_points: [[f64; 3]; 6] = base
         .constitutive_samples()
         .get(..6)
@@ -1404,25 +1404,21 @@ fn temporal_indicator_supplement(
                 .fold(Point2::default(), |sum, (sample, weight)| {
                     sum + physical_at(start + sample) * *weight
                 });
-            let entry = recovered
-                .entry((triangle.vertices[local], triangle.region))
-                .or_default();
-            entry.0 = entry.0 + value * area;
-            entry.1 += area;
+            recovered.add(triangle.vertices[local], triangle.region, value, area);
         }
     }
 
     for (element, triangle) in mesh.triangles.iter().enumerate() {
         let start = element * 6;
+        let sums = recovered.of(triangle)?;
         for local in 0..6 {
             let sample = base.constitutive_samples()[start + local];
-            let smoothed = triangle.vertices.iter().zip(sample.barycentric).fold(
-                Point2::default(),
-                |sum, (vertex, weight)| {
-                    let entry = recovered[&(*vertex, triangle.region)];
+            let smoothed = sums
+                .iter()
+                .zip(sample.barycentric)
+                .fold(Point2::default(), |sum, (entry, weight)| {
                     sum + entry.0 * (weight / entry.1)
-                },
-            );
+                });
             let physical = physical_at(start + local);
             let defect = physical - smoothed;
             let reference = inverses[start + local]
@@ -1553,14 +1549,7 @@ fn temporal_indicator_supplement(
 
     // Which elements own a node, so a boundary defect measured at the trace
     // lands on the elements that would have to be refined for it.
-    let mut node_elements = vec![Vec::new(); node_count];
-    for (element, nodes) in base.element_nodes().iter().enumerate() {
-        for node in nodes {
-            if !node_elements[*node as usize].contains(&element) {
-                node_elements[*node as usize].push(element);
-            }
-        }
-    }
+    let node_elements = crate::indicator::node_elements(base);
 
     // A gap stores `stiffness * jump^2 / 2` against the field across it, and
     // the field is the instantaneous one computed above.
@@ -1707,14 +1696,14 @@ fn temporal_indicator_supplement(
             residual += 0.5 * defect * defect;
         }
         outgoing_contribution = residual;
-        let mut owners = Vec::new();
-        for node in boundary.trace_nodes() {
-            for element in &node_elements[*node as usize] {
-                if !owners.contains(element) {
-                    owners.push(*element);
-                }
-            }
-        }
+        // Each element once, as the fixed supplement takes them.
+        let mut owners = boundary
+            .trace_nodes()
+            .iter()
+            .flat_map(|node| node_elements[*node as usize].iter().copied())
+            .collect::<Vec<_>>();
+        owners.sort_unstable();
+        owners.dedup();
         let share = residual / owners.len().max(1) as f64;
         // The pole store's energy, shared along the wall as the fixed
         // supplement shares it (MESH-15 of the 2026-10-20 review).
@@ -17061,8 +17050,10 @@ mod tests {
     }
 
     /// The wall flux is the outward `σ·n` of the flux the direct state holds,
-    /// in every skin: a linear integrated field on a uniform medium reads its
-    /// flux's normal component on each of the box's four walls.
+    /// in every skin: a quadratic integrated field on a uniform medium reads
+    /// its flux's normal component on each of the box's four walls, at each
+    /// Gauss point's own place counted from the face's lower-indexed vertex,
+    /// the flux varying along the wall.
     #[test]
     fn the_wall_flux_is_the_outward_normal_flux() {
         for physics in [
@@ -17103,8 +17094,18 @@ mod tests {
             let potential = base
                 .node_points()
                 .iter()
-                .map(|point| 0.3 * point.x + 0.1 * point.y)
+                .map(|point| {
+                    0.3 * point.x + 0.1 * point.y + 0.2 * point.x * point.x
+                        - 0.15 * point.x * point.y
+                        + 0.1 * point.y * point.y
+                })
                 .collect::<Vec<_>>();
+            let gradient = |point: Point2| {
+                Point2::new(
+                    0.3 + 0.4 * point.x - 0.15 * point.y,
+                    0.1 - 0.15 * point.x + 0.2 * point.y,
+                )
+            };
             let complementary = base.compatible_flux(&potential).unwrap();
             let primary = vec![0.0; base.degrees_of_freedom()];
             let snapshot = CanonicalIndicatorSnapshot {
@@ -17139,28 +17140,38 @@ mod tests {
                     &operator.initial_runtime(),
                 )
                 .unwrap()[0];
-            let flux = Point2::new(map.yy * 0.3 - map.xy * 0.1, -map.xy * 0.3 + map.xx * 0.1);
+            let flux = |point: Point2| {
+                let gradient = gradient(point);
+                Point2::new(
+                    map.yy * gradient.x - map.xy * gradient.y,
+                    -map.xy * gradient.x + map.xx * gradient.y,
+                )
+            };
+            // The face's three Gauss-Legendre points.
+            let fractions = [0.5 - 0.15_f64.sqrt(), 0.5, 0.5 + 0.15_f64.sqrt()];
             let walls = supplement.wall_flux;
             assert!(!walls.is_empty());
             for ((start, end), face) in walls {
-                let middle = mesh.vertices[start]
-                    .point
-                    .lerp(mesh.vertices[end].point, 0.5);
-                let expected = if (middle.x - 1.0).abs() < 1.0e-9 {
-                    flux.x
+                assert!(start < end);
+                let ends = [mesh.vertices[start].point, mesh.vertices[end].point];
+                let middle = ends[0].lerp(ends[1], 0.5);
+                let outward = if (middle.x - 1.0).abs() < 1.0e-9 {
+                    |flux: Point2| flux.x
                 } else if (middle.x + 1.0).abs() < 1.0e-9 {
-                    -flux.x
+                    |flux: Point2| -flux.x
                 } else if (middle.y - 1.0).abs() < 1.0e-9 {
-                    flux.y
+                    |flux: Point2| flux.y
                 } else if (middle.y + 1.0).abs() < 1.0e-9 {
-                    -flux.y
+                    |flux: Point2| -flux.y
                 } else {
                     panic!("{physics:?}: a wall face off the box at {middle:?}");
                 };
-                for value in face.normal_flux {
+                for (value, fraction) in face.normal_flux.into_iter().zip(fractions) {
+                    let point = ends[0].lerp(ends[1], fraction);
+                    let expected = outward(flux(point));
                     assert!(
                         (value - expected).abs() < 1.0e-12,
-                        "{physics:?}: {value} against {expected} at {middle:?}"
+                        "{physics:?}: {value} against {expected} at {point:?}"
                     );
                 }
             }
