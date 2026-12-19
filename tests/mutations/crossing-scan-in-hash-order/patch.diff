@@ -1,0 +1,12 @@
+--- a/crates/funfern-core/src/mesh.rs
++++ b/crates/funfern-core/src/mesh.rs
+@@ -1859,8 +1859,7 @@
+     fn crossing_by_scan(&self, requested: [usize; 2]) -> Option<(usize, usize)> {
+         self.adjacency
+             .keys()
+-            .filter(|edge| self.flippable_crossing(requested, edge))
+-            .min()
++            .find(|edge| self.flippable_crossing(requested, edge))
+             .copied()
+     }
+ 

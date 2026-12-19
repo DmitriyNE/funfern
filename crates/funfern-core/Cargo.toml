@@ -13,3 +13,9 @@ workspace = true
 # The topology scenes the core's tests share, for the app's tests and
 # examples to build theirs the same way. Not for a shipped build.
 test-support = []
+
+# The mesher's edge map, hashed by key alone, and its short per-edge and
+# per-vertex lists held inline.
+[dependencies]
+rustc-hash = "2"
+smallvec = "1"

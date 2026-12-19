@@ -1,0 +1,4 @@
+about: a vertex's triangles are kept in the order they came rather than ascending, so the walks and the refinement that read them first take another triangle than the ordered set gave
+test: cargo test --release -p funfern-core --lib -- mesh::tests::a_vertexs_triangles_answer_as_the_ordered_set
+expect: after [0-9]+ came
+needs: cpu

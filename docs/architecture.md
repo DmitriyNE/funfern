@@ -625,7 +625,9 @@ future extension.
 
 ## Milestone 1 spline and document model
 
-`funfern-core` is dependency-free. It owns `Point2`, `PeriodicCubicSpline` and
+`funfern-core` depends on no engine or GPU crate: its only dependencies are
+`rustc-hash` and `smallvec`, for the mesher's edge map and its short lists
+(2026-12-19). It owns `Point2`, `PeriodicCubicSpline` and
 parameter-bearing samples; this milestone's `Scene`, `ObstacleId` and
 structured validation results went with the `Scene` model in October 2026.
 Controls and one period of positive nonuniform knot intervals are f64.

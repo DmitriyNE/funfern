@@ -36482,3 +36482,42 @@ the device.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH, after the
   first run found the two mutations' patches no longer applied; the device
   is untouched, so no device suite.
+
+## 2026-12-19 — The mesher keeps its edges in a hash map and its short lists inline
+
+- **Why.** Profiled on the same preparations as the vector projection, the
+  mesher's `register_triangle` and `unregister_triangle` took 8.6% of
+  them: a `BTreeMap` entry, insert and remove for each of a triangle's
+  three edges, a heap `Vec` for each edge's one or two sides, and a
+  `BTreeSet` insert and remove at each of its three corners.
+- **Change.**
+  - The edge map and the queued edges are an `FxHashMap` and an
+    `FxHashSet` (`rustc-hash`), each edge's sides a `SmallVec` of two
+    inline, and each vertex's triangles `IncidentTriangles`, an ascending
+    `SmallVec` of eight inline that answers as the set did.
+  - The map is looked up by key everywhere but two scans. The crossing
+    queue sorts what it collects by a total order already; the fallback
+    scan for a flippable crossing takes the least key that crosses, the
+    one the ordered map's walk met first, so the mesh never follows the
+    hasher.
+  - `funfern-core` gains its first dependencies, `rustc-hash` 2 and
+    `smallvec` 1 (the second already in the lock through Bevy);
+    architecture.md says so where it called the core dependency-free.
+- **Measured.** A temporary hook printed the Debug hash of every mesh the
+  core's lib and mesh tests, the app's adaptation tests and every gallery
+  scene (fresh at its edge and at 0.7 of it, and remeshed between them)
+  build: 825 meshings, 338 adaptations and 115 carvings, the same 1,278
+  hashes in the same order before and after (scratch). The study,
+  alternating the builds three rounds, medians: "Legalizing edges" on the
+  double slit's remesh 164 → 92 ms (152 to 176 before, 88 to 100 after in
+  each of nine runs) and on the plasma mirror's 204 → 124; the remeshes
+  whole 729 → 674 and 697 → 624 ms, the fresh preparations at 0.04
+  175 → 146 and 179 → 155; the edits, which mesh nothing, as before.
+- **Tests.** `a_vertexs_triangles_answer_as_the_ordered_set` against a
+  `BTreeSet`, past the eight held inline;
+  `the_crossing_scan_takes_the_least_key` on a lattice, two segments each
+  across more than four flippable edges.
+- **Mutations**, detected: `incident-triangles-appended-unsorted` and
+  `crossing-scan-in-hash-order`.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; the device is
+  untouched, so no device suite.

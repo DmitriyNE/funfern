@@ -1,0 +1,13 @@
+--- a/crates/funfern-core/src/mesh.rs
++++ b/crates/funfern-core/src/mesh.rs
+@@ -293,8 +293,8 @@
+ 
+ impl IncidentTriangles {
+     fn insert(&mut self, triangle: usize) {
+-        if let Err(at) = self.0.binary_search(&triangle) {
+-            self.0.insert(at, triangle);
++        if !self.0.contains(&triangle) {
++            self.0.push(triangle);
+         }
+     }
+ 

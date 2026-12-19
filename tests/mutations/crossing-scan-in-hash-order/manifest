@@ -1,0 +1,4 @@
+about: the crossing scan takes the first flippable crossing in the hash map's order, so a recovered segment, and the mesh, follow the hasher
+test: cargo test --release -p funfern-core --lib -- mesh::tests::the_crossing_scan_takes_the_least_key
+expect: crosses \[\(
+needs: cpu

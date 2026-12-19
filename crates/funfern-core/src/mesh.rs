@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
+
 use crate::WORLD_TOLERANCE;
 use crate::{BACKGROUND_REGION, Point2, PredicateSign, RegionId, Sample, incircle, orient2d};
 mod amr;
@@ -279,6 +282,50 @@ struct TriangulationDomain {
     holes: Vec<Vec<usize>>,
 }
 
+/// The triangles beside an edge, each with its vertex opposite the edge: one
+/// or two but while a flip or a split replaces them.
+type EdgeSides = SmallVec<[(usize, usize); 2]>;
+
+/// The triangles around a vertex, in ascending order: what a `BTreeSet` gave,
+/// for the half dozen a vertex has, inline.
+#[derive(Clone, Debug, Default)]
+struct IncidentTriangles(SmallVec<[usize; 8]>);
+
+impl IncidentTriangles {
+    fn insert(&mut self, triangle: usize) {
+        if let Err(at) = self.0.binary_search(&triangle) {
+            self.0.insert(at, triangle);
+        }
+    }
+
+    fn remove(&mut self, triangle: &usize) {
+        if let Ok(at) = self.0.binary_search(triangle) {
+            self.0.remove(at);
+        }
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, usize> {
+        self.0.iter()
+    }
+
+    fn first(&self) -> Option<&usize> {
+        self.0.first()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<'a> IntoIterator for &'a IncidentTriangles {
+    type Item = &'a usize;
+    type IntoIter = std::slice::Iter<'a, usize>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 struct MeshBuilder {
     vertices: Vec<MeshVertex>,
     triangles: Vec<MeshTriangle>,
@@ -295,13 +342,15 @@ struct MeshBuilder {
     /// every move of a vertex.
     region_index: OnceLock<RegionIndex>,
     options: MeshingOptions,
-    adjacency: BTreeMap<(usize, usize), Vec<(usize, usize)>>,
+    /// Looked up by key alone: where the edges are walked, they are ordered
+    /// first, so the mesh does not follow the hasher.
+    adjacency: FxHashMap<(usize, usize), EdgeSides>,
     dirty_edges: VecDeque<(usize, usize)>,
-    queued_edges: BTreeSet<(usize, usize)>,
+    queued_edges: FxHashSet<(usize, usize)>,
     bad_triangles: BTreeSet<(u64, usize)>,
     scores: Vec<Option<u64>>,
     stats: MeshingStats,
-    incident: Vec<BTreeSet<usize>>,
+    incident: Vec<IncidentTriangles>,
     repair_region: Option<Vec<bool>>,
     /// Triangles below this index were imported from an earlier mesh and are
     /// never flipped, split or refined; edges they share with new triangles
@@ -815,9 +864,9 @@ impl MeshBuilder {
             domains: vec![],
             region_index: OnceLock::new(),
             options,
-            adjacency: BTreeMap::new(),
+            adjacency: FxHashMap::default(),
             dirty_edges: VecDeque::new(),
-            queued_edges: BTreeSet::new(),
+            queued_edges: FxHashSet::default(),
             bad_triangles: BTreeSet::new(),
             scores: vec![],
             stats: MeshingStats::default(),
@@ -973,7 +1022,7 @@ impl MeshBuilder {
             boundary,
             trace: None,
         });
-        self.incident.push(BTreeSet::new());
+        self.incident.push(IncidentTriangles::default());
         if let Some(region) = &mut self.repair_region {
             region.push(true);
         }
@@ -1810,7 +1859,8 @@ impl MeshBuilder {
     fn crossing_by_scan(&self, requested: [usize; 2]) -> Option<(usize, usize)> {
         self.adjacency
             .keys()
-            .find(|edge| self.flippable_crossing(requested, edge))
+            .filter(|edge| self.flippable_crossing(requested, edge))
+            .min()
             .copied()
     }
 
@@ -2511,6 +2561,74 @@ enum EarStage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A vertex's triangles answer as the `BTreeSet` they replace: in
+    /// ascending order whatever order they came in, each once, the least
+    /// first, a removal of one never held changing nothing, and past the
+    /// eight held inline too.
+    #[test]
+    fn a_vertexs_triangles_answer_as_the_ordered_set() {
+        let mut held = IncidentTriangles::default();
+        let mut set = BTreeSet::new();
+        let arrivals = [9, 3, 14, 3, 0, 27, 11, 9, 5, 21, 2, 30, 8];
+        for triangle in arrivals {
+            held.insert(triangle);
+            set.insert(triangle);
+            assert!(held.iter().eq(set.iter()), "after {triangle} came");
+            assert_eq!(held.first(), set.first());
+        }
+        for triangle in [3, 4, 30, 0, 30, 21] {
+            held.remove(&triangle);
+            set.remove(&triangle);
+            assert!((&held).into_iter().eq(set.iter()), "after {triangle} left");
+            assert_eq!(held.first(), set.first());
+        }
+        for triangle in set.clone() {
+            held.remove(&triangle);
+        }
+        assert!(held.is_empty() && held.first().is_none());
+    }
+
+    /// The scan takes the flippable crossing least in key order, the one the
+    /// ordered map's walk met first, whatever order the hash map holds its
+    /// edges in: on a lattice, a segment across many of its edges.
+    #[test]
+    fn the_crossing_scan_takes_the_least_key() {
+        let mut b = MeshBuilder::new(MeshingOptions::default());
+        let n = 6;
+        for y in 0..=n {
+            for x in 0..=n {
+                let at = |i: usize| -1.0 + 2.0 * i as f64 / n as f64;
+                b.add_vertex(Point2::new(at(x), at(y)), None).unwrap();
+            }
+        }
+        let vertex = |x: usize, y: usize| y * (n + 1) + x;
+        for y in 0..n {
+            for x in 0..n {
+                for corners in [
+                    [vertex(x, y), vertex(x + 1, y), vertex(x + 1, y + 1)],
+                    [vertex(x, y), vertex(x + 1, y + 1), vertex(x, y + 1)],
+                ] {
+                    b.push_triangle(b.ccw_triangle(corners, BACKGROUND_REGION).unwrap())
+                        .unwrap();
+                }
+            }
+        }
+        for requested in [[vertex(0, 1), vertex(n, 4)], [vertex(n, 0), vertex(0, 5)]] {
+            let ordered = b.adjacency.keys().copied().collect::<BTreeSet<_>>();
+            let crossings = ordered
+                .iter()
+                .filter(|edge| b.flippable_crossing(requested, edge))
+                .copied()
+                .collect::<Vec<_>>();
+            assert!(crossings.len() > 4, "{crossings:?}");
+            assert_eq!(
+                b.crossing_by_scan(requested),
+                crossings.first().copied(),
+                "{requested:?} crosses {crossings:?}"
+            );
+        }
+    }
 
     /// A constraint's points go in the same with the vertex grid as by the
     /// scans: on a lattice edge and a diagonal, where the walk ends on an

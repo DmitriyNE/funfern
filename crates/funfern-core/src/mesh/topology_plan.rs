@@ -1611,7 +1611,7 @@ fn split_slit_trace_vertices(
         let Some([(triangle, _)]) = builder
             .adjacency
             .get(&edge_key(edge.vertices[0], edge.vertices[1]))
-            .map(Vec::as_slice)
+            .map(|sides| sides.as_slice())
         else {
             return Err(MeshError::Topology(
                 "separated trace edge has invalid adjacency",
