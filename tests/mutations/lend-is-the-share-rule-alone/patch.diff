@@ -1,0 +1,14 @@
+--- a/crates/funfern-app/src/ui/pacing.rs
++++ b/crates/funfern-app/src/ui/pacing.rs
+@@ -753,10 +753,7 @@
+     /// What a job is lent where the share rule gives it `rule`: that, or what
+     /// is left of the frame's learned lend, whichever is more.
+     fn lends(&self, rule: Duration) -> Duration {
+-        let learned = match self.baseline {
+-            Some(_) if !self.probe => (self.lend - self.spent).max(0.0),
+-            _ => 0.0,
+-        };
++        let learned = 0.0_f64;
+         rule.max(Duration::from_secs_f64(learned))
+     }
+ 

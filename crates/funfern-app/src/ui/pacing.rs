@@ -2346,6 +2346,61 @@ mod tests {
         );
     }
 
+    /// A 120 Hz display the GPU holds at 60 for a dozen frames, on a thread
+    /// with 1.5 ms a frame it cannot see, as natively the handover to the
+    /// render thread is. The share rule alone then lends half of a 60 Hz
+    /// frame's wait, 4.6 ms, and the frame's work and the unseen cost no
+    /// longer fit a 120 Hz refresh: its frames stay at 60 for good, as the
+    /// handoff's stationary flux did natively before the learned lend
+    /// (2026-12-13; held on purpose, 2026-12-19). The learned lend's probe
+    /// frames lend the share rule's on the short waits its own lend left,
+    /// run at 120 and bring the baseline back: 60 frames past the hold no
+    /// frame is late, and the lend is what it was before it.
+    #[test]
+    fn a_display_held_at_60_comes_back_to_120_where_the_share_rule_stays() {
+        let flux = |_| vec![COOPERATIVE];
+        let thread = |frame: usize| Thread {
+            hidden: 1.5e-3,
+            gpu: if (200..212).contains(&frame) {
+                16.0e-3
+            } else {
+                0.0
+            },
+            ..Thread::at(120.0, 2.8)
+        };
+        let learned = lend_frames(&mut Pacing::default(), 600, flux, thread, true);
+        let shared = lend_frames(&mut Pacing::default(), 600, flux, thread, false);
+        for (name, frames) in [("learned", &learned), ("share rule", &shared)] {
+            let late = frames[100..200].iter().filter(|frame| frame.late).count();
+            assert_eq!(late, 0, "{late} {name} frames late before the hold");
+        }
+        let held = shared[212..].iter().filter(|frame| frame.late).count();
+        assert_eq!(
+            held,
+            shared.len() - 212,
+            "the share rule alone came back to 120 Hz after the hold"
+        );
+        for (frame, lent) in learned.iter().enumerate().skip(272) {
+            assert!(
+                !lent.late,
+                "frame {frame}, 60 past the hold, is late at {:.1} ms",
+                lent.interval * 1.0e3
+            );
+        }
+        let median = |frames: &[LentFrame]| {
+            let mut spent: Vec<f64> = frames.iter().map(|frame| frame.spent[0]).collect();
+            spent.sort_by(f64::total_cmp);
+            spent[spent.len() / 2]
+        };
+        let (before, after) = (median(&learned[100..200]), median(&learned[300..]));
+        assert!(
+            (after - before).abs() < 0.25e-3,
+            "the lend is {:.2} ms past the hold against {:.2} before it",
+            after * 1.0e3,
+            before * 1.0e3
+        );
+    }
+
     /// Two jobs in one frame share its learned lend rather than take it
     /// each: a frame running both lends the second what the share rule gives
     /// it and keeps time, where every other frame runs one job.

@@ -1,0 +1,4 @@
+about: every frame lends by the share rule alone, as before the learned lend, so a 120 Hz display the GPU held at 60 for a dozen frames stays at 60 for good
+test: cargo test --release -p funfern-app --lib -- ui::pacing::tests::a_display_held_at_60_comes_back_to_120_where_the_share_rule_stays
+expect: 60 past the hold, is late
+needs: cpu

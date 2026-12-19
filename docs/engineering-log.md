@@ -36521,3 +36521,69 @@ the device.
   `crossing-scan-in-hash-order`.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; the device is
   untouched, so no device suite.
+
+## 2026-12-19 — Why the handoff's stationary flux sat at 60 Hz on a 120 Hz display before the learned lend
+
+- **Why.** The learned lend (a163585, 2026-12-14) found the handoff's
+  stationary flux running at 120 Hz natively, where before it the stage had
+  run at 60 (86 and 90 frames, busy 7.5 ms, 16.7 ms apart, 2026-12-13), "for
+  a reason these runs do not show".
+- **Plain runs.** The `preparation` fixture's frames part, natively at
+  120 Hz, every frame's main-thread time, wait, lend, display cadence, batch
+  and GPU passes printed (temporary, scratch), on c25d92f, the learned
+  lend's parent, and on 0020118: every flux stage of both ran at 120 Hz. The
+  old build came close once: two frames 17 and 20 ms long at a flux stage's
+  start lent the next ones 5.5 and 6.9 ms, three more came 17 ms apart, and
+  then it was back.
+- **Held on purpose.** The main thread slept 12 ms before each of the first
+  three frames of every flux stage, ahead of the frame's start, so the
+  pacing read it as a wait, as a GPU holding the frames makes it.
+  - c25d92f stayed at 60 Hz through both flux stages it entered at 120 (the
+    first with the workers and the first without them) and through every
+    act after. Its display cadence, read from frames that lent past the
+    share rule, drifted to 14 to 16 ms; the batch ceiling grew to 6 and 7
+    steps, 10 to 12 ms on the GPU, which then held the running acts at 60
+    too.
+  - 0020118 was back at 120 within a few frames in all six flux stages, its
+    cadence 8.3 ms throughout.
+- **Cause, in two parts, both answered by the learned lend.**
+  - The share rule lends half the shorter of the last two waits. Natively a
+    frame also pays for the handover to the render thread, which the thread
+    reads as part of its wait. On a 120 Hz display the rule then has two
+    resting points: at 120 the flux job is lent its 2 ms floor and the frames
+    are busy 4.7 ms; at 60 it is lent half a 16.7 ms frame's wait, about
+    4.6 ms, the frames are busy 7.2 to 7.5, and with the handover they no
+    longer fit 8.3. Held at 60 long enough for the lend to follow, the frames
+    stay there: the 7.5 ms of 2026-12-13, and 7.1 to 7.3 here once the flux
+    job took its lend. In the simulator the share rule stays at 60 for good
+    after a hold of 12 frames or more with 1 to 2 ms the thread cannot see,
+    and after 3 with 2 ms; the learned lend came back in every case tried
+    (0 to 2 ms unseen, holds of 3 to 30 frames), at most six frames late in
+    some 360 after. Its probe frames lend the share rule's on the short waits
+    its own larger lend leaves, 2.6 ms, run at 120 and bring its baseline
+    back.
+  - Frames that lent past their floor were read as the display's cadence, so
+    frames held at 60 taught the step controller a 60 Hz display. The
+    learned lend stopped reading them (`cadence-reads-lent-frames`).
+- **Not explained.** In c25d92f's held stage with the workers, the main
+  thread worked 2 ms a frame and lent nothing, and the frames still came at
+  60 Hz while one solver step took 3 ms rising to 8 (2 ms at 120 Hz) and the
+  GPU sat idle about 10 ms between passes. In the first frames after every
+  hold, in both builds, the frames came about 17 ms apart with the main
+  thread at 2.8 ms. The display or the GPU's clock held these frames, not the
+  app's pacing; 0020118 left that state within a few frames each time and
+  c25d92f did not, and these runs do not show why. What first put the
+  2026-12-13 run at 60 is not known either: a pair of slow frames at a
+  handoff, which the first pass on a new mesh gives (14 to 21 ms), is enough
+  to start it.
+- **Test.** `a_display_held_at_60_comes_back_to_120_where_the_share_rule_stays`
+  in `pacing.rs`'s vsync simulator: a 120 Hz display the GPU holds at 60 for
+  12 frames, 2.8 ms of the thread's own work and 1.5 ms it cannot see, the
+  flux job lending. The share rule alone stays at 60 for good; the learned
+  lend has no late frame from 60 frames past the hold, and lends what it did
+  before it.
+- **Mutations**, detected: `lend-is-the-share-rule-alone`, every frame lent
+  by the share rule as before the learned lend; the existing
+  `lend-reads-no-probe` fails the new test too.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
+  device changed, so no device suite.
