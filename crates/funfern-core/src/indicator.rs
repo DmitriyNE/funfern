@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::SymmetricTensor2;
 use crate::canonical_consumer::complementary_interpolation_weights;
 use crate::field_reach::FieldReachRaster;
+use crate::pace::{Pace, finish};
 use crate::wave::TimedDirectionalWaveCoefficients;
 use crate::{
     BoundaryLabel, CanonicalForcing, CanonicalMaterialRuntimeState, CanonicalRateDrive,
@@ -143,32 +144,158 @@ impl VertexRegionSums {
 
 /// The elements each node belongs to, in increasing order: a boundary defect
 /// measured at a node is shared among them, the elements a refinement for it
-/// would split.
-pub(crate) fn node_elements(operator: &CanonicalWaveOperator) -> Vec<Vec<usize>> {
-    let mut node_elements = vec![Vec::<usize>::new(); operator.degrees_of_freedom()];
-    if operator.thin_gap_samples().is_empty() && operator.outgoing_boundary().is_none() {
-        return node_elements;
+/// would split. One list holds every node's, a span each, where a list a
+/// node took 87k allocations at 87k nodes, and as many frees.
+pub(crate) struct NodeElements {
+    offsets: Vec<usize>,
+    elements: Vec<usize>,
+}
+
+impl NodeElements {
+    pub(crate) fn of(&self, node: usize) -> &[usize] {
+        &self.elements[self.offsets[node]..self.offsets[node + 1]]
     }
-    for (element, nodes) in operator.element_nodes().iter().enumerate() {
-        for node in nodes {
-            if !node_elements[*node as usize].contains(&element) {
-                node_elements[*node as usize].push(element);
+}
+
+/// The [`NodeElements`] of a generation with thin gaps or an outgoing wall,
+/// which share their defects among them; none for another.
+pub(crate) async fn node_elements(operator: &CanonicalWaveOperator, pace: &Pace) -> NodeElements {
+    let node_count = operator.degrees_of_freedom();
+    let mut offsets = vec![0usize; node_count + 1];
+    if operator.thin_gap_samples().is_empty() && operator.outgoing_boundary().is_none() {
+        return NodeElements {
+            offsets,
+            elements: Vec::new(),
+        };
+    }
+    // An element lists a node of its own once.
+    let first = |nodes: &[u32], local: usize| !nodes[..local].contains(&nodes[local]);
+    for nodes in operator.element_nodes() {
+        for local in 0..nodes.len() {
+            if first(nodes, local) {
+                offsets[nodes[local] as usize + 1] += 1;
             }
         }
+        pace.tick(SUPPLEMENT_ITEMS.node_elements).await;
     }
-    node_elements
+    for node in 0..node_count {
+        offsets[node + 1] += offsets[node];
+    }
+    let mut filled = offsets[..node_count].to_vec();
+    let mut elements = vec![0; offsets[node_count]];
+    for (element, nodes) in operator.element_nodes().iter().enumerate() {
+        for local in 0..nodes.len() {
+            if first(nodes, local) {
+                let node = nodes[local] as usize;
+                elements[filled[node]] = element;
+                filled[node] += 1;
+            }
+        }
+        pace.tick(SUPPLEMENT_ITEMS.node_elements).await;
+    }
+    NodeElements { offsets, elements }
+}
+
+/// The paced work of each of a supplement's passes for one of the things it
+/// passes over, in items of about 20 ns of the M1 Max's
+/// ([`crate::pace::UNIT_ITEMS`]).
+pub(crate) struct SupplementItems {
+    /// An element's three vertex sums, and its six samples' defects.
+    pub recovery_sums: usize,
+    pub recovery_defects: usize,
+    /// A vertex's faces gathered from the elements at it, and an element
+    /// counted and listed at its vertices.
+    pub face_vertex: usize,
+    pub face_element: usize,
+    /// A face with two sides and one with one, and a face skipped.
+    pub interior_face: usize,
+    pub wall_face: usize,
+    pub skipped_face: usize,
+    /// A primary contribution's energy, and a sample's energy and drift.
+    pub primary_energy: usize,
+    pub sample_energy: usize,
+    pub node_elements: usize,
+}
+
+pub(crate) const SUPPLEMENT_ITEMS: SupplementItems = SupplementItems {
+    recovery_sums: 10,
+    recovery_defects: 8,
+    face_vertex: 8,
+    face_element: 2,
+    interior_face: 24,
+    wall_face: 8,
+    skipped_face: 1,
+    primary_energy: 1,
+    sample_energy: 1,
+    node_elements: 4,
+};
+
+/// Each face with the elements on it, in the order of its vertices and then
+/// of the elements: what sorting every element's three faces by both gives,
+/// gathered a vertex at a time from the elements at it, so that it stops
+/// between vertices.
+async fn sorted_faces(mesh: &TriMesh, pace: &Pace) -> Vec<((usize, usize), usize)> {
+    let vertex_count = mesh.vertices.len();
+    // The elements at each vertex, in increasing order, an element as often
+    // as it lists the vertex.
+    let mut offsets = vec![0usize; vertex_count + 1];
+    for triangle in &mesh.triangles {
+        for vertex in triangle.vertices {
+            offsets[vertex + 1] += 1;
+        }
+        pace.tick(SUPPLEMENT_ITEMS.face_element).await;
+    }
+    for vertex in 0..vertex_count {
+        offsets[vertex + 1] += offsets[vertex];
+    }
+    let mut filled = offsets[..vertex_count].to_vec();
+    let mut incident = vec![0usize; offsets[vertex_count]];
+    for (element, triangle) in mesh.triangles.iter().enumerate() {
+        for vertex in triangle.vertices {
+            incident[filled[vertex]] = element;
+            filled[vertex] += 1;
+        }
+        pace.tick(SUPPLEMENT_ITEMS.face_element).await;
+    }
+    let mut faces = Vec::with_capacity(3 * mesh.triangles.len());
+    let mut at_vertex = Vec::new();
+    for vertex in 0..vertex_count {
+        let elements = &incident[offsets[vertex]..offsets[vertex + 1]];
+        for (position, element) in elements.iter().copied().enumerate() {
+            if position > 0 && elements[position - 1] == element {
+                continue;
+            }
+            let triangle = &mesh.triangles[element];
+            for local in 0..3 {
+                let start = triangle.vertices[local];
+                let end = triangle.vertices[(local + 1) % 3];
+                if start.min(end) == vertex {
+                    at_vertex.push((start.max(end), element));
+                }
+            }
+        }
+        at_vertex.sort_unstable();
+        faces.extend(
+            at_vertex
+                .drain(..)
+                .map(|(end, element)| ((vertex, end), element)),
+        );
+        pace.tick(SUPPLEMENT_ITEMS.face_vertex).await;
+    }
+    faces
 }
 
 /// `physical_at` is the physical complementary field at a sample and `map_at`
 /// the map that produced it from the flux, in force at the snapshot: the
 /// authored one on a fixed generation, the instantaneous or tangent one on a
 /// driven or field-dependent one.
-pub(crate) fn canonical_face_terms(
+pub(crate) async fn canonical_face_terms(
     mesh: &TriMesh,
     orientation: f64,
     sample_points: [[f64; 3]; 6],
-    physical_at: &dyn Fn(usize) -> Point2,
-    map_at: &dyn Fn(usize) -> SymmetricTensor2,
+    physical_at: &(dyn Fn(usize) -> Point2 + Sync),
+    map_at: &(dyn Fn(usize) -> SymmetricTensor2 + Sync),
+    pace: &Pace,
 ) -> Result<CanonicalFaceTerms, WaveError> {
     // The direct state keeps its complementary variable in a frame rotated by
     // a quarter turn - the reference map is `rotate_tensor(stiffness)` - and
@@ -186,17 +313,7 @@ pub(crate) fn canonical_face_terms(
     // inverts at that element's own six samples, so no nodal mass enters it.
     let element_count = mesh.triangles.len();
     let mut element_complementary_jump = vec![0.0; element_count];
-    // Each face with the elements on it, in the order of its vertices and
-    // then of the elements.
-    let mut faces = Vec::with_capacity(3 * element_count);
-    for (element, triangle) in mesh.triangles.iter().enumerate() {
-        for local in 0..3 {
-            let start = triangle.vertices[local];
-            let end = triangle.vertices[(local + 1) % 3];
-            faces.push(((start.min(end), start.max(end)), element));
-        }
-    }
-    faces.sort_unstable();
+    let faces = sorted_faces(mesh, pace).await;
     let face_sides = || faces.chunk_by(|left, right| left.0 == right.0);
     const FACE_GAUSS: [(f64, f64); 3] = [
         (0.112_701_665_379_258_3, 5.0 / 18.0),
@@ -292,6 +409,7 @@ pub(crate) fn canonical_face_terms(
     };
     for sides in face_sides() {
         let [((start_vertex, end_vertex), left), (_, right)] = *sides else {
+            pace.tick(SUPPLEMENT_ITEMS.skipped_face).await;
             continue;
         };
         let (ends, length) = face_length(start_vertex, end_vertex)?;
@@ -313,6 +431,7 @@ pub(crate) fn canonical_face_terms(
         for (element, integral) in [left, right].into_iter().zip(integrals) {
             element_complementary_jump[element] += 0.5 * length * integral;
         }
+        pace.tick(SUPPLEMENT_ITEMS.interior_face).await;
     }
     let complementary_jump_contribution = element_complementary_jump.iter().sum();
 
@@ -325,6 +444,7 @@ pub(crate) fn canonical_face_terms(
     let mut wall_flux = BTreeMap::new();
     for sides in face_sides() {
         let [((start_vertex, end_vertex), element)] = *sides else {
+            pace.tick(SUPPLEMENT_ITEMS.skipped_face).await;
             continue;
         };
         let (ends, length) = face_length(start_vertex, end_vertex)?;
@@ -353,6 +473,7 @@ pub(crate) fn canonical_face_terms(
                 scale,
             },
         );
+        pace.tick(SUPPLEMENT_ITEMS.wall_face).await;
     }
 
     Ok(CanonicalFaceTerms {
@@ -450,6 +571,27 @@ pub fn canonical_indicator_supplement(
     forcing: &CanonicalForcing,
     snapshot: &CanonicalIndicatorSnapshot,
 ) -> Result<CanonicalIndicatorSupplement, WaveError> {
+    finish(canonical_indicator_supplement_paced(
+        mesh,
+        operator,
+        forcing,
+        snapshot,
+        &Pace::default(),
+    ))
+}
+
+/// [`canonical_indicator_supplement`], stopping between units of its work on
+/// `pace`: in one piece it took up to 41 ms at 88k nodes on the M1 Max, a
+/// frame of the main thread's where no worker takes the estimate
+/// (2026-12-19). It adds up what it does in the same order however it is
+/// cut, so it comes out bit for bit as it does at once.
+pub async fn canonical_indicator_supplement_paced(
+    mesh: &TriMesh,
+    operator: &CanonicalWaveOperator,
+    forcing: &CanonicalForcing,
+    snapshot: &CanonicalIndicatorSnapshot,
+    pace: &Pace,
+) -> Result<CanonicalIndicatorSupplement, WaveError> {
     let node_count = operator.degrees_of_freedom();
     let sample_count = operator.complementary_degrees_of_freedom();
     let gap_count = operator.thin_gap_samples().len();
@@ -534,6 +676,7 @@ pub fn canonical_indicator_supplement(
             );
             recovered_complementary.add(triangle.vertices[local], triangle.region, value, area);
         }
+        pace.tick(SUPPLEMENT_ITEMS.recovery_sums).await;
     }
     for (element, triangle) in mesh.triangles.iter().enumerate() {
         let start = element * 6;
@@ -559,6 +702,7 @@ pub fn canonical_indicator_supplement(
             element_complementary_recovery[element] +=
                 sample.integration_weight * defect.dot(reference.apply(defect));
         }
+        pace.tick(SUPPLEMENT_ITEMS.recovery_defects).await;
     }
     let complementary_recovery_contribution = element_complementary_recovery.iter().sum();
 
@@ -568,7 +712,15 @@ pub fn canonical_indicator_supplement(
             .apply(snapshot.complementary_flux[index])
     };
     let map = |index: usize| operator.constitutive_samples()[index].complementary_inverse;
-    let faces = canonical_face_terms(mesh, operator.orientation(), sample_points, &physical, &map)?;
+    let faces = canonical_face_terms(
+        mesh,
+        operator.orientation(),
+        sample_points,
+        &physical,
+        &map,
+        pace,
+    )
+    .await?;
 
     for contribution in operator.primary_contributions() {
         let node = contribution.node as usize;
@@ -578,6 +730,7 @@ pub fn canonical_indicator_supplement(
                 / operator.primary_mass()[node]
                 * mass_share
                 / operator.primary_mass()[node];
+        pace.tick(SUPPLEMENT_ITEMS.primary_energy).await;
     }
     for (sample_index, sample) in operator.constitutive_samples().iter().enumerate() {
         let element = sample.element as usize;
@@ -607,10 +760,11 @@ pub fn canonical_indicator_supplement(
         element_cell_residual[element] += 0.5
             * sample.integration_weight
             * defect.dot(sample.complementary_inverse.apply(defect));
+        pace.tick(SUPPLEMENT_ITEMS.sample_energy).await;
     }
     let drift_contribution = element_cell_residual.iter().sum();
 
-    let node_elements = node_elements(operator);
+    let node_elements = node_elements(operator, pace).await;
     let mut thin_gap_contribution = 0.0;
     for (index, gap) in operator.thin_gap_samples().iter().enumerate() {
         let left = gap.left_node as usize;
@@ -622,8 +776,8 @@ pub fn canonical_indicator_supplement(
         let defect = snapshot.auxiliary[index] - snapshot.previous_auxiliary[index] - expected;
         let residual = 0.5 * gap.stiffness * defect * defect;
         thin_gap_contribution += residual;
-        let mut owners = node_elements[left].clone();
-        for element in &node_elements[right] {
+        let mut owners = node_elements.of(left).to_vec();
+        for element in node_elements.of(right) {
             if !owners.contains(element) {
                 owners.push(*element);
             }
@@ -661,15 +815,29 @@ pub fn canonical_indicator_supplement(
             .zip(previous_z)
             .map(|(current, previous)| 0.5 * (current + previous))
             .collect::<Vec<_>>();
-        let mut derivative =
-            boundary.diagnostic_derivative(operator, &midpoint_trace, &midpoint_z)?;
-        let current_force =
-            force_with_gaps(operator, &snapshot.complementary_flux, &snapshot.auxiliary)?;
-        let previous_force = force_with_gaps(
+        let mut derivative = boundary
+            .diagnostic_derivative_with_paced(
+                operator,
+                operator.primary_mass(),
+                &midpoint_trace,
+                &midpoint_z,
+                pace,
+            )
+            .await?;
+        let current_force = force_with_gaps_paced(
+            operator,
+            &snapshot.complementary_flux,
+            &snapshot.auxiliary,
+            pace,
+        )
+        .await?;
+        let previous_force = force_with_gaps_paced(
             operator,
             &snapshot.previous_complementary_flux,
             &snapshot.previous_auxiliary,
-        )?;
+            pace,
+        )
+        .await?;
         let current_source = forcing.integrated_rate(snapshot.time)?;
         let previous_source = forcing.integrated_rate(snapshot.time - snapshot.time_step)?;
         for (trace, node) in boundary.trace_nodes().iter().enumerate() {
@@ -700,7 +868,7 @@ pub fn canonical_indicator_supplement(
         let mut owners = boundary
             .trace_nodes()
             .iter()
-            .flat_map(|node| node_elements[*node as usize].iter().copied())
+            .flat_map(|node| node_elements.of(*node as usize).iter().copied())
             .collect::<Vec<_>>();
         owners.sort_unstable();
         owners.dedup();
@@ -737,7 +905,21 @@ fn force_with_gaps(
     complementary: &[Point2],
     auxiliary: &[f64],
 ) -> Result<Vec<f64>, WaveError> {
-    let mut force = operator.force(complementary)?;
+    finish(force_with_gaps_paced(
+        operator,
+        complementary,
+        auxiliary,
+        &Pace::default(),
+    ))
+}
+
+async fn force_with_gaps_paced(
+    operator: &CanonicalWaveOperator,
+    complementary: &[Point2],
+    auxiliary: &[f64],
+    pace: &Pace,
+) -> Result<Vec<f64>, WaveError> {
+    let mut force = operator.force_paced(complementary, pace).await?;
     for (gap, jump) in operator.thin_gap_samples().iter().zip(auxiliary) {
         let value = gap.stiffness * jump;
         force[gap.left_node as usize] += value;

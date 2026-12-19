@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/canonical_wave.rs
++++ b/crates/funfern-core/src/canonical_wave.rs
+@@ -5805,7 +5805,7 @@
+             operator.first_order_boundary_damping[node] * state[position] / mass[node];
+     }
+     let transforms = pole_energy_transform()?;
+-    for mode in &boundary.modes {
++    for mode in boundary.modes.iter().skip(1) {
+         add_outgoing_mode(boundary, mass, state, transforms, mode, &mut derivative);
+         pace.tick(mode.trace.len() / OUTGOING_MODE_TRACE_PER_ITEM + 1)
+             .await;

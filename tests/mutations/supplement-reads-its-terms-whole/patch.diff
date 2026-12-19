@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/canonical_temporal.rs
++++ b/crates/funfern-core/src/canonical_temporal.rs
+@@ -1538,7 +1538,7 @@
+     // `Q = Σ mᵢ ḡᵢ(U) U`, `T = U·Q − Σ mᵢ Gᵢ(U) = Σ mᵢ (ḡᵢ U² − Gᵢ(U))`.
+     let mass = operator.primary_mass_at_paced(time, runtime, pace).await?;
+     let primary_terms = if nonlinear {
+-        Some(operator.primary_terms_at_paced(time, runtime, pace).await?)
++        Some(operator.primary_terms_at(time, runtime)?.0)
+     } else {
+         None
+     };

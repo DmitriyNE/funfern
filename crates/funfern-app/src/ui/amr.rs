@@ -1081,9 +1081,11 @@ mod tests {
     /// medium, whose field is the inverse of its map.
     ///
     /// The estimate reads the snapshot's field once, for its scalar snapshot,
-    /// its rate and its supplement, each in a slice of its own; what it
-    /// reports is, bit for bit, what it reported when the field display read
-    /// the field and the rate and the supplement each read it again.
+    /// its rate and its supplement, over slices of a unit of work each: the
+    /// field and the supplement stop between units, the rate is a slice of
+    /// its own. What it reports is, bit for bit, what it reported when the
+    /// field display read the field and the rate and the supplement each read
+    /// it again in one piece.
     #[test]
     fn the_estimators_snapshots_are_the_pair_the_displays_hold() {
         for medium in [None, Some("Parametric pump"), Some("Kerr medium")] {
@@ -1434,12 +1436,15 @@ mod tests {
                     active.canonical_forcing.clone(),
                     snapshots,
                 );
-                // The field, then its rate, a slice each.
-                for _ in 0..2 {
-                    assert!(job.advance(usize::MAX).is_none());
-                    assert_eq!(job.phase(), "Preparing canonical AMR estimate");
-                }
-                finish(&mut || job.advance(1 << 16).map(Result::unwrap))
+                // The field, its rate and the supplement, a unit a slice:
+                // three at least, however small the mesh.
+                let mut preparing = 0;
+                let result = finish(&mut || {
+                    preparing += usize::from(job.phase() == "Preparing canonical AMR estimate");
+                    job.advance(1 << 16).map(Result::unwrap)
+                });
+                assert!(preparing >= 3, "{medium:?}: prepared in {preparing} slices");
+                result
             };
             let from_reference = estimate(IndicatorSnapshots {
                 canonical: reference,
@@ -1480,8 +1485,9 @@ mod tests {
     /// rate and the supplement are read by the job, on the thread it runs on,
     /// where they took 60 ms of the frame that started an estimate on an
     /// 87k-node Kerr slab (2026-12-18). A snapshot whose field the maps
-    /// cannot read starts an estimate all the same, which fails in its first
-    /// slice.
+    /// cannot read starts an estimate all the same, which fails in the slices
+    /// that read the field: its terms take a unit or more before the first
+    /// node's inverse fails.
     #[test]
     fn an_estimate_reads_its_snapshot_in_its_own_slices() {
         let mut state = Playground::default();
@@ -1519,9 +1525,12 @@ mod tests {
             snapshots,
             &state.editor.document.presentation,
         );
-        assert!(matches!(
-            job.advance(usize::MAX),
-            Some(Err(AmrIndicatorError::Canonical(_)))
-        ));
+        let failed = loop {
+            assert_eq!(job.phase(), "Preparing canonical AMR estimate");
+            if let Some(result) = job.advance(usize::MAX) {
+                break result;
+            }
+        };
+        assert!(matches!(failed, Err(AmrIndicatorError::Canonical(_))));
     }
 }

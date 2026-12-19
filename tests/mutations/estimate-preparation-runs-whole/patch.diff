@@ -1,0 +1,15 @@
+--- a/crates/funfern-app/src/adaptation.rs
++++ b/crates/funfern-app/src/adaptation.rs
+@@ -504,8 +504,10 @@
+     /// Runs the reads' next unit, and once they are done takes them into
+     /// `job`; `true` then.
+     fn advance(&mut self, job: &mut Option<SolutionIndicatorJob>) -> Result<bool, WaveError> {
+-        let Some(prepared) = self.reading.step() else {
+-            return Ok(false);
++        let prepared = loop {
++            if let Some(prepared) = self.reading.step() {
++                break prepared;
++            }
+         };
+         let prepared = prepared?;
+         *job = job.take().map(|job| {

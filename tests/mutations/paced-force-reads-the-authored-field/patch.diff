@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/canonical_temporal.rs
++++ b/crates/funfern-core/src/canonical_temporal.rs
+@@ -4254,7 +4254,7 @@
+         runtime: &CanonicalMaterialRuntimeState,
+         pace: &Pace,
+     ) -> Result<Vec<f64>, WaveError> {
+-        if !self.has_temporal_laws && !self.has_field_laws {
++        if !self.has_temporal_laws {
+             return self.base.force_paced(complementary_flux, pace).await;
+         }
+         let fields = self

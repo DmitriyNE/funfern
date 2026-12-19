@@ -1,0 +1,4 @@
+about: the paced wall derivative leaves the wall's first mode out, which the stepper's takes
+test: cargo test --release -p funfern-core --lib -- canonical_temporal::tests::the_paced_maps_read_what_the_steppers_do_however_they_are_cut
+expect: the wall's derivative, in units of
+needs: cpu

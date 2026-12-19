@@ -1,0 +1,4 @@
+about: the supplement gathers each vertex's faces from the elements at it but leaves them in the elements' order, so an interior face's two sides need not meet and are read as two walls
+test: cargo test --release -p funfern-core --lib -- canonical_temporal::tests::the_supplements_come_out_as_at_once_however_they_are_cut
+expect: field laws, (driven|fixed)
+needs: cpu

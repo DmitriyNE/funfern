@@ -1,0 +1,4 @@
+about: the estimate's preparation runs its field, rate and supplement in one slice, 130 ms at 87k nodes on the main thread, where it stops between units
+test: cargo test --release -p funfern-app --lib -- ui::amr::tests::the_estimators_snapshots_are_the_pair_the_displays_hold
+expect: prepared in 1 slices
+needs: cpu

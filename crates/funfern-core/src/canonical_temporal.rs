@@ -1219,7 +1219,7 @@ pub fn canonical_temporal_indicator_supplement(
     runtime: &CanonicalMaterialRuntimeState,
     resolved_frequency_hz: f64,
 ) -> Result<CanonicalIndicatorSupplement, WaveError> {
-    temporal_indicator_supplement(
+    finish(temporal_indicator_supplement(
         mesh,
         operator,
         forcing,
@@ -1227,7 +1227,8 @@ pub fn canonical_temporal_indicator_supplement(
         runtime,
         resolved_frequency_hz,
         None,
-    )
+        &Pace::default(),
+    ))
 }
 
 /// [`canonical_temporal_indicator_supplement`], given `current_field`, the
@@ -1243,6 +1244,34 @@ pub fn canonical_temporal_indicator_supplement_with_field(
     resolved_frequency_hz: f64,
     current_field: &[f64],
 ) -> Result<CanonicalIndicatorSupplement, WaveError> {
+    finish(temporal_indicator_supplement(
+        mesh,
+        operator,
+        forcing,
+        snapshot,
+        runtime,
+        resolved_frequency_hz,
+        Some(current_field),
+        &Pace::default(),
+    ))
+}
+
+/// [`canonical_temporal_indicator_supplement_with_field`], stopping between
+/// units of its work on `pace`: in one piece it took up to 89 ms at 87k
+/// nodes on the M1 Max, frames of the main thread's where no worker takes
+/// the estimate (2026-12-19). It adds up what it does in the same order
+/// however it is cut, so it comes out bit for bit as it does at once.
+#[allow(clippy::too_many_arguments)]
+pub async fn canonical_temporal_indicator_supplement_paced(
+    mesh: &TriMesh,
+    operator: &CanonicalTemporalWaveOperator,
+    forcing: &CanonicalForcing,
+    snapshot: &CanonicalIndicatorSnapshot,
+    runtime: &CanonicalMaterialRuntimeState,
+    resolved_frequency_hz: f64,
+    current_field: &[f64],
+    pace: &Pace,
+) -> Result<CanonicalIndicatorSupplement, WaveError> {
     temporal_indicator_supplement(
         mesh,
         operator,
@@ -1251,10 +1280,50 @@ pub fn canonical_temporal_indicator_supplement_with_field(
         runtime,
         resolved_frequency_hz,
         Some(current_field),
+        pace,
     )
+    .await
 }
 
-fn temporal_indicator_supplement(
+/// The paced work of one of the things the time-varying supplement and the
+/// maps it reads pass over, in items of about 20 ns of the M1 Max's
+/// ([`crate::pace::UNIT_ITEMS`]).
+struct PacedItems {
+    /// A primary contribution's mass, loss or restoring force, and its
+    /// constitutive term, which is read in the nodes' order and so out of
+    /// its own: four times the time a contribution.
+    primary_contribution: usize,
+    primary_term: usize,
+    /// A node's field or tangent through its assembled map.
+    primary_inverse: usize,
+    /// A sample's tangent map, its field, its share of a force, its loss
+    /// rate, its instantaneous inverse.
+    complementary_tangent: usize,
+    complementary_field: usize,
+    sample_force: usize,
+    complementary_loss: usize,
+    complementary_inverse: usize,
+    /// A primary contribution's energy, and a sample's energy and drift,
+    /// through a field law's map or a linear one.
+    nonlinear_primary_energy: usize,
+    nonlinear_sample_energy: usize,
+}
+
+const PACED_ITEMS: PacedItems = PacedItems {
+    primary_contribution: 2,
+    primary_term: 8,
+    primary_inverse: 8,
+    complementary_tangent: 8,
+    complementary_field: 8,
+    sample_force: 1,
+    complementary_loss: 1,
+    complementary_inverse: 2,
+    nonlinear_primary_energy: 4,
+    nonlinear_sample_energy: 8,
+};
+
+#[allow(clippy::too_many_arguments)]
+async fn temporal_indicator_supplement(
     mesh: &TriMesh,
     operator: &CanonicalTemporalWaveOperator,
     forcing: &CanonicalForcing,
@@ -1262,6 +1331,7 @@ fn temporal_indicator_supplement(
     runtime: &CanonicalMaterialRuntimeState,
     resolved_frequency_hz: f64,
     current_field: Option<&[f64]>,
+    pace: &Pace,
 ) -> Result<CanonicalIndicatorSupplement, WaveError> {
     let base = operator.base();
     let node_count = base.degrees_of_freedom();
@@ -1310,11 +1380,18 @@ fn temporal_indicator_supplement(
         Some(field) if field.len() == node_count => field.into(),
         Some(_) => return Err(WaveError::InvalidState),
         None => operator
-            .primary_field_at(&snapshot.primary_flux, time, runtime)?
+            .primary_field_at_paced(&snapshot.primary_flux, time, runtime, pace)
+            .await?
             .into(),
     };
-    let previous_field =
-        operator.primary_field_at(&snapshot.previous_primary_flux, previous_time, runtime)?;
+    let previous_field = operator
+        .primary_field_at_paced(
+            &snapshot.previous_primary_flux,
+            previous_time,
+            runtime,
+            pace,
+        )
+        .await?;
     let midpoint_field = current_field
         .iter()
         .zip(&previous_field)
@@ -1338,16 +1415,21 @@ fn temporal_indicator_supplement(
     let mut inverses = Vec::with_capacity(sample_count);
     let mut sample_fields = Vec::new();
     if nonlinear {
-        inverses =
-            operator.complementary_tangents_at(&snapshot.complementary_flux, time, runtime)?;
-        sample_fields =
-            operator.complementary_field_at(&snapshot.complementary_flux, time, runtime)?;
+        inverses = operator
+            .complementary_tangents_at_paced(&snapshot.complementary_flux, time, runtime, pace)
+            .await?;
+        sample_fields = operator
+            .complementary_field_at_paced(&snapshot.complementary_flux, time, runtime, pace)
+            .await?;
     }
+    // A field-law medium's are its tangents, above; walking its samples here
+    // only to skip each placed every one's laws.
+    let linear_sites = if nonlinear { 0 } else { sample_count };
     for (sample, temporal) in base
         .constitutive_samples()
         .iter()
         .zip(operator.complementary.iter())
-        .filter(|_| !nonlinear)
+        .take(linear_sites)
     {
         let factor = coefficient_factor(temporal.coefficient, time, runtime)?;
         if !factor.is_finite() || factor <= 0.0 {
@@ -1360,6 +1442,7 @@ fn temporal_indicator_supplement(
             sample.complementary_inverse.xy / factor,
             sample.complementary_inverse.yy / factor,
         ));
+        pace.tick(PACED_ITEMS.complementary_inverse).await;
     }
 
     // The physical complementary field at every sample.
@@ -1406,6 +1489,8 @@ fn temporal_indicator_supplement(
                 });
             recovered.add(triangle.vertices[local], triangle.region, value, area);
         }
+        pace.tick(crate::indicator::SUPPLEMENT_ITEMS.recovery_sums)
+            .await;
     }
 
     for (element, triangle) in mesh.triangles.iter().enumerate() {
@@ -1427,6 +1512,8 @@ fn temporal_indicator_supplement(
             element_complementary_recovery[element] +=
                 omega * omega * sample.integration_weight * defect.dot(reference.apply(defect));
         }
+        pace.tick(crate::indicator::SUPPLEMENT_ITEMS.recovery_defects)
+            .await;
     }
     let complementary_recovery_contribution = element_complementary_recovery.iter().sum();
 
@@ -1437,7 +1524,9 @@ fn temporal_indicator_supplement(
         sample_points,
         &physical_at,
         &|index| inverses[index],
-    )?;
+        pace,
+    )
+    .await?;
     let element_complementary_jump = faces.element_jump;
     let complementary_jump_contribution = faces.jump_contribution;
     let wall_flux = faces.wall_flux;
@@ -1447,9 +1536,9 @@ fn temporal_indicator_supplement(
     //
     // A nonlinear node's store splits exactly by term: with
     // `Q = Σ mᵢ ḡᵢ(U) U`, `T = U·Q − Σ mᵢ Gᵢ(U) = Σ mᵢ (ḡᵢ U² − Gᵢ(U))`.
-    let mass = operator.primary_mass_at(time, runtime)?;
+    let mass = operator.primary_mass_at_paced(time, runtime, pace).await?;
     let primary_terms = if nonlinear {
-        Some(operator.primary_terms_at(time, runtime)?.0)
+        Some(operator.primary_terms_at_paced(time, runtime, pace).await?)
     } else {
         None
     };
@@ -1465,6 +1554,7 @@ fn temporal_indicator_supplement(
             let term = terms[range.start + position];
             element_energy[contribution.element as usize] += term.coefficient
                 * (term.law.multiplier(field) * field * field - term.law.coenergy(field));
+            pace.tick(PACED_ITEMS.nonlinear_primary_energy).await;
             continue;
         }
         let element = contribution.element as usize;
@@ -1480,6 +1570,7 @@ fn temporal_indicator_supplement(
         element_energy[element] +=
             0.5 * share * snapshot.primary_flux[node] * snapshot.primary_flux[node]
                 / (mass[node] * mass[node]);
+        pace.tick(PACED_ITEMS.primary_contribution).await;
     }
 
     // The restoring store, each contribution's share on its own element.
@@ -1494,6 +1585,7 @@ fn temporal_indicator_supplement(
                 * sample
                     .restoring
                     .potential(snapshot.integrated_field[contribution.node as usize]);
+            pace.tick(PACED_ITEMS.primary_contribution).await;
         }
     }
 
@@ -1507,10 +1599,12 @@ fn temporal_indicator_supplement(
     // only at second order, which is the proxy's own, and are left in.
     let complementary_decay = if operator.has_loss {
         let first = operator
-            .loss_rates_at(previous_time + 0.25 * snapshot.time_step, runtime)?
+            .loss_rates_at_paced(previous_time + 0.25 * snapshot.time_step, runtime, pace)
+            .await?
             .complementary;
         let second = operator
-            .loss_rates_at(previous_time + 0.75 * snapshot.time_step, runtime)?
+            .loss_rates_at_paced(previous_time + 0.75 * snapshot.time_step, runtime, pace)
+            .await?
             .complementary;
         Some((first, second))
     } else {
@@ -1544,12 +1638,18 @@ fn temporal_indicator_supplement(
         let defect = current - expected;
         element_cell_residual[element] +=
             0.5 * sample.integration_weight * defect.dot(inverses[sample_index].apply(defect));
+        pace.tick(if nonlinear {
+            PACED_ITEMS.nonlinear_sample_energy
+        } else {
+            crate::indicator::SUPPLEMENT_ITEMS.sample_energy
+        })
+        .await;
     }
     let drift_contribution = element_cell_residual.iter().sum();
 
     // Which elements own a node, so a boundary defect measured at the trace
     // lands on the elements that would have to be refined for it.
-    let node_elements = crate::indicator::node_elements(base);
+    let node_elements = crate::indicator::node_elements(base, pace).await;
 
     // A gap stores `stiffness * jump^2 / 2` against the field across it, and
     // the field is the instantaneous one computed above.
@@ -1564,8 +1664,8 @@ fn temporal_indicator_supplement(
         let defect = snapshot.auxiliary[index] - snapshot.previous_auxiliary[index] - expected;
         let residual = 0.5 * gap.stiffness * defect * defect;
         thin_gap_contribution += residual;
-        let mut owners = node_elements[left].clone();
-        for element in &node_elements[right] {
+        let mut owners = node_elements.of(left).to_vec();
+        for element in node_elements.of(right) {
             if !owners.contains(element) {
                 owners.push(*element);
             }
@@ -1606,14 +1706,18 @@ fn temporal_indicator_supplement(
             .zip(previous_z)
             .map(|(current, previous)| 0.5 * (current + previous))
             .collect::<Vec<_>>();
-        let midpoint_mass = operator.primary_mass_at(time - 0.5 * snapshot.time_step, runtime)?;
+        let midpoint_mass = operator
+            .primary_mass_at_paced(time - 0.5 * snapshot.time_step, runtime, pace)
+            .await?;
         // A nonlinear trace is stepped on the discrete gradient `ū`, so the
         // generator is read at `ū` with unit mass - the linear kick's
         // `Q_mid/m` in field form - and the residual is weighted by the
         // tangent `∂U/∂Q` in place of `1/m`.
         let (mut derivative, residual_weight) = if nonlinear {
             let midpoint_time = time - 0.5 * snapshot.time_step;
-            let (terms, _) = operator.primary_terms_at(midpoint_time, runtime)?;
+            let terms = operator
+                .primary_terms_at_paced(midpoint_time, runtime, pace)
+                .await?;
             let mut gradient = Vec::with_capacity(midpoint_trace.len());
             for (trace, node) in boundary.trace_nodes().iter().enumerate() {
                 let (value, _) = operator.primary_discrete_gradient(
@@ -1626,35 +1730,47 @@ fn temporal_indicator_supplement(
                 gradient.push(value);
             }
             let unit = vec![1.0; node_count];
-            let field = operator.primary_field_at(
-                &midpoint_flux_of(&snapshot.primary_flux, &snapshot.previous_primary_flux),
-                midpoint_time,
-                runtime,
-            )?;
-            let weight = operator.primary_tangent_inverse_at(&field, midpoint_time, runtime)?;
+            let field = operator
+                .primary_field_at_paced(
+                    &midpoint_flux_of(&snapshot.primary_flux, &snapshot.previous_primary_flux),
+                    midpoint_time,
+                    runtime,
+                    pace,
+                )
+                .await?;
+            let weight = operator
+                .primary_tangent_inverse_at_paced(&field, midpoint_time, runtime, pace)
+                .await?;
             (
-                boundary.diagnostic_derivative_with(base, &unit, &gradient, &midpoint_z)?,
+                boundary
+                    .diagnostic_derivative_with_paced(base, &unit, &gradient, &midpoint_z, pace)
+                    .await?,
                 weight,
             )
         } else {
             (
-                boundary.diagnostic_derivative_with(
-                    base,
-                    &midpoint_mass,
-                    &midpoint_trace,
-                    &midpoint_z,
-                )?,
+                boundary
+                    .diagnostic_derivative_with_paced(
+                        base,
+                        &midpoint_mass,
+                        &midpoint_trace,
+                        &midpoint_z,
+                        pace,
+                    )
+                    .await?,
                 midpoint_mass.iter().map(|mass| 1.0 / mass).collect(),
             )
         };
-        let instantaneous_force = |complementary: &[Point2],
-                                   auxiliary: &[f64],
-                                   integrated: &[f64],
-                                   at: f64|
-         -> Result<Vec<f64>, WaveError> {
-            let mut force = operator.force_at(complementary, at, runtime)?;
+        let instantaneous_force = async |complementary: &[Point2],
+                                         auxiliary: &[f64],
+                                         integrated: &[f64],
+                                         at: f64|
+               -> Result<Vec<f64>, WaveError> {
+            let mut force = operator
+                .force_at_paced(complementary, at, runtime, pace)
+                .await?;
             add_gap_force(operator, &auxiliary[..gap_count], &mut force)?;
-            add_restoring_force(operator, integrated, &mut force)?;
+            add_restoring_force_paced(operator, integrated, &mut force, pace).await?;
             Ok(force)
         };
         let current_force = instantaneous_force(
@@ -1662,13 +1778,15 @@ fn temporal_indicator_supplement(
             &snapshot.auxiliary,
             &snapshot.integrated_field,
             time,
-        )?;
+        )
+        .await?;
         let previous_force = instantaneous_force(
             &snapshot.previous_complementary_flux,
             &snapshot.previous_auxiliary,
             &snapshot.previous_integrated_field,
             previous_time,
-        )?;
+        )
+        .await?;
         let current_source = forcing.integrated_rate(time)?;
         let previous_source = forcing.integrated_rate(previous_time)?;
         for (trace, node) in boundary.trace_nodes().iter().enumerate() {
@@ -1700,7 +1818,7 @@ fn temporal_indicator_supplement(
         let mut owners = boundary
             .trace_nodes()
             .iter()
-            .flat_map(|node| node_elements[*node as usize].iter().copied())
+            .flat_map(|node| node_elements.of(*node as usize).iter().copied())
             .collect::<Vec<_>>();
         owners.sort_unstable();
         owners.dedup();
@@ -3106,31 +3224,58 @@ impl CanonicalTemporalWaveOperator {
         if !self.has_restoring {
             return Ok(force);
         }
-        for (contribution, sample) in self
-            .base
-            .primary_contributions()
-            .iter()
-            .zip(self.primary.iter())
-        {
-            if sample.restoring.is_none() {
-                continue;
-            }
-            let node = contribution.node as usize;
-            let r = integrated[node];
-            if sample
-                .restoring
-                .amplitude_bound()
-                .is_some_and(|bound| r.abs() > bound)
-            {
-                return Err(WaveError::Unsupported(
-                    "the integrated field passed its restoring law's amplitude bound",
-                ));
-            }
-            let mass = contribution.geometric_weight * contribution.reference_coefficient;
-            force[node] += mass * sample.restoring.slope(r);
+        for index in 0..self.primary_sites() {
+            self.add_restoring_force_at(index, integrated, &mut force)?;
         }
         validate_finite(&force)?;
         Ok(force)
+    }
+
+    /// [`Self::restoring_force`], stopping between contributions on `pace`.
+    async fn restoring_force_paced(
+        &self,
+        integrated: &[f64],
+        pace: &Pace,
+    ) -> Result<Vec<f64>, WaveError> {
+        let mut force = vec![0.0; self.base.degrees_of_freedom()];
+        if !self.has_restoring {
+            return Ok(force);
+        }
+        for index in 0..self.primary_sites() {
+            self.add_restoring_force_at(index, integrated, &mut force)?;
+            pace.tick(PACED_ITEMS.primary_contribution).await;
+        }
+        validate_finite(&force)?;
+        Ok(force)
+    }
+
+    /// The primary contribution `index`'s restoring force on `integrated`,
+    /// added at its node.
+    fn add_restoring_force_at(
+        &self,
+        index: usize,
+        integrated: &[f64],
+        force: &mut [f64],
+    ) -> Result<(), WaveError> {
+        let sample = self.primary.at(index);
+        if sample.restoring.is_none() {
+            return Ok(());
+        }
+        let contribution = &self.base.primary_contributions()[index];
+        let node = contribution.node as usize;
+        let r = integrated[node];
+        if sample
+            .restoring
+            .amplitude_bound()
+            .is_some_and(|bound| r.abs() > bound)
+        {
+            return Err(WaveError::Unsupported(
+                "the integrated field passed its restoring law's amplitude bound",
+            ));
+        }
+        let mass = contribution.geometric_weight * contribution.reference_coefficient;
+        force[node] += mass * sample.restoring.slope(r);
+        Ok(())
     }
 
     /// `Σ_i Σ_c m₀_c V_c(r_i)`, the restoring store: the part of the energy
@@ -3402,21 +3547,54 @@ impl CanonicalTemporalWaveOperator {
         }
         let mut mass = vec![0.0; self.base.degrees_of_freedom()];
         let mut rate = vec![0.0; self.base.degrees_of_freedom()];
-        for (contribution, temporal) in self
-            .base
-            .primary_contributions()
-            .iter()
-            .zip(self.primary.iter())
-        {
-            let (factor, factor_rate) =
-                coefficient_factor_and_rate(temporal.coefficient, time, runtime)?;
-            let reference = contribution.geometric_weight * contribution.reference_coefficient;
-            mass[contribution.node as usize] += reference * factor;
-            rate[contribution.node as usize] += reference * factor_rate;
+        for index in 0..self.primary_sites() {
+            self.add_primary_mass(index, time, runtime, &mut mass, &mut rate)?;
         }
         validate_positive(&mass)?;
         validate_finite(&rate)?;
         Ok((mass, rate))
+    }
+
+    /// [`Self::primary_mass_and_rate_at`]'s mass, stopping between
+    /// contributions on `pace`.
+    async fn primary_mass_at_paced(
+        &self,
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+        pace: &Pace,
+    ) -> Result<Vec<f64>, WaveError> {
+        if !self.has_temporal_laws && !self.has_field_laws {
+            return Ok(self.base.primary_mass().to_vec());
+        }
+        let mut mass = vec![0.0; self.base.degrees_of_freedom()];
+        let mut rate = vec![0.0; self.base.degrees_of_freedom()];
+        for index in 0..self.primary_sites() {
+            self.add_primary_mass(index, time, runtime, &mut mass, &mut rate)?;
+            pace.tick(PACED_ITEMS.primary_contribution).await;
+        }
+        validate_positive(&mass)?;
+        validate_finite(&rate)?;
+        Ok(mass)
+    }
+
+    /// One primary contribution's mass and its rate at `time`, added at its
+    /// node.
+    fn add_primary_mass(
+        &self,
+        index: usize,
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+        mass: &mut [f64],
+        rate: &mut [f64],
+    ) -> Result<(), WaveError> {
+        let contribution = &self.base.primary_contributions()[index];
+        let temporal = self.primary.at(index);
+        let (factor, factor_rate) =
+            coefficient_factor_and_rate(temporal.coefficient, time, runtime)?;
+        let reference = contribution.geometric_weight * contribution.reference_coefficient;
+        mass[contribution.node as usize] += reference * factor;
+        rate[contribution.node as usize] += reference * factor_rate;
+        Ok(())
     }
 
     pub fn primary_field_at(
@@ -3454,6 +3632,45 @@ impl CanonicalTemporalWaveOperator {
         Ok(field)
     }
 
+    /// [`Self::primary_field_at`], stopping between nodes and contributions
+    /// on `pace`. A field-law medium's took 17 to 19 ms at 87k nodes on the
+    /// M1 Max in one piece (2026-12-18).
+    pub async fn primary_field_at_paced(
+        &self,
+        primary_flux: &[f64],
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+        pace: &Pace,
+    ) -> Result<Vec<f64>, WaveError> {
+        if !self.has_temporal_laws && !self.has_field_laws {
+            return self.base.primary_field(primary_flux);
+        }
+        if primary_flux.len() != self.base.degrees_of_freedom() {
+            return Err(WaveError::SizeMismatch {
+                expected: self.base.degrees_of_freedom(),
+                actual: primary_flux.len(),
+            });
+        }
+        if self.has_field_laws {
+            let terms = self.primary_terms_at_paced(time, runtime, pace).await?;
+            let mut field = Vec::with_capacity(primary_flux.len());
+            for (node, flux) in primary_flux.iter().enumerate() {
+                field.push(self.primary_inverse(&terms, node, *flux, runtime)?);
+                pace.tick(PACED_ITEMS.primary_inverse).await;
+            }
+            validate_finite(&field)?;
+            return Ok(field);
+        }
+        let mass = self.primary_mass_at_paced(time, runtime, pace).await?;
+        let field = primary_flux
+            .iter()
+            .zip(mass)
+            .map(|(flux, mass)| flux / mass)
+            .collect::<Vec<_>>();
+        validate_finite(&field)?;
+        Ok(field)
+    }
+
     /// Every primary contribution's constitutive term at `time`, in the
     /// node-grouped order of `node_contributions`, with each coefficient's
     /// explicit time derivative beside it.
@@ -3462,22 +3679,52 @@ impl CanonicalTemporalWaveOperator {
         time: f64,
         runtime: &CanonicalMaterialRuntimeState,
     ) -> Result<(Vec<ConstitutiveTerm>, Vec<f64>), WaveError> {
-        let contributions = self.base.primary_contributions();
         let mut terms = Vec::with_capacity(self.node_contributions.len());
         let mut rates = Vec::with_capacity(self.node_contributions.len());
         for index in &self.node_contributions {
-            let contribution = &contributions[*index as usize];
-            let temporal = self.primary.at(*index as usize);
-            let (factor, factor_rate) =
-                coefficient_factor_and_rate(temporal.coefficient, time, runtime)?;
-            let reference = contribution.geometric_weight * contribution.reference_coefficient;
-            terms.push(ConstitutiveTerm {
-                coefficient: reference * factor,
-                law: temporal.coefficient.law.field,
-            });
-            rates.push(reference * factor_rate);
+            let (term, rate) = self.primary_term_at(*index as usize, time, runtime)?;
+            terms.push(term);
+            rates.push(rate);
         }
         Ok((terms, rates))
+    }
+
+    /// [`Self::primary_terms_at`]'s terms, stopping between contributions on
+    /// `pace`.
+    async fn primary_terms_at_paced(
+        &self,
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+        pace: &Pace,
+    ) -> Result<Vec<ConstitutiveTerm>, WaveError> {
+        let mut terms = Vec::with_capacity(self.node_contributions.len());
+        for index in &self.node_contributions {
+            terms.push(self.primary_term_at(*index as usize, time, runtime)?.0);
+            pace.tick(PACED_ITEMS.primary_term).await;
+        }
+        Ok(terms)
+    }
+
+    /// The constitutive term of the primary contribution `index` at `time`,
+    /// with its coefficient's time derivative.
+    fn primary_term_at(
+        &self,
+        index: usize,
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+    ) -> Result<(ConstitutiveTerm, f64), WaveError> {
+        let contribution = &self.base.primary_contributions()[index];
+        let temporal = self.primary.at(index);
+        let (factor, factor_rate) =
+            coefficient_factor_and_rate(temporal.coefficient, time, runtime)?;
+        let reference = contribution.geometric_weight * contribution.reference_coefficient;
+        Ok((
+            ConstitutiveTerm {
+                coefficient: reference * factor,
+                law: temporal.coefficient.law.field,
+            },
+            reference * factor_rate,
+        ))
     }
 
     fn primary_range(&self, node: usize) -> std::ops::Range<usize> {
@@ -3726,6 +3973,27 @@ impl CanonicalTemporalWaveOperator {
         Ok(tangent)
     }
 
+    /// [`Self::primary_tangent_inverse_at`], stopping between contributions
+    /// and nodes on `pace`.
+    async fn primary_tangent_inverse_at_paced(
+        &self,
+        field: &[f64],
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+        pace: &Pace,
+    ) -> Result<Vec<f64>, WaveError> {
+        let terms = self.primary_terms_at_paced(time, runtime, pace).await?;
+        let mut tangent = Vec::with_capacity(field.len());
+        for (node, field) in field.iter().enumerate() {
+            tangent.push(
+                1.0 / ConstitutiveSite::new(&terms[self.primary_range(node)]).tangent(field.abs()),
+            );
+            pace.tick(PACED_ITEMS.primary_inverse).await;
+        }
+        validate_positive(&tangent)?;
+        Ok(tangent)
+    }
+
     /// `J_b = ∂v/∂b` at every sample and the current flux.
     ///
     /// For the radial map `|b| = c′ ḡ(r) r` it is
@@ -3739,43 +4007,79 @@ impl CanonicalTemporalWaveOperator {
         runtime: &CanonicalMaterialRuntimeState,
     ) -> Result<Vec<SymmetricTensor2>, WaveError> {
         let mut tangents = Vec::with_capacity(complementary_flux.len());
-        for (index, ((base, temporal), flux)) in self
-            .base
-            .constitutive_samples()
+        for (index, flux) in complementary_flux
             .iter()
-            .zip(self.complementary.iter())
-            .zip(complementary_flux)
             .enumerate()
+            .take(self.complementary_sites())
         {
-            if temporal.coefficient.law.field == FieldLawValues::Linear {
-                let factor = coefficient_factor(temporal.coefficient, time, runtime)?;
-                let inverse = base.complementary_inverse;
-                tangents.push(SymmetricTensor2::new(
-                    inverse.xx / factor,
-                    inverse.xy / factor,
-                    inverse.yy / factor,
-                ));
-                continue;
-            }
-            let (term, _) = self.complementary_term_at(index, time, runtime)?;
-            let terms = [term];
-            let site = ConstitutiveSite::new(&terms);
-            let magnitude = flux.norm();
-            let radius = radial_inverse(term, *flux, temporal.coefficient, runtime)?.norm();
-            let radial = 1.0 / site.tangent(radius);
-            if magnitude == 0.0 {
-                tangents.push(SymmetricTensor2::isotropic(radial));
-                continue;
-            }
-            let secant = radius / magnitude;
-            let (x, y) = (flux.x / magnitude, flux.y / magnitude);
-            tangents.push(SymmetricTensor2::new(
-                secant + (radial - secant) * x * x,
-                (radial - secant) * x * y,
-                secant + (radial - secant) * y * y,
-            ));
+            tangents.push(self.complementary_tangent_at(index, *flux, time, runtime)?);
         }
         Ok(tangents)
+    }
+
+    /// [`Self::complementary_tangents_at`], stopping between samples on
+    /// `pace`.
+    async fn complementary_tangents_at_paced(
+        &self,
+        complementary_flux: &[Point2],
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+        pace: &Pace,
+    ) -> Result<Vec<SymmetricTensor2>, WaveError> {
+        let mut tangents = Vec::with_capacity(complementary_flux.len());
+        for (index, flux) in complementary_flux
+            .iter()
+            .enumerate()
+            .take(self.complementary_sites())
+        {
+            tangents.push(self.complementary_tangent_at(index, *flux, time, runtime)?);
+            pace.tick(PACED_ITEMS.complementary_tangent).await;
+        }
+        Ok(tangents)
+    }
+
+    /// The complementary samples that have both a base sample and laws:
+    /// every one, in a well-formed operator.
+    fn complementary_sites(&self) -> usize {
+        self.base
+            .complementary_degrees_of_freedom()
+            .min(self.complementary.len())
+    }
+
+    /// `J_b` at the sample `index` holding `flux`.
+    fn complementary_tangent_at(
+        &self,
+        index: usize,
+        flux: Point2,
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+    ) -> Result<SymmetricTensor2, WaveError> {
+        let temporal = self.complementary.at(index);
+        if temporal.coefficient.law.field == FieldLawValues::Linear {
+            let factor = coefficient_factor(temporal.coefficient, time, runtime)?;
+            let inverse = self.base.constitutive_samples()[index].complementary_inverse;
+            return Ok(SymmetricTensor2::new(
+                inverse.xx / factor,
+                inverse.xy / factor,
+                inverse.yy / factor,
+            ));
+        }
+        let (term, _) = self.complementary_term_at(index, time, runtime)?;
+        let terms = [term];
+        let site = ConstitutiveSite::new(&terms);
+        let magnitude = flux.norm();
+        let radius = radial_inverse(term, flux, temporal.coefficient, runtime)?.norm();
+        let radial = 1.0 / site.tangent(radius);
+        if magnitude == 0.0 {
+            return Ok(SymmetricTensor2::isotropic(radial));
+        }
+        let secant = radius / magnitude;
+        let (x, y) = (flux.x / magnitude, flux.y / magnitude);
+        Ok(SymmetricTensor2::new(
+            secant + (radial - secant) * x * x,
+            (radial - secant) * x * y,
+            secant + (radial - secant) * y * y,
+        ))
     }
 
     /// The physical complementary field at one sample holding `flux`.
@@ -3862,27 +4166,71 @@ impl CanonicalTemporalWaveOperator {
             });
         }
         let mut field = Vec::with_capacity(complementary_flux.len());
-        for (index, ((base, temporal), flux)) in self
-            .base
-            .constitutive_samples()
+        for (index, flux) in complementary_flux
             .iter()
-            .zip(self.complementary.iter())
-            .zip(complementary_flux)
             .enumerate()
+            .take(self.complementary_sites())
         {
-            if temporal.coefficient.law.field != FieldLawValues::Linear {
-                let (term, _) = self.complementary_term_at(index, time, runtime)?;
-                field.push(radial_inverse(term, *flux, temporal.coefficient, runtime)?);
-                continue;
-            }
-            let factor = coefficient_factor(temporal.coefficient, time, runtime)?;
-            field.push(base.complementary_inverse.apply(*flux) / factor);
+            field.push(self.complementary_field_of(index, *flux, time, runtime)?);
         }
         if field.iter().all(|value| value.finite()) {
             Ok(field)
         } else {
             Err(WaveError::InvalidState)
         }
+    }
+
+    /// [`Self::complementary_field_at`], stopping between samples on `pace`.
+    async fn complementary_field_at_paced(
+        &self,
+        complementary_flux: &[Point2],
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+        pace: &Pace,
+    ) -> Result<Vec<Point2>, WaveError> {
+        if !self.has_temporal_laws && !self.has_field_laws {
+            return self.base.complementary_field(complementary_flux);
+        }
+        if complementary_flux.len() != self.base.complementary_degrees_of_freedom() {
+            return Err(WaveError::SizeMismatch {
+                expected: self.base.complementary_degrees_of_freedom(),
+                actual: complementary_flux.len(),
+            });
+        }
+        let mut field = Vec::with_capacity(complementary_flux.len());
+        for (index, flux) in complementary_flux
+            .iter()
+            .enumerate()
+            .take(self.complementary_sites())
+        {
+            field.push(self.complementary_field_of(index, *flux, time, runtime)?);
+            pace.tick(PACED_ITEMS.complementary_field).await;
+        }
+        if field.iter().all(|value| value.finite()) {
+            Ok(field)
+        } else {
+            Err(WaveError::InvalidState)
+        }
+    }
+
+    /// The physical field at the sample `index` holding `flux`, unchecked.
+    fn complementary_field_of(
+        &self,
+        index: usize,
+        flux: Point2,
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+    ) -> Result<Point2, WaveError> {
+        let temporal = self.complementary.at(index);
+        if temporal.coefficient.law.field != FieldLawValues::Linear {
+            let (term, _) = self.complementary_term_at(index, time, runtime)?;
+            return radial_inverse(term, flux, temporal.coefficient, runtime);
+        }
+        let factor = coefficient_factor(temporal.coefficient, time, runtime)?;
+        Ok(self.base.constitutive_samples()[index]
+            .complementary_inverse
+            .apply(flux)
+            / factor)
     }
 
     pub fn force_at(
@@ -3898,6 +4246,32 @@ impl CanonicalTemporalWaveOperator {
         self.gather_force(&fields)
     }
 
+    /// [`Self::force_at`], stopping between samples on `pace`.
+    async fn force_at_paced(
+        &self,
+        complementary_flux: &[Point2],
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+        pace: &Pace,
+    ) -> Result<Vec<f64>, WaveError> {
+        if !self.has_temporal_laws && !self.has_field_laws {
+            return self.base.force_paced(complementary_flux, pace).await;
+        }
+        let fields = self
+            .complementary_field_at_paced(complementary_flux, time, runtime, pace)
+            .await?;
+        if fields.len() != self.base.complementary_degrees_of_freedom() {
+            return Err(WaveError::InvalidState);
+        }
+        let mut force = vec![0.0; self.base.degrees_of_freedom()];
+        for (sample_index, field) in fields.iter().copied().enumerate() {
+            self.gather_sample_force(sample_index, field, &mut force);
+            pace.tick(PACED_ITEMS.sample_force).await;
+        }
+        validate_finite(&force)?;
+        Ok(force)
+    }
+
     /// `Cᵀ W v`: the nodal force of a complementary field given at every
     /// sample.
     fn gather_force(&self, fields: &[Point2]) -> Result<Vec<f64>, WaveError> {
@@ -3905,21 +4279,21 @@ impl CanonicalTemporalWaveOperator {
             return Err(WaveError::InvalidState);
         }
         let mut force = vec![0.0; self.base.degrees_of_freedom()];
-        for (sample_index, (sample, field)) in self
-            .base
-            .constitutive_samples()
-            .iter()
-            .zip(fields.iter().copied())
-            .enumerate()
-        {
-            let nodes = self.base.element_nodes()[sample_index / 6];
-            for (node, curl) in nodes.iter().zip(sample.curls()) {
-                force[*node as usize] +=
-                    self.base.orientation() * sample.integration_weight * curl.dot(field);
-            }
+        for (sample_index, field) in fields.iter().copied().enumerate() {
+            self.gather_sample_force(sample_index, field, &mut force);
         }
         validate_finite(&force)?;
         Ok(force)
+    }
+
+    /// One sample's share of [`Self::gather_force`] gathered into `force`.
+    fn gather_sample_force(&self, sample_index: usize, field: Point2, force: &mut [f64]) {
+        let sample = &self.base.constitutive_samples()[sample_index];
+        let nodes = self.base.element_nodes()[sample_index / 6];
+        for (node, curl) in nodes.iter().zip(sample.curls()) {
+            force[*node as usize] +=
+                self.base.orientation() * sample.integration_weight * curl.dot(field);
+        }
     }
 
     pub fn loss_rates_at(
@@ -3935,25 +4309,8 @@ impl CanonicalTemporalWaveOperator {
         }
         let mut mass = vec![0.0; self.base.degrees_of_freedom()];
         let mut weighted_loss = vec![0.0; self.base.degrees_of_freedom()];
-        for (contribution, temporal) in self
-            .base
-            .primary_contributions()
-            .iter()
-            .zip(self.primary.iter())
-        {
-            let coefficient = coefficient_factor(temporal.coefficient, time, runtime)?;
-            let share =
-                contribution.geometric_weight * contribution.reference_coefficient * coefficient;
-            // A van der Pol contribution's rate follows the field and is the
-            // active stage's (`active_loss_coefficients`); read at rest it
-            // would be the negative gain, which no passive rate may be.
-            let rate = if matches!(temporal.loss.law.rate, RateLawValues::VanDerPol { .. }) {
-                0.0
-            } else {
-                loss_rate(temporal.loss, time, runtime)?
-            };
-            mass[contribution.node as usize] += share;
-            weighted_loss[contribution.node as usize] += share * rate;
+        for index in 0..self.primary_sites() {
+            self.add_primary_loss(index, time, runtime, &mut mass, &mut weighted_loss)?;
         }
         validate_positive(&mass)?;
         let primary = weighted_loss
@@ -3972,6 +4329,82 @@ impl CanonicalTemporalWaveOperator {
             primary,
             complementary,
         })
+    }
+
+    /// [`Self::loss_rates_at`], stopping between contributions and samples
+    /// on `pace`.
+    async fn loss_rates_at_paced(
+        &self,
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+        pace: &Pace,
+    ) -> Result<CanonicalTemporalLossRates, WaveError> {
+        if !self.has_temporal_laws && !self.has_field_laws {
+            return Ok(CanonicalTemporalLossRates {
+                primary: self.base.primary_loss_rate().to_vec(),
+                complementary: self.base.complementary_loss_rate().to_vec(),
+            });
+        }
+        let mut mass = vec![0.0; self.base.degrees_of_freedom()];
+        let mut weighted_loss = vec![0.0; self.base.degrees_of_freedom()];
+        for index in 0..self.primary_sites() {
+            self.add_primary_loss(index, time, runtime, &mut mass, &mut weighted_loss)?;
+            pace.tick(PACED_ITEMS.primary_contribution).await;
+        }
+        validate_positive(&mass)?;
+        let primary = weighted_loss
+            .into_iter()
+            .zip(mass)
+            .map(|(loss, mass)| loss / mass)
+            .collect::<Vec<_>>();
+        let mut complementary = Vec::with_capacity(self.complementary.len());
+        for sample in self.complementary.iter() {
+            complementary.push(loss_rate(sample.loss, time, runtime)?);
+            pace.tick(PACED_ITEMS.complementary_loss).await;
+        }
+        validate_nonnegative(&primary)?;
+        validate_nonnegative(&complementary)?;
+        Ok(CanonicalTemporalLossRates {
+            primary,
+            complementary,
+        })
+    }
+
+    /// The primary contributions that have both a base contribution and
+    /// laws: every one, in a well-formed operator.
+    fn primary_sites(&self) -> usize {
+        self.base
+            .primary_contributions()
+            .len()
+            .min(self.primary.len())
+    }
+
+    /// One primary contribution's mass share and its share weighted by its
+    /// passive loss rate at `time`, added at its node.
+    fn add_primary_loss(
+        &self,
+        index: usize,
+        time: f64,
+        runtime: &CanonicalMaterialRuntimeState,
+        mass: &mut [f64],
+        weighted_loss: &mut [f64],
+    ) -> Result<(), WaveError> {
+        let contribution = &self.base.primary_contributions()[index];
+        let temporal = self.primary.at(index);
+        let coefficient = coefficient_factor(temporal.coefficient, time, runtime)?;
+        let share =
+            contribution.geometric_weight * contribution.reference_coefficient * coefficient;
+        // A van der Pol contribution's rate follows the field and is the
+        // active stage's (`active_loss_coefficients`); read at rest it
+        // would be the negative gain, which no passive rate may be.
+        let rate = if matches!(temporal.loss.law.rate, RateLawValues::VanDerPol { .. }) {
+            0.0
+        } else {
+            loss_rate(temporal.loss, time, runtime)?
+        };
+        mass[contribution.node as usize] += share;
+        weighted_loss[contribution.node as usize] += share * rate;
+        Ok(())
     }
 
     /// Physical bulk Hamiltonian and its explicit partial time derivative at
@@ -5856,6 +6289,25 @@ fn add_gap_force(
         let value = sample.stiffness * jump;
         force[sample.left_node as usize] += value;
         force[sample.right_node as usize] -= value;
+    }
+    validate_finite(force)
+}
+
+/// [`add_restoring_force`], stopping between contributions on `pace`.
+async fn add_restoring_force_paced(
+    operator: &CanonicalTemporalWaveOperator,
+    integrated: &[f64],
+    force: &mut [f64],
+    pace: &Pace,
+) -> Result<(), WaveError> {
+    if !operator.has_restoring() {
+        return Ok(());
+    }
+    for (total, value) in force
+        .iter_mut()
+        .zip(operator.restoring_force_paced(integrated, pace).await?)
+    {
+        *total += value;
     }
     validate_finite(force)
 }
@@ -11979,6 +12431,342 @@ mod tests {
             time_step,
         };
         (mesh, operator, snapshot)
+    }
+
+    /// Polls `future` to its end, a unit of its pace at a time: its result,
+    /// and the units it took.
+    fn in_units<T>(future: impl std::future::Future<Output = T>) -> (T, usize) {
+        use std::task::{Context, Poll, Waker};
+        let mut future = std::pin::pin!(future);
+        let mut context = Context::from_waker(Waker::noop());
+        let mut units = 1;
+        loop {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return (value, units);
+            }
+            units += 1;
+        }
+    }
+
+    /// The units of item counts every test of the paced supplement cuts at:
+    /// an item, a few, a few hundred and a frame's.
+    const CUTS: [usize; 4] = [1, 7, 256, crate::pace::UNIT_ITEMS];
+
+    /// The snapshots the paced supplement's tests read, each one step on
+    /// behind a second-order wall: a field-law medium, a driven lossy one and
+    /// an oscillator.
+    fn paced_cases() -> Vec<(
+        &'static str,
+        Meshed,
+        CanonicalTemporalWaveOperator,
+        CanonicalIndicatorSnapshot,
+    )> {
+        let mut lossy = TopologyScene::default();
+        lossy.materials[0].mass_law.drive = pump(0.25, 1.3, 0.2);
+        lossy.materials[0].electric_loss = Some(LossChannel {
+            base_rate: ScalarField::constant(0.6),
+            law: DampingLaw {
+                rate: RateLaw::Constant,
+                drive: pump(0.5, 0.8, -0.3),
+                gate: None,
+            },
+        });
+        let (field_mesh, field_operator, field_snapshot) = nonlinear_snapshot(&kerr_scene());
+        let (lossy_mesh, lossy_operator, lossy_snapshot) = nonlinear_snapshot(&lossy);
+        let (oscillator_mesh, oscillator_operator, _, oscillator_snapshot) =
+            oscillator_snapshot(OuterBoundaryCondition::SecondOrderOutgoing);
+        assert!(field_operator.has_field_laws());
+        assert!(lossy_operator.has_temporal_laws() && lossy_operator.has_loss);
+        assert!(oscillator_operator.has_restoring());
+        vec![
+            ("field laws", field_mesh, field_operator, field_snapshot),
+            (
+                "driven and lossy",
+                lossy_mesh,
+                lossy_operator,
+                lossy_snapshot,
+            ),
+            (
+                "oscillator",
+                oscillator_mesh,
+                oscillator_operator,
+                oscillator_snapshot,
+            ),
+        ]
+    }
+
+    /// The maps the supplement and the estimate's field read are the
+    /// stepper's own read a contribution, node, sample or mode at a time. Cut
+    /// into units of 1, 7 and 256 items and of a frame's, each reads bit for
+    /// bit what its one-pass twin does, and cut an item at a time it stops at
+    /// every one it passes.
+    #[test]
+    fn the_paced_maps_read_what_the_steppers_do_however_they_are_cut() {
+        for (name, _, operator, snapshot) in paced_cases() {
+            let base = operator.base();
+            let runtime = operator.initial_runtime();
+            let (time, flux, b) = (
+                snapshot.time,
+                &snapshot.primary_flux,
+                &snapshot.complementary_flux,
+            );
+            let mapped = operator.has_temporal_laws() || operator.has_field_laws();
+            let nodes = base.degrees_of_freedom();
+            let samples = base.complementary_degrees_of_freedom();
+            let contributions = base.primary_contributions().len();
+            let field = operator.primary_field_at(flux, time, &runtime).unwrap();
+            let integrated = if operator.has_restoring() {
+                snapshot.integrated_field.clone()
+            } else {
+                vec![0.0; nodes]
+            };
+            let boundary = base.outgoing_boundary().unwrap();
+            let trace = boundary
+                .trace_nodes()
+                .iter()
+                .map(|node| flux[*node as usize])
+                .collect::<Vec<_>>();
+            let memory = &snapshot.auxiliary[base.thin_gap_samples().len()..];
+            let mass = operator.primary_mass_at(time, &runtime).unwrap();
+            for unit in CUTS {
+                let pace = Pace::with_unit(unit);
+                let check = |label: &str, (paced, units): (String, usize), once: String, least| {
+                    assert_eq!(paced, once, "{name}, {label}, in units of {unit}");
+                    if unit == 1 {
+                        assert!(
+                            units > least,
+                            "{name}, {label}: {units} units for {least} items"
+                        );
+                    }
+                };
+                let debug = |value: &dyn std::fmt::Debug| format!("{value:?}");
+                check(
+                    "the primary field",
+                    in_units(async {
+                        debug(
+                            &operator
+                                .primary_field_at_paced(flux, time, &runtime, &pace)
+                                .await,
+                        )
+                    }),
+                    debug(&operator.primary_field_at(flux, time, &runtime)),
+                    if mapped { nodes } else { 0 },
+                );
+                check(
+                    "the primary mass",
+                    in_units(async {
+                        debug(&operator.primary_mass_at_paced(time, &runtime, &pace).await)
+                    }),
+                    debug(&operator.primary_mass_at(time, &runtime)),
+                    if mapped { contributions } else { 0 },
+                );
+                check(
+                    "the primary terms",
+                    in_units(async {
+                        debug(&operator.primary_terms_at_paced(time, &runtime, &pace).await)
+                    }),
+                    debug(
+                        &operator
+                            .primary_terms_at(time, &runtime)
+                            .map(|(terms, _)| terms),
+                    ),
+                    // Listed in the nodes' order for a field-law medium only.
+                    operator.node_contributions.len(),
+                );
+                // A field-law medium's alone, which the wall's trace weighs by.
+                if operator.has_field_laws() {
+                    check(
+                        "the primary tangents",
+                        in_units(async {
+                            debug(
+                                &operator
+                                    .primary_tangent_inverse_at_paced(&field, time, &runtime, &pace)
+                                    .await,
+                            )
+                        }),
+                        debug(&operator.primary_tangent_inverse_at(&field, time, &runtime)),
+                        nodes,
+                    );
+                }
+                check(
+                    "the complementary tangents",
+                    in_units(async {
+                        debug(
+                            &operator
+                                .complementary_tangents_at_paced(b, time, &runtime, &pace)
+                                .await,
+                        )
+                    }),
+                    debug(&operator.complementary_tangents_at(b, time, &runtime)),
+                    samples,
+                );
+                check(
+                    "the complementary field",
+                    in_units(async {
+                        debug(
+                            &operator
+                                .complementary_field_at_paced(b, time, &runtime, &pace)
+                                .await,
+                        )
+                    }),
+                    debug(&operator.complementary_field_at(b, time, &runtime)),
+                    if mapped { samples } else { 0 },
+                );
+                check(
+                    "the force",
+                    in_units(async {
+                        debug(&operator.force_at_paced(b, time, &runtime, &pace).await)
+                    }),
+                    debug(&operator.force_at(b, time, &runtime)),
+                    if mapped { 2 * samples } else { samples },
+                );
+                check(
+                    "the fixed force",
+                    in_units(async { debug(&base.force_paced(b, &pace).await) }),
+                    debug(&base.force(b)),
+                    samples,
+                );
+                check(
+                    "the loss rates",
+                    in_units(async {
+                        debug(&operator.loss_rates_at_paced(time, &runtime, &pace).await)
+                    }),
+                    debug(&operator.loss_rates_at(time, &runtime)),
+                    if mapped { contributions + samples } else { 0 },
+                );
+                check(
+                    "the restoring force",
+                    in_units(async {
+                        debug(&operator.restoring_force_paced(&integrated, &pace).await)
+                    }),
+                    debug(&operator.restoring_force(&integrated)),
+                    if operator.has_restoring() {
+                        contributions
+                    } else {
+                        0
+                    },
+                );
+                check(
+                    "the wall's derivative",
+                    in_units(async {
+                        debug(
+                            &boundary
+                                .diagnostic_derivative_with_paced(
+                                    base, &mass, &trace, memory, &pace,
+                                )
+                                .await,
+                        )
+                    }),
+                    debug(&boundary.diagnostic_derivative_with(base, &mass, &trace, memory)),
+                    boundary.trace_report().modes,
+                );
+            }
+        }
+    }
+
+    /// The supplements cut into units of 1, 7 and 256 items and of a
+    /// frame's come out bit for bit as they do at once: the driven one on a
+    /// field-law, a driven lossy and an oscillator medium behind a
+    /// second-order wall, and the fixed one on each one's base. Cut an item
+    /// at a time each stops at every element, face, vertex, sample,
+    /// contribution, node and mode of every pass, so that no pass runs whole.
+    #[test]
+    fn the_supplements_come_out_as_at_once_however_they_are_cut() {
+        for (name, mesh, operator, snapshot) in paced_cases() {
+            let base = operator.base();
+            let forcing = CanonicalForcing::none(base);
+            let runtime = operator.initial_runtime();
+            let field = operator
+                .primary_field_at(&snapshot.primary_flux, snapshot.time, &runtime)
+                .unwrap();
+            let driven = canonical_temporal_indicator_supplement_with_field(
+                &mesh, &operator, &forcing, &snapshot, &runtime, 1.0, &field,
+            )
+            .unwrap();
+            let fixed =
+                crate::canonical_indicator_supplement(&mesh, base, &forcing, &snapshot).unwrap();
+            // What each pass stops at, cut an item at a time.
+            let mapped = operator.has_temporal_laws() || operator.has_field_laws();
+            let nonlinear = operator.has_field_laws();
+            let (elements, vertices) = (mesh.triangles.len(), mesh.vertices.len());
+            let faces = mesh
+                .triangles
+                .iter()
+                .flat_map(|triangle| {
+                    (0..3).map(move |local| {
+                        let (start, end) =
+                            (triangle.vertices[local], triangle.vertices[(local + 1) % 3]);
+                        (start.min(end), start.max(end))
+                    })
+                })
+                .collect::<BTreeSet<_>>()
+                .len();
+            let (nodes, samples) = (
+                base.degrees_of_freedom(),
+                base.complementary_degrees_of_freedom(),
+            );
+            let contributions = base.primary_contributions().len();
+            let modes = base.outgoing_boundary().unwrap().trace_report().modes;
+            let when = |condition: bool, count: usize| if condition { count } else { 0 };
+            // The recovery's sums and defects; the faces counted, listed and
+            // gathered at each vertex, then passed twice; the samples'
+            // energy; the node lists, counted and filled; the wall's modes
+            // and both endpoints' forces.
+            let shared = 2 * elements + 2 * elements + vertices + 2 * faces + samples;
+            let walls = 2 * elements + modes;
+            let fixed_stops = shared + contributions + walls + 2 * samples;
+            let mapped_field = if nonlinear {
+                contributions + nodes
+            } else {
+                when(mapped, contributions)
+            };
+            let driven_stops = shared
+                + walls
+                // The previous field, the complementary tangents and fields
+                // or the linear inverses, and the mass now.
+                + mapped_field
+                + if nonlinear { 2 * samples } else { samples }
+                + when(mapped, contributions)
+                // The terms, every contribution's energy, its restoring
+                // energy, and the loss rates at both quarter steps.
+                + when(nonlinear, contributions)
+                + contributions
+                + when(operator.has_restoring(), contributions)
+                + when(operator.has_loss && mapped, 2 * (contributions + samples))
+                // The wall's midpoint mass, a field-law medium's midpoint
+                // terms, field and tangents, and each endpoint's force with
+                // its restoring force.
+                + when(mapped, contributions)
+                + when(nonlinear, contributions + mapped_field + contributions + nodes)
+                + 2 * (if mapped { 2 * samples } else { samples }
+                    + when(operator.has_restoring(), contributions));
+            for unit in CUTS {
+                let pace = Pace::with_unit(unit);
+                let (stepped, units) = in_units(canonical_temporal_indicator_supplement_paced(
+                    &mesh, &operator, &forcing, &snapshot, &runtime, 1.0, &field, &pace,
+                ));
+                assert_eq!(
+                    format!("{:?}", stepped.unwrap()),
+                    format!("{driven:?}"),
+                    "{name}, driven, in units of {unit}"
+                );
+                if unit == 1 {
+                    assert_eq!(units, driven_stops + 1, "{name}, driven");
+                }
+                let pace = Pace::with_unit(unit);
+                let (stepped, units) = in_units(crate::canonical_indicator_supplement_paced(
+                    &mesh, base, &forcing, &snapshot, &pace,
+                ));
+                assert_eq!(
+                    format!("{:?}", stepped.unwrap()),
+                    format!("{fixed:?}"),
+                    "{name}, fixed, in units of {unit}"
+                );
+                if unit == 1 {
+                    assert_eq!(units, fixed_stops + 1, "{name}, fixed");
+                }
+            }
+        }
     }
 
     #[test]

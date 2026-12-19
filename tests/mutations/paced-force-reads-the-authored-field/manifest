@@ -1,0 +1,4 @@
+about: the paced force gathers a field-law medium's authored field, as the fixed operator's, where the stepper gathers the field its map inverts
+test: cargo test --release -p funfern-core --lib -- canonical_temporal::tests::the_paced_maps_read_what_the_steppers_do_however_they_are_cut
+expect: field laws, the force
+needs: cpu

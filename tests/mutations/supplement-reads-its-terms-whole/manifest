@@ -1,0 +1,4 @@
+about: the time-varying supplement reads a field-law medium's terms in one piece, 2 to 4 ms a unit at 87k nodes, the unit the main thread lends it
+test: cargo test --release -p funfern-core --lib -- canonical_temporal::tests::the_supplements_come_out_as_at_once_however_they_are_cut
+expect: field laws, driven
+needs: cpu

@@ -9,6 +9,7 @@
 
 use crate::document::{AdaptationSettings, PresentationSettings};
 use crate::topology_runtime::{PreparedTopology, TopologyRuntime};
+use funfern_core::pace::{Pace, Stepped, UNIT_ITEMS};
 use funfern_core::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -262,6 +263,23 @@ impl IndicatorSnapshots {
         }
     }
 
+    /// [`Self::field`], stopping between units of its work on `pace`.
+    async fn field_paced(
+        &self,
+        operator: &CanonicalWaveOperator,
+        pace: &Pace,
+    ) -> Result<Vec<f64>, WaveError> {
+        let flux = &self.canonical.primary_flux;
+        match &self.temporal {
+            Some((temporal, runtime)) => {
+                temporal
+                    .primary_field_at_paced(flux, self.canonical.time, runtime, pace)
+                    .await
+            }
+            None => operator.primary_field(flux),
+        }
+    }
+
     /// The scalar snapshot's field, of the solver's `field`.
     pub fn displacement(&self, field: &[f64]) -> Vec<f64> {
         match self.field_read {
@@ -407,77 +425,99 @@ impl IndicatorSnapshots {
 
 /// What the estimate needs beside the scalar job: the solver's own state, of
 /// which the scalar snapshot's field and rate and the canonical supplement
-/// are made on the thread the job runs on, one read a slice. A main-thread
-/// estimate spreads them over frames: on an 87k-node Kerr slab the field
-/// took 17 ms, its rate 24 and the supplement 160 (2026-12-18).
+/// are made on the thread the job runs on, a unit of work a slice. A
+/// main-thread estimate spreads them over frames: on an 87k-node Kerr slab
+/// the field took 17 ms in one slice, its rate 24 and the supplement 89
+/// (2026-12-19). The field and the supplement now stop between units of
+/// about a millisecond; the rate is still a slice of its own.
 struct CanonicalAmrPreparation {
-    mesh: Arc<TriMesh>,
-    operator: Arc<CanonicalWaveOperator>,
-    forcing: Arc<CanonicalForcing>,
-    snapshots: IndicatorSnapshots,
-    reading: PreparationRead,
+    reading: Stepped<Result<CanonicalAmrPrepared, WaveError>>,
+    /// The runtime a driven snapshot was stepped under, which the scalar
+    /// job reads the instantaneous materials at.
+    runtime: Option<CanonicalMaterialRuntimeState>,
 }
 
-/// The preparation's next read, and the field the reads before it took.
-enum PreparationRead {
-    Field,
-    Rate(Vec<f64>),
-    Supplement(Vec<f64>),
+/// The preparation's reads, done.
+struct CanonicalAmrPrepared {
+    displacement: Vec<f64>,
+    velocity: Vec<f64>,
+    supplement: CanonicalIndicatorSupplement,
 }
 
 impl CanonicalAmrPreparation {
-    /// Takes the next read into `job`; `true` once the supplement, the last,
-    /// is in.
-    fn advance(&mut self, job: &mut Option<SolutionIndicatorJob>) -> Result<bool, WaveError> {
-        let snapshots = &self.snapshots;
-        match std::mem::replace(&mut self.reading, PreparationRead::Field) {
-            PreparationRead::Field => {
-                self.reading = PreparationRead::Rate(snapshots.field(&self.operator)?);
-                Ok(false)
-            }
-            PreparationRead::Rate(field) => {
-                let velocity = snapshots.velocity(&self.operator, &self.forcing, &field)?;
-                let displacement = snapshots.displacement(&field);
-                *job = job
-                    .take()
-                    .map(|job| job.with_primary_fields(displacement, velocity));
-                self.reading = PreparationRead::Supplement(field);
-                Ok(false)
-            }
-            PreparationRead::Supplement(field) => {
-                let supplement = match &snapshots.temporal {
-                    Some((temporal, runtime)) => {
-                        canonical_temporal_indicator_supplement_with_field(
-                            &self.mesh,
-                            temporal,
-                            &self.forcing,
-                            &snapshots.canonical,
-                            runtime,
-                            // The spectral scale the supplement's own recovery
-                            // uses. Zero is what the calibration sweep
-                            // validated; the size rule's frequency is a
-                            // separate option on the job.
-                            0.0,
-                            &field,
-                        )
-                    }
-                    None => canonical_indicator_supplement(
-                        &self.mesh,
-                        &self.operator,
-                        &self.forcing,
+    fn new(
+        mesh: Arc<TriMesh>,
+        operator: Arc<CanonicalWaveOperator>,
+        forcing: Arc<CanonicalForcing>,
+        snapshots: IndicatorSnapshots,
+    ) -> Self {
+        let runtime = snapshots
+            .temporal
+            .as_ref()
+            .map(|(_, runtime)| runtime.clone());
+        let reading = Stepped::new(async move {
+            let pace = Pace::default();
+            let field = snapshots.field_paced(&operator, &pace).await?;
+            // The rate, a slice of its own.
+            pace.tick(UNIT_ITEMS).await;
+            let velocity = snapshots.velocity(&operator, &forcing, &field)?;
+            let displacement = snapshots.displacement(&field);
+            pace.tick(UNIT_ITEMS).await;
+            let supplement = match &snapshots.temporal {
+                Some((temporal, runtime)) => {
+                    canonical_temporal_indicator_supplement_paced(
+                        &mesh,
+                        temporal,
+                        &forcing,
                         &snapshots.canonical,
-                    ),
-                }?;
-                *job = job.take().map(|job| {
-                    let job = job.with_canonical_supplement(supplement);
-                    match &snapshots.temporal {
-                        Some((_, runtime)) => job.with_instantaneous_materials(runtime.clone()),
-                        None => job,
-                    }
-                });
-                Ok(true)
+                        runtime,
+                        // The spectral scale the supplement's own recovery
+                        // uses. Zero is what the calibration sweep
+                        // validated; the size rule's frequency is a
+                        // separate option on the job.
+                        0.0,
+                        &field,
+                        &pace,
+                    )
+                    .await
+                }
+                None => {
+                    canonical_indicator_supplement_paced(
+                        &mesh,
+                        &operator,
+                        &forcing,
+                        &snapshots.canonical,
+                        &pace,
+                    )
+                    .await
+                }
+            }?;
+            Ok(CanonicalAmrPrepared {
+                displacement,
+                velocity,
+                supplement,
+            })
+        });
+        Self { reading, runtime }
+    }
+
+    /// Runs the reads' next unit, and once they are done takes them into
+    /// `job`; `true` then.
+    fn advance(&mut self, job: &mut Option<SolutionIndicatorJob>) -> Result<bool, WaveError> {
+        let Some(prepared) = self.reading.step() else {
+            return Ok(false);
+        };
+        let prepared = prepared?;
+        *job = job.take().map(|job| {
+            let job = job
+                .with_primary_fields(prepared.displacement, prepared.velocity)
+                .with_canonical_supplement(prepared.supplement);
+            match &self.runtime {
+                Some(runtime) => job.with_instantaneous_materials(runtime.clone()),
+                None => job,
             }
-        }
+        });
+        Ok(true)
     }
 }
 
@@ -500,13 +540,9 @@ impl AmrIndicatorJob {
     ) -> Self {
         Self {
             job: Some(job),
-            canonical: Some(CanonicalAmrPreparation {
-                mesh,
-                operator,
-                forcing,
-                snapshots,
-                reading: PreparationRead::Field,
-            }),
+            canonical: Some(CanonicalAmrPreparation::new(
+                mesh, operator, forcing, snapshots,
+            )),
         }
     }
 

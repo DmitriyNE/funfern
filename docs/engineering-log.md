@@ -36716,3 +36716,73 @@ the device.
 - **Docs.** architecture.md's readback paragraph.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
   device changed, so no device suite.
+
+## 2026-12-19 — An estimate's field and canonical supplement stop between units of about a millisecond
+
+- **Why.** Without a worker, as on the static-host page, the estimate's
+  reads ran on the main thread a slice each, and two were whole frames at
+  87k nodes on the M1 Max: the field 17 to 19 ms on a field-law medium,
+  and at 2a0b3cb the supplement 28 to 40 ms fixed and 49 to 89 driven on
+  the Kerr slab, double slit and time crystal; the spatial soliton's
+  driven one, whose wall reads a field-law medium's maps three more times,
+  is about 150 however it is cut. In Chrome one piece of the field took 26
+  to 31 ms, of the fixed supplement 52 to 57, of the driven 131 and 219.
+- **Change.** `canonical_indicator_supplement_paced` and
+  `canonical_temporal_indicator_supplement_paced` are the supplements as
+  async functions on a `Pace`, stopping once a unit's worth is counted: an
+  element, face, vertex, sample, contribution, node or wall mode at a time,
+  each weighted at about 20 ns of work an item. The one-pass functions run
+  them at once (`finish`); the code, and so the order of every sum, is the
+  same however it is cut. The maps they read across the mesh have paced
+  twins that call each item's kernel the stepper's one-pass reads call:
+  the driven operator's mass, terms, field, tangents, complementary field,
+  force, loss rates and restoring force, the fixed operator's force, and
+  the outgoing wall's generator, a mode at a time (`add_outgoing_mode`). A
+  field-law medium's terms, read in the nodes' order, cost four times a
+  contribution read in its own, and are weighted so. The faces are
+  gathered a vertex at a time from the elements at each (`sorted_faces`),
+  which lists them in the order the one sort of every element's faces did;
+  the elements at each node are one list with a span a node
+  (`NodeElements`), where a list a node took as many allocations and frees
+  as nodes. A field-law medium's supplement no longer walks its samples to
+  skip the linear inverses. `Pace::with_unit` cuts finer for tests.
+- **The estimate.** `CanonicalAmrPreparation` runs its reads as one
+  stepped computation, a unit an `advance`: the field
+  (`primary_field_at_paced`), the rate in a slice of its own, then the
+  supplement. The rate, 23 to 24 ms at 87k nodes on the Kerr slab, is left
+  for later.
+- **Results.** The supplements' outputs over the 51 cases of 2a0b3cb's
+  fingerprint (the gallery at its own edge, the Kerr slab, double slit and
+  time crystal at 0.025, three thin-gap variants; a scratch test) are bit
+  for bit 2a0b3cb's. Natively at the 0.025 edge (86,265 to 88,087 nodes:
+  the Kerr slab, double slit, time crystal, spatial soliton and Josephson
+  line), each unit the least of three runs, every unit of the field and of
+  both supplements took 1.38 ms at the most, medians 0.3 to 0.9; stepped
+  through, the Kerr slab's driven supplement took 73.5 ms, the double
+  slit's 30.4, the spatial soliton's 148. In Chrome (a scratch fixture in
+  the fixtures bundle), the Kerr slab, double slit and spatial soliton:
+  every unit 1.3 to 2.0 ms at the most, medians 0.4 to 1.5, each stepped
+  result the one-pass one.
+- **Tests.** `the_paced_maps_read_what_the_steppers_do_however_they_are_cut`:
+  each paced map against its one-pass twin, bit for bit, in units of 1, 7,
+  256 items and a frame's, on a field-law, a driven lossy and an
+  oscillator medium behind a second-order wall; cut an item at a time each
+  stops at every one it passes.
+  `the_supplements_come_out_as_at_once_however_they_are_cut`: both
+  supplements, the same cuts and media, bit for bit; cut an item at a
+  time, each stops exactly as often as its passes have elements, faces,
+  vertices, samples, contributions, nodes and modes, so no pass runs whole.
+  `the_estimators_snapshots_are_the_pair_the_displays_hold` counts the
+  preparation's slices, three at least (3, 5 and 10 on its media);
+  `an_estimate_reads_its_snapshot_in_its_own_slices` fails while it reads
+  the field, a unit or more in.
+- **Mutations**, detected: `supplement-faces-gathered-unsorted`,
+  `supplement-reads-its-terms-whole`, `paced-field-read-ignores-the-field-law`,
+  `paced-force-reads-the-authored-field`, `paced-wall-derivative-skips-a-mode`
+  and `estimate-preparation-runs-whole`; `estimate-rate-reads-the-painted-field`,
+  `estimate-supplement-reads-the-painted-field`, `wall-memory-leaks` and
+  `pack-never-stops` (the pace's unit now its own) rewritten against the
+  new code, and detected.
+- **Docs.** architecture.md's readback paragraph.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
+  device changed, so no device suite.

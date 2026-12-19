@@ -28,18 +28,34 @@ pub const UNIT_ITEMS: usize = 1 << 16;
 ///
 /// Atomic only so that a future holding a reference to it can be sent to
 /// another thread; one computation counts on it at a time.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Pace {
     counted: AtomicUsize,
+    unit: usize,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self::with_unit(UNIT_ITEMS)
+    }
 }
 
 impl Pace {
+    /// A pace whose unit holds `items` items, one at least: for tests that
+    /// cut a computation finer than a frame does.
+    pub fn with_unit(items: usize) -> Self {
+        Self {
+            counted: AtomicUsize::new(0),
+            unit: items.max(1),
+        }
+    }
+
     /// Counts `items` of work done, and stops the computation once a unit's
     /// worth has been counted since it last stopped. A count of more than a
     /// unit stops it at once.
     pub async fn tick(&self, items: usize) {
         let counted = self.counted.load(Ordering::Relaxed).saturating_add(items);
-        if counted < UNIT_ITEMS {
+        if counted < self.unit {
             self.counted.store(counted, Ordering::Relaxed);
             return;
         }

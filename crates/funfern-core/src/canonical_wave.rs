@@ -1086,6 +1086,27 @@ impl CanonicalOutgoingBoundary {
         apply_outgoing_generator(operator, self, mass, &state)
     }
 
+    /// [`Self::diagnostic_derivative_with`], stopping between modes on
+    /// `pace`.
+    pub(crate) async fn diagnostic_derivative_with_paced(
+        &self,
+        operator: &CanonicalWaveOperator,
+        mass: &[f64],
+        trace_primary_flux: &[f64],
+        normalized_memory: &[f64],
+        pace: &Pace,
+    ) -> Result<Vec<f64>, WaveError> {
+        if trace_primary_flux.len() != self.trace_nodes.len()
+            || normalized_memory.len() != self.auxiliary_count
+        {
+            return Err(WaveError::InvalidState);
+        }
+        let mut state = Vec::with_capacity(trace_primary_flux.len() + normalized_memory.len());
+        state.extend_from_slice(trace_primary_flux);
+        state.extend_from_slice(normalized_memory);
+        apply_outgoing_generator_paced(operator, self, mass, &state, pace).await
+    }
+
     pub fn physical_memory(
         &self,
         energy_normalized: &[f64],
@@ -1425,18 +1446,38 @@ impl CanonicalWaveOperator {
     pub fn force(&self, complementary_flux: &[Point2]) -> Result<Vec<f64>, WaveError> {
         self.validate_complementary(complementary_flux)?;
         let mut force = vec![0.0; self.degrees_of_freedom()];
-        for (sample_index, (sample, flux)) in
-            self.samples.iter().zip(complementary_flux).enumerate()
-        {
-            let field = sample.complementary_inverse.apply(*flux);
-            let nodes = self.element_nodes[sample_index / QUADRATURE_SAMPLES];
-            for local in 0..LOCAL_NODES {
-                force[nodes[local] as usize] +=
-                    self.orientation * sample.integration_weight * sample.curls[local].dot(field);
-            }
+        for (sample_index, flux) in complementary_flux.iter().enumerate() {
+            self.gather_sample_force(sample_index, *flux, &mut force);
         }
         finite_values(&force)?;
         Ok(force)
+    }
+
+    /// [`Self::force`], stopping between samples on `pace`.
+    pub(crate) async fn force_paced(
+        &self,
+        complementary_flux: &[Point2],
+        pace: &Pace,
+    ) -> Result<Vec<f64>, WaveError> {
+        self.validate_complementary(complementary_flux)?;
+        let mut force = vec![0.0; self.degrees_of_freedom()];
+        for (sample_index, flux) in complementary_flux.iter().enumerate() {
+            self.gather_sample_force(sample_index, *flux, &mut force);
+            pace.tick(FORCE_SAMPLE_ITEMS).await;
+        }
+        finite_values(&force)?;
+        Ok(force)
+    }
+
+    /// One sample's share of [`Self::force`] gathered into `force`.
+    fn gather_sample_force(&self, sample_index: usize, flux: Point2, force: &mut [f64]) {
+        let sample = &self.samples[sample_index];
+        let field = sample.complementary_inverse.apply(flux);
+        let nodes = self.element_nodes[sample_index / QUADRATURE_SAMPLES];
+        for local in 0..LOCAL_NODES {
+            force[nodes[local] as usize] +=
+                self.orientation * sample.integration_weight * sample.curls[local].dot(field);
+        }
     }
 
     /// Compatible flux `b = eta C psi`. The difference form annihilates a
@@ -5711,6 +5752,12 @@ fn outgoing_generator(
 /// Applies the passive trace generator without materializing its dense
 /// `(trace + poles)^2` matrix. The dense form remains the preparation oracle
 /// for the cached Schur factor and the uncommon prescribed-trace path.
+/// The paced work of one sample's force, about 20 ns of the M1 Max's.
+const FORCE_SAMPLE_ITEMS: usize = 1;
+/// The trace nodes an outgoing mode's paced work counts as one item: a mode
+/// takes its trace thrice, a few nanoseconds a node.
+const OUTGOING_MODE_TRACE_PER_ITEM: usize = 16;
+
 pub(crate) fn apply_outgoing_generator(
     operator: &CanonicalWaveOperator,
     boundary: &CanonicalOutgoingBoundary,
@@ -5728,60 +5775,104 @@ pub(crate) fn apply_outgoing_generator(
         derivative[position] -=
             operator.first_order_boundary_damping[node] * state[position] / mass[node];
     }
-    let (energy_transform, inverse_energy_transform) = pole_energy_transform()?;
-    let residues = [6.0 / 7.0, -8.0 / 7.0, 2.0 / 7.0];
+    let transforms = pole_energy_transform()?;
     for mode in &boundary.modes {
-        let modal_field = mode
-            .trace
-            .iter()
-            .zip(&boundary.trace_nodes)
-            .enumerate()
-            .map(|(position, (trace, node))| trace * state[position] / mass[*node as usize])
-            .sum::<f64>();
-        for (row, trace) in mode.trace.iter().copied().enumerate() {
-            derivative[row] -= trace * modal_field;
-        }
-        let Some(offset) = mode.auxiliary_offset else {
-            continue;
-        };
-        let root_decay = mode.decay.sqrt();
-        let z = &state[trace_count + offset..trace_count + offset + 3];
-        let mut residue_in_z = [0.0; 3];
-        for (column, value) in residue_in_z.iter_mut().enumerate() {
-            *value = (0..3)
-                .map(|pole| residues[pole] * inverse_energy_transform[pole][column])
-                .sum();
-        }
-        let memory = root_decay
-            * residue_in_z
-                .iter()
-                .zip(z)
-                .map(|(coefficient, state)| coefficient * state)
-                .sum::<f64>();
-        for (row, trace) in mode.trace.iter().copied().enumerate() {
-            derivative[row] -= trace * memory;
-        }
-        for (auxiliary_row, transform_row) in energy_transform.iter().enumerate() {
-            let z_row = trace_count + offset + auxiliary_row;
-            let input_gain = root_decay * transform_row.iter().sum::<f64>();
-            derivative[z_row] += input_gain * modal_field;
-            derivative[z_row] += (0..3)
-                .map(|pole| {
-                    let raw_decay = -mode.decay * pole as f64;
-                    (0..3)
-                        .map(|column| {
-                            transform_row[pole]
-                                * raw_decay
-                                * inverse_energy_transform[pole][column]
-                                * z[column]
-                        })
-                        .sum::<f64>()
-                })
-                .sum::<f64>();
-        }
+        add_outgoing_mode(boundary, mass, state, transforms, mode, &mut derivative);
     }
     finite_values(&derivative)?;
     Ok(derivative)
+}
+
+/// [`apply_outgoing_generator`], stopping between modes on `pace`: the
+/// 88k-node double slit's thousand modes, each across its whole trace, took
+/// 1.7 ms in one piece on the M1 Max (2026-12-19).
+pub(crate) async fn apply_outgoing_generator_paced(
+    operator: &CanonicalWaveOperator,
+    boundary: &CanonicalOutgoingBoundary,
+    mass: &[f64],
+    state: &[f64],
+    pace: &Pace,
+) -> Result<Vec<f64>, WaveError> {
+    let trace_count = boundary.trace_nodes.len();
+    let dimension = trace_count + boundary.auxiliary_count;
+    if state.len() != dimension || state.iter().any(|value| !value.is_finite()) {
+        return Err(WaveError::InvalidState);
+    }
+    let mut derivative = vec![0.0; dimension];
+    for (position, node) in boundary.trace_nodes.iter().copied().enumerate() {
+        let node = node as usize;
+        derivative[position] -=
+            operator.first_order_boundary_damping[node] * state[position] / mass[node];
+    }
+    let transforms = pole_energy_transform()?;
+    for mode in &boundary.modes {
+        add_outgoing_mode(boundary, mass, state, transforms, mode, &mut derivative);
+        pace.tick(mode.trace.len() / OUTGOING_MODE_TRACE_PER_ITEM + 1)
+            .await;
+    }
+    finite_values(&derivative)?;
+    Ok(derivative)
+}
+
+/// One mode's share of [`apply_outgoing_generator`], added into `derivative`.
+fn add_outgoing_mode(
+    boundary: &CanonicalOutgoingBoundary,
+    mass: &[f64],
+    state: &[f64],
+    (energy_transform, inverse_energy_transform): (Matrix3, Matrix3),
+    mode: &CanonicalOutgoingMode,
+    derivative: &mut [f64],
+) {
+    let trace_count = boundary.trace_nodes.len();
+    let residues = [6.0 / 7.0, -8.0 / 7.0, 2.0 / 7.0];
+    let modal_field = mode
+        .trace
+        .iter()
+        .zip(&boundary.trace_nodes)
+        .enumerate()
+        .map(|(position, (trace, node))| trace * state[position] / mass[*node as usize])
+        .sum::<f64>();
+    for (row, trace) in mode.trace.iter().copied().enumerate() {
+        derivative[row] -= trace * modal_field;
+    }
+    let Some(offset) = mode.auxiliary_offset else {
+        return;
+    };
+    let root_decay = mode.decay.sqrt();
+    let z = &state[trace_count + offset..trace_count + offset + 3];
+    let mut residue_in_z = [0.0; 3];
+    for (column, value) in residue_in_z.iter_mut().enumerate() {
+        *value = (0..3)
+            .map(|pole| residues[pole] * inverse_energy_transform[pole][column])
+            .sum();
+    }
+    let memory = root_decay
+        * residue_in_z
+            .iter()
+            .zip(z)
+            .map(|(coefficient, state)| coefficient * state)
+            .sum::<f64>();
+    for (row, trace) in mode.trace.iter().copied().enumerate() {
+        derivative[row] -= trace * memory;
+    }
+    for (auxiliary_row, transform_row) in energy_transform.iter().enumerate() {
+        let z_row = trace_count + offset + auxiliary_row;
+        let input_gain = root_decay * transform_row.iter().sum::<f64>();
+        derivative[z_row] += input_gain * modal_field;
+        derivative[z_row] += (0..3)
+            .map(|pole| {
+                let raw_decay = -mode.decay * pole as f64;
+                (0..3)
+                    .map(|column| {
+                        transform_row[pole]
+                            * raw_decay
+                            * inverse_energy_transform[pole][column]
+                            * z[column]
+                    })
+                    .sum::<f64>()
+            })
+            .sum::<f64>();
+    }
 }
 
 /// The dense eigensolver the trace used before [`BandedEigenJob`], kept as

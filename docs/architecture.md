@@ -1795,10 +1795,13 @@ picture, which carries no read, keeps the field shown. A full primary/complement
 snapshot is requested at the slower diagnostic/AMR cadence; the vector overlay's
 compact consumer is independent of it. AMR starts only from an aligned full
 snapshot. The frame that starts an estimate only copies the snapshot's lanes;
-the estimate job reads the field once, in its first slice, as the display
-would paint it, then the endpoint rate, then the canonical supplement, which
-reads the same field, a slice each on whichever thread runs the job: the AMR
-worker, or the main thread's cooperative frames without one. The acceleration
+the estimate job reads the field once, as the display would paint it, then
+the endpoint rate, then the canonical supplement, which reads the same field,
+on whichever thread runs the job: the AMR worker, or the main thread's
+cooperative frames without one. The field and the supplement stop between
+units of about a millisecond (`Pace`), the rate is a slice of its own; the
+maps they read across the mesh share each item's kernel with the stepper's
+one-pass reads, and come out bit for bit as those however they are cut. The acceleration
 is left at zero, since the canonical estimator excludes the scalar strong
 residual that would read it. The established scalar
 spatial estimator retains recovered-flux, strong interior, interface-jump and

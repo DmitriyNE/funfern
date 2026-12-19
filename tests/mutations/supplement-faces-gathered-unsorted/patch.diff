@@ -1,0 +1,10 @@
+--- a/crates/funfern-core/src/indicator.rs
++++ b/crates/funfern-core/src/indicator.rs
+@@ -274,7 +274,6 @@
+                 }
+             }
+         }
+-        at_vertex.sort_unstable();
+         faces.extend(
+             at_vertex
+                 .drain(..)

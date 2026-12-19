@@ -1,0 +1,11 @@
+--- a/crates/funfern-core/src/canonical_temporal.rs
++++ b/crates/funfern-core/src/canonical_temporal.rs
+@@ -3651,7 +3651,7 @@
+                 actual: primary_flux.len(),
+             });
+         }
+-        if self.has_field_laws {
++        if false {
+             let terms = self.primary_terms_at_paced(time, runtime, pace).await?;
+             let mut field = Vec::with_capacity(primary_flux.len());
+             for (node, flux) in primary_flux.iter().enumerate() {
