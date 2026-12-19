@@ -36682,3 +36682,37 @@ the device.
   joins it, the Kerr target this is for; 147 of 147 on the M1 Max.
 - **Docs.** architecture.md's readback paragraph.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-19 — A full snapshot before a generation's first picture keeps the field shown
+
+- **Why.** After 8172847 one host read was left on a field law's mesh
+  change: a full snapshot, the energy reading's or an estimate's, landing
+  as the latest copy before the first picture was played out. A full
+  snapshot carries no field of the device's, so the display read its flux
+  through the maps on the host: once in each of two Chrome runs of the
+  `preparation` fixture on the Kerr slab, 27.3 ms of a running frame at
+  86,979 nodes and 4.6 at 34,167 (the copy's kind logged, a scratch edit).
+- **Change.** `refresh_canonical_wave_display` keeps the field it shows
+  when the latest copy is a full snapshot of the same generation and a
+  field of every node is already shown: the receipt's or the last live
+  copy's, a copy behind, for the frame or two until the first picture,
+  which itself plays out a frame or so behind. A full snapshot that is a
+  generation's first copy is read on the host as before.
+- **Results.** In Chrome, the same fixture with the host's reads and the kept
+  fields logged (a scratch edit): no full snapshot landed before a first
+  picture in that run, which happens about once a run, so the kept field
+  is the test's to show; the one host read was the app's first copy, a full
+  snapshot of the first generation, 0.8 ms at 8,571 nodes, read as before.
+  The running acts' busiest frames 11.4 to 11.9 ms at 86,979 nodes.
+- **Test.** `a_painted_picture_is_shown_as_the_device_read_it`: a full
+  snapshot as a generation's first copy is read on the host though the
+  display still shows another generation's field of as many nodes, as
+  after an edit of a material alone; one after a copy the device read
+  keeps that read. `hold_full_snapshot_flux` now clears the painted field,
+  as a full snapshot's readback does.
+- **Mutations**, detected: `full-snapshot-read-on-the-host-before-the-first-picture`
+  and `full-snapshot-keeps-another-generations-field`; the two of 4a190ec
+  still are.
+- **Docs.** architecture.md's readback paragraph.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
+  device changed, so no device suite.

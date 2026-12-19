@@ -2181,7 +2181,9 @@ mod tests {
     /// is played out, is taken only until then, and as the device read it
     /// where it did: through a field law's maps every read took 14 to 18 ms
     /// at 87,000 nodes natively, two a frame, and in Chrome the host's read
-    /// of a copy the device had read held a running frame 25 to 31 ms.
+    /// of a copy the device had read held a running frame 25 to 31 ms. A
+    /// full snapshot, which carries no read, keeps the field shown, unless
+    /// it is the generation's first copy.
     #[test]
     fn a_painted_picture_is_shown_as_the_device_read_it() {
         let mut state = Playground::default();
@@ -2243,8 +2245,19 @@ mod tests {
             ));
         };
 
+        // A generation's first copy, a full snapshot, which carries no field
+        // of the device's: the host reads its field, though the display
+        // still shows another generation's of as many nodes, as after an
+        // edit of a material alone.
+        display.generation = canonical.generation.wrapping_add(1);
+        display.current = vec![3.0; flux.len()];
+        canonical.hold_full_snapshot_flux(&flux);
+        refresh(&canonical, &mut display);
+        assert!(near_read(&display.current), "a first full snapshot unread");
         // A copy the device read nothing from lands before any picture is
-        // played out, as a handoff's receipt does: the host reads its field.
+        // played out, as a receipt whose read failed would: the host reads
+        // its field.
+        display.current.clear();
         canonical.hold_live_copy(&flux, &[]);
         refresh(&canonical, &mut display);
         assert!(display.picture.is_empty());
@@ -2256,6 +2269,14 @@ mod tests {
         assert_eq!(
             display.current, painted,
             "the device's read of the latest copy read again on the host"
+        );
+        // A full snapshot lands before the first picture: the field shown
+        // stays the copy's before it.
+        canonical.hold_full_snapshot_flux(&flux);
+        refresh(&canonical, &mut display);
+        assert_eq!(
+            display.current, painted,
+            "a full snapshot read on the host before the first picture"
         );
         // Played out, the picture is the device's read, and the next copy's
         // field is no longer read: the first release shows the copy without

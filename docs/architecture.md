@@ -1790,7 +1790,8 @@ which reports the fallback. The latest copy's field is painted only until a
 generation's first picture plays out, and is likewise taken as the device read it
 where it carries one. A handoff's receipt carries the device's read of the state
 it commits (`paint_node_fields`, run after the commit), so a new mesh's first
-frame reads none of it on the host. A full primary/complementary/auxiliary
+frame reads none of it on the host; a full snapshot landing before the first
+picture, which carries no read, keeps the field shown. A full primary/complementary/auxiliary
 snapshot is requested at the slower diagnostic/AMR cadence; the vector overlay's
 compact consumer is independent of it. AMR starts only from an aligned full
 snapshot. The frame that starts an estimate only copies the snapshot's lanes;

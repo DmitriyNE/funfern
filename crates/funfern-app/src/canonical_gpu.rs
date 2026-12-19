@@ -6510,7 +6510,8 @@ impl CanonicalGpuDisplay {
     }
 
     /// Holds a full snapshot whose primary flux is `flux`, as the latest
-    /// readback, for host tests that have no render world.
+    /// readback, for host tests that have no render world. It carries no
+    /// painted field, as a full snapshot does not.
     #[cfg(test)]
     pub fn hold_full_snapshot_flux(&mut self, flux: &[f32]) {
         self.node_count = flux.len();
@@ -6522,6 +6523,7 @@ impl CanonicalGpuDisplay {
             .collect();
         self.raw_primary_slot = 0;
         refresh_canonical_display(self);
+        self.painted_field.clear();
         self.readbacks = self.readbacks.saturating_add(1);
         self.full_readback_at = self.readbacks;
     }

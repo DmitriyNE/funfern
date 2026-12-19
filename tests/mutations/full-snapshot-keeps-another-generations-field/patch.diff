@@ -1,0 +1,10 @@
+--- a/crates/funfern-app/src/ui.rs
++++ b/crates/funfern-app/src/ui.rs
+@@ -2600,7 +2600,6 @@
+         display.current.clear();
+         display.current.extend_from_slice(field);
+     } else if canonical.full_readback_at == canonical.readbacks
+-        && same_generation
+         && display.current.len() == operator.degrees_of_freedom()
+     {
+         // A full snapshot carries no field of the device's: until the first

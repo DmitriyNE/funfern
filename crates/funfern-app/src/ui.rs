@@ -2576,7 +2576,8 @@ fn refresh_canonical_wave_display(
     if display.generation == canonical.generation && display.readbacks == canonical.readbacks {
         return fell_back;
     }
-    if display.generation != canonical.generation {
+    let same_generation = display.generation == canonical.generation;
+    if !same_generation {
         display.complementary_flux.clear();
         display.snapshot_integrated.clear();
         display.snapshot_completed_steps = 0;
@@ -2598,6 +2599,14 @@ fn refresh_canonical_wave_display(
     } else if let Some(field) = device_read {
         display.current.clear();
         display.current.extend_from_slice(field);
+    } else if canonical.full_readback_at == canonical.readbacks
+        && same_generation
+        && display.current.len() == operator.degrees_of_freedom()
+    {
+        // A full snapshot carries no field of the device's: until the first
+        // picture the field shown stays the copy's before it, a copy behind,
+        // where reading the snapshot's flux through the maps held a running
+        // frame 27 ms at 86,979 nodes in Chrome (2026-12-19).
     } else {
         let (current, fallen) = primary_field(
             active,

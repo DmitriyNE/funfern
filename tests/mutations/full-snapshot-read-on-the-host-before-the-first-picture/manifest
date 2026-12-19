@@ -1,0 +1,4 @@
+about: a full snapshot landing before a generation's first picture is read through the maps on the host, though the field shown is a copy behind it
+test: cargo test --release -p funfern-app --lib -- ui::runtime::tests::a_painted_picture_is_shown_as_the_device_read_it
+expect: a full snapshot read on the host before the first picture
+needs: cpu

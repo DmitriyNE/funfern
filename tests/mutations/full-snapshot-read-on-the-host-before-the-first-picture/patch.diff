@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui.rs
++++ b/crates/funfern-app/src/ui.rs
+@@ -2599,7 +2599,7 @@
+     } else if let Some(field) = device_read {
+         display.current.clear();
+         display.current.extend_from_slice(field);
+-    } else if canonical.full_readback_at == canonical.readbacks
++    } else if false
+         && same_generation
+         && display.current.len() == operator.degrees_of_freedom()
+     {

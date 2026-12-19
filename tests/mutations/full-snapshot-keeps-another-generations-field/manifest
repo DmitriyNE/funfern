@@ -1,0 +1,4 @@
+about: a full snapshot keeps the field shown even as a generation's first copy, which is then another generation's field of as many nodes
+test: cargo test --release -p funfern-app --lib -- ui::runtime::tests::a_painted_picture_is_shown_as_the_device_read_it
+expect: a first full snapshot unread
+needs: cpu
