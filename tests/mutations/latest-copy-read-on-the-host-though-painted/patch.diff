@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui.rs
++++ b/crates/funfern-app/src/ui.rs
+@@ -2592,7 +2592,7 @@
+     let device_read = canonical
+         .painted_field()
+         .map(|(_, field)| field)
+-        .filter(|field| field.len() == operator.degrees_of_freedom());
++        .filter(|_| false);
+     if display.picture.len() == operator.degrees_of_freedom() {
+         display.current.clear();
+     } else if let Some(field) = device_read {

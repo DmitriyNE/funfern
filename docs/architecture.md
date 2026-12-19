@@ -1786,8 +1786,9 @@ device reads after a frame's last commit (`paint_node_fields`), each node's word
 tagged with the state it read; the live copy carries those words after the
 primary ones. A copy whose words do not all name its own state, read before,
 never read, or with a node whose inverse failed, is read on the host as before,
-which reports the fallback. The latest copy's field is read on the host only until
-a generation's first picture plays out. A full primary/complementary/auxiliary
+which reports the fallback. The latest copy's field is painted only until a
+generation's first picture plays out, and is likewise taken as the device read it
+where it carries one. A full primary/complementary/auxiliary
 snapshot is requested at the slower diagnostic/AMR cadence; the vector overlay's
 compact consumer is independent of it. AMR starts only from an aligned full
 snapshot. The frame that starts an estimate only copies the snapshot's lanes;

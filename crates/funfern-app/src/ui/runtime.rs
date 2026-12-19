@@ -2178,8 +2178,10 @@ mod tests {
     /// field the device read from the copy's own state, shown as read; the
     /// host reads a copy's flux only where the device read none. The latest
     /// copy's field, which is painted only until a generation's first picture
-    /// is played out, is read only until then: through a field law's maps
-    /// every read took 14 to 18 ms at 87,000 nodes natively, two a frame.
+    /// is played out, is taken only until then, and as the device read it
+    /// where it did: through a field law's maps every read took 14 to 18 ms
+    /// at 87,000 nodes natively, two a frame, and in Chrome the host's read
+    /// of a copy the device had read held a running frame 25 to 31 ms.
     #[test]
     fn a_painted_picture_is_shown_as_the_device_read_it() {
         let mut state = Playground::default();
@@ -2241,15 +2243,26 @@ mod tests {
             ));
         };
 
-        // A copy lands before any picture is played out: its field is read.
-        canonical.hold_live_copy(&flux, &painted);
+        // A copy the device read nothing from lands before any picture is
+        // played out, as a handoff's receipt does: the host reads its field.
+        canonical.hold_live_copy(&flux, &[]);
         refresh(&canonical, &mut display);
         assert!(display.picture.is_empty());
         assert!(near_read(&display.current), "the latest copy unread");
+        // The next copy carries the device's read, which is taken as read.
+        canonical.hold_live_copy(&flux, &painted);
+        refresh(&canonical, &mut display);
+        assert!(display.picture.is_empty());
+        assert_eq!(
+            display.current, painted,
+            "the device's read of the latest copy read again on the host"
+        );
         // Played out, the picture is the device's read, and the next copy's
-        // field is no longer read.
-        canonical.release_pictures();
-        canonical.release_pictures();
+        // field is no longer read: the first release shows the copy without
+        // one, the second waits for another, the third shows the second.
+        for _ in 0..3 {
+            canonical.release_pictures();
+        }
         refresh(&canonical, &mut display);
         assert_eq!(
             display.picture, painted,

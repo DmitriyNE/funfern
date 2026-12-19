@@ -3626,6 +3626,11 @@ Longer-standing work:
   source/material laws.
 - [x] Implement topology-aware solution-driven AMR on immutable mesh plans as
   specified below.
+- [ ] While the browser build loads, the screen dims and everything freezes
+  right before the app starts, at times for a long while (reported
+  2026-12-19, not yet looked at). A lead: every page compiles the app's 91
+  compute pipelines at load, 10.7 s on the M1 Max's GPU (plan.md, "Worth
+  checking sometime").
 
 ## 2026-09-16 — Slow motion shortens the step instead of skipping frames
 
@@ -36585,5 +36590,40 @@ the device.
 - **Mutations**, detected: `lend-is-the-share-rule-alone`, every frame lent
   by the share rule as before the learned lend; the existing
   `lend-reads-no-probe` fails the new test too.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
+  device changed, so no device suite.
+
+## 2026-12-19 — The latest copy's field is taken as the device read it
+
+- **Why.** Each running act of the `preparation` fixture on the Kerr slab
+  in Chrome held one frame of about 28 ms (7ef19bf's entry: not
+  identified), and still did at f6c2f91: 24.6 to 28.2 ms against a mean of
+  3.0. Timing the host's read of the latest copy's field (a scratch edit,
+  never committed) found two reads at every new mesh, both of the same
+  state and each 25 to 31 ms at 86,979 nodes: one on the handoff's upload
+  frame, of the receipt, which carries no field of the device's, and one on
+  the first or second running frame, of the first live copy, which carried
+  the device's read of every node. Until a generation's first picture is
+  played out the display read the latest copy's flux through the maps on
+  the host whatever the copy carried.
+- **Change.** `refresh_canonical_wave_display` takes the latest copy's
+  field as the device read it where the copy carries one, as the picture
+  already did, and reads the flux on the host only where it carries none;
+  the fallback is reported as before (UI-19).
+- **Results.** In Chrome, the same fixture at 86,979 nodes, two
+  runs: the running acts' busiest frames 10.3 to 13.6 ms against 24.6 to
+  32.6 before, their mean 2.2 to 2.4 against 3.0 to 3.6. The first run's
+  first act still held one frame of 32.6 ms; the second, timing every host
+  read, did not repeat it, and no running frame of it read on the host. The
+  handoff's upload frame still reads the receipt there, 21 to 27 ms of its
+  27 to 31: the receipt is the device's next to carry.
+- **Test.** `a_painted_picture_is_shown_as_the_device_read_it`: a copy
+  without the device's read is read on the host before the first picture,
+  as a receipt is; the next, which carries one, is shown as read; the
+  picture and the copies after it as before.
+- **Mutations**, detected: `latest-copy-read-on-the-host-though-painted`;
+  `latest-copy-read-past-the-first-picture` rewritten against the new
+  branch, and detected.
+- **Docs.** architecture.md's readback paragraph.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
   device changed, so no device suite.

@@ -2585,9 +2585,19 @@ fn refresh_canonical_wave_display(
     display.completed_steps = request.stats().completed_steps();
     // The latest copy's field is painted only until a generation's first
     // picture is played out, so it is read only until then: through a field
-    // law's maps every node took 14 to 18 ms at 87,000 nodes natively.
+    // law's maps every node took 14 to 18 ms at 87,000 nodes natively. A
+    // copy the device read is taken as read, as a picture is: in Chrome the
+    // host read the first live copy again, 25 to 31 ms of a running frame on
+    // the 86,979-node Kerr slab (2026-12-19).
+    let device_read = canonical
+        .painted_field()
+        .map(|(_, field)| field)
+        .filter(|field| field.len() == operator.degrees_of_freedom());
     if display.picture.len() == operator.degrees_of_freedom() {
         display.current.clear();
+    } else if let Some(field) = device_read {
+        display.current.clear();
+        display.current.extend_from_slice(field);
     } else {
         let (current, fallen) = primary_field(
             active,

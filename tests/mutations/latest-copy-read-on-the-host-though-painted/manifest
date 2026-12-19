@@ -1,0 +1,4 @@
+about: the latest copy's field is read through the maps on the host before a generation's first picture, though the device read the copy's own state
+test: cargo test --release -p funfern-app --lib -- ui::runtime::tests::a_painted_picture_is_shown_as_the_device_read_it
+expect: the device's read of the latest copy read again on the host
+needs: cpu
