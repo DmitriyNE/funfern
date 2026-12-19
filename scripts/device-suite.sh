@@ -126,6 +126,7 @@ RUNS=(
   'CONSUMER_SWITCHED=1 canonical_gpu_temporal_consumer'
   'canonical_gpu_temporal_gate'
   'canonical_gpu_temporal_handoff'
+  'HANDOFF_NONLINEAR=1 canonical_gpu_temporal_handoff'
   'canonical_gpu_temporal_live_source'
   'canonical_gpu_temporal_pulse'
   'canonical_gpu_temporal_rollback'

@@ -1,0 +1,4 @@
+about: a handoff paints the target's field but never copies it into the receipt, so the first frame reads the flux through the maps on the host
+test: scripts/e2e-fixture.sh --example canonical_gpu_temporal_handoff
+expect: the handoff's receipt carries no painted field
+needs: device

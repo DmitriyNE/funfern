@@ -1,0 +1,4 @@
+about: a handoff reads the target's painted field before its commit, from the lane the commit leaves, so the receipt's field names another state and the first frame reads the flux on the host
+test: scripts/e2e-fixture.sh --example canonical_gpu_temporal_handoff
+expect: the handoff's (receipt carries no painted field|painted field departs)
+needs: device

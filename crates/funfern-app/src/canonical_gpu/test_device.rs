@@ -437,9 +437,11 @@ impl TestDevice {
                 let tag = world.get::<CanonicalHandoffReceiptReadback>(entity)?;
                 let nodes = tag.node_count as usize;
                 let integrated = tag.integrated_count as usize;
+                let painted = tag.painted_count as usize;
                 let Some(receipt) = self.receipts.get(&entity) else {
                     // The transfer as the host wrote it: no receipt yet.
-                    let words = vec![GpuCanonicalTransferWord::default(); nodes + 1 + integrated];
+                    let words =
+                        vec![GpuCanonicalTransferWord::default(); nodes + 1 + integrated + painted];
                     return Some((None, bytes(words)));
                 };
                 let target = &request
@@ -462,6 +464,12 @@ impl TestDevice {
                 }];
                 words.extend(state[..nodes].iter().map(word));
                 words.extend(state[end - integrated..end].iter().map(word));
+                // The painted field's words as a device that has not read
+                // them holds them, which the host reads itself.
+                words.extend(std::iter::repeat_n(
+                    GpuCanonicalTransferWord::default(),
+                    painted,
+                ));
                 Some((None, bytes(words)))
             }
         }

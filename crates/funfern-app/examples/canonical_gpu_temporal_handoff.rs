@@ -49,6 +49,10 @@ struct Expected {
     /// from: the device books the first in its edit lane.
     edit: f64,
     handoff_energy: f64,
+    /// The handed state's field through the target's maps at the handoff,
+    /// which the target's first frame paints: the receipt carries the
+    /// device's read of it. Empty for a handoff that is refused.
+    handoff_field: Vec<f64>,
     phase: Phase,
     settle_after: Option<u64>,
     started: Instant,
@@ -316,6 +320,17 @@ fn main() -> AppExit {
             0.0,
         ),
     };
+    let handoff_field = if reject {
+        Vec::new()
+    } else {
+        target_operator
+            .primary_field_at(
+                target_state.primary_flux(),
+                target_state.time(),
+                target_state.runtime(),
+            )
+            .expect("the handed state's field")
+    };
     for _ in 0..TARGET_STEPS {
         if reject {
             break;
@@ -351,6 +366,7 @@ fn main() -> AppExit {
         time_step,
         edit,
         handoff_energy,
+        handoff_field,
         reject,
         phase: Phase::Warmup,
         settle_after: None,
@@ -458,6 +474,36 @@ fn validate(
                 expected.phase = Phase::Done;
             }
             CanonicalGpuHandoffOutcome::Accepted => {
+                // The receipt's own field: the target's readbacks are spawned
+                // by the system that accepts the handoff, and their first
+                // copies are delivered at the extraction after next, so
+                // nothing else of the target has landed yet.
+                let painted = display
+                    .painted_field()
+                    .filter(|(step, field)| {
+                        *step == WARMUP_STEPS && field.len() == expected.handoff_field.len()
+                    })
+                    .map(|(_, field)| {
+                        relative_l2(
+                            field.iter().map(|value| f64::from(*value)),
+                            expected.handoff_field.iter().copied(),
+                        )
+                    });
+                let Some(painted) = painted else {
+                    eprintln!("the handoff's receipt carries no painted field");
+                    expected.failed = true;
+                    expected.phase = Phase::Done;
+                    return;
+                };
+                println!(
+                    "temporal handoff receipt's painted field: {painted:.3e} against the reference's"
+                );
+                if !within(painted, 8.0e-5) {
+                    eprintln!("the handoff's painted field departs from the reference's");
+                    expected.failed = true;
+                    expected.phase = Phase::Done;
+                    return;
+                }
                 request.request_steps(TARGET_STEPS);
                 expected.phase = Phase::Evolution;
             }

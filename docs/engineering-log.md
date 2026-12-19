@@ -36627,3 +36627,58 @@ the device.
 - **Docs.** architecture.md's readback paragraph.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
   device changed, so no device suite.
+
+## 2026-12-19 — A handoff's receipt carries the field the device reads from the committed state
+
+- **Why.** After 4a190ec the one host read left on a field law's or a
+  driven medium's mesh change was the receipt's: the combined admission and
+  display receipt a handoff reads back carries the target's flux and no
+  field, so the first frame read it through the maps on the host, 21 to 27
+  ms of the upload frame's 27 to 31 on the 86,979-node Kerr slab in Chrome.
+- **Change.** On a target that paints, `compute_canonical_handoff` runs
+  `paint_node_fields` on the target's group right after the handoff's
+  commit, so it reads the committed lane at the handoff's instant and tags
+  each word with that state, as every frame's last commit is; after the
+  pass it copies the field words into the receipt, after the primary and
+  integrated words. The transfer keeps room for them (`receipt_words`), the
+  receipt's readback reaches them, and `settle_canonical_handoff` takes
+  them where every word names the receipt's own state
+  (`read_painted_field`), which 4a190ec then shows as read. The tag agrees
+  by construction: the commit writes the receipt's step from the clock word
+  the paint tags with, and the accepted lane is the one it flips to. A
+  word that names another state, or a node whose inverse failed, leaves the
+  host's read as before, reported. One dispatch over the nodes a handoff,
+  and 16 bytes a node more in its receipt.
+- **Results.** On the M1 Max, `canonical_gpu_temporal_handoff` in all four
+  variants: the receipt's field against the f64 reference's read of the
+  handed state, 2.06e-7 (plain), 1.98e-7 (`HANDOFF_NONLINEAR`, a Kerr and
+  saturable target) and 2.05e-7 (`HANDOFF_GATED`), under the example's own
+  flux gate, 8e-5; their flux, clock and edit lanes as before; the refused
+  handoff (`HANDOFF_REJECT`) still refused with the source stepping on. In
+  Chrome, the `preparation` fixture on the Kerr slab, two runs, the host's
+  reads timed (a scratch edit, never committed): at 86,979 nodes no upload
+  frame read on the host, and they were busy 3.1 to 5.0 ms at the most
+  against 27 to 31; the running acts' busiest frames 10.0 to 12.1 ms.
+  Left: a full snapshot, which carries no field of the device's, landed as
+  the latest copy before the first picture was played out once in each run,
+  and was read on the host: 27.3 ms of a running frame at 86,979 nodes, 4.6
+  at 34,167.
+- **Test.** `canonical_gpu_temporal_handoff` checks, when it sees the
+  handoff accepted, that the display holds the receipt's own field of the
+  handoff's step: the target's readbacks are spawned by the system that
+  accepts, and their first copies are delivered at the extraction after
+  next, so nothing else of the target has landed yet.
+- **Found on the way.** The host tests' device (`test_device.rs`) wrote
+  the receipt at its old length, which the readback no longer took, so
+  twelve of the `generations` sequences never saw a handoff land; it writes
+  the field's words as a device that has not read them, which the host
+  reads itself.
+- **Mutations**, detected: `handoff-paints-before-its-commit` (the read
+  names the lane the commit leaves) and
+  `handoff-receipt-carries-no-painted-field` (painted, never copied);
+  `late-source-copy-unguarded` rewritten against the settle's new lines, and
+  detected.
+- **Device suite.** `HANDOFF_NONLINEAR=1 canonical_gpu_temporal_handoff`
+  joins it, the Kerr target this is for; 147 of 147 on the M1 Max.
+- **Docs.** architecture.md's readback paragraph.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.

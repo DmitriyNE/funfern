@@ -1,0 +1,21 @@
+--- a/crates/funfern-app/src/canonical_gpu.rs
++++ b/crates/funfern-app/src/canonical_gpu.rs
+@@ -9875,14 +9875,14 @@
+     pass.set_bind_group(0, &groups.target, &[]);
+     pass.set_pipeline(pipelines[12]);
+     pass.dispatch_workgroups(workgroups(target.scratch_count), 1, 1);
+-    pass.set_pipeline(pipelines[13]);
+-    pass.dispatch_workgroups(1, 1, 1);
+-    // The field the target's first frame paints, read from the state just
+-    // committed, at the handoff's instant, as each frame's last commit is.
+     if let Some((paint, _, _)) = &painted {
+         pass.set_pipeline(paint);
+         pass.dispatch_workgroups(workgroups(target.node_count), 1, 1);
+     }
++    pass.set_pipeline(pipelines[13]);
++    pass.dispatch_workgroups(1, 1, 1);
++    // The field the target's first frame paints, read from the state just
++    // committed, at the handoff's instant, as each frame's last commit is.
+     pass.set_bind_group(0, &groups.map, &[]);
+     pass.set_pipeline(pipelines[14]);
+     pass.dispatch_workgroups(workgroups(target.node_count), 1, 1);

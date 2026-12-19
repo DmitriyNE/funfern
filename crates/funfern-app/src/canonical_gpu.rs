@@ -3377,10 +3377,11 @@ impl CanonicalGpuTransferPlan {
         );
         // Once every transfer stage has consumed the packed map, the GPU
         // reuses its prefix as one atomic admission-and-display receipt. Keep
-        // enough storage for a header plus every target primary state word;
+        // enough storage for a header plus every target primary state word
+        // and the field the device reads from each (`receipt_words`);
         // `word_count` above remains the immutable packed-map extent.
         words.resize(
-            words.len().max(target.degrees_of_freedom() + 1),
+            words.len().max(1 + 2 * target.degrees_of_freedom()),
             GpuCanonicalTransferWord::default(),
         );
         Ok(Self {
@@ -3418,9 +3419,11 @@ impl CanonicalGpuTransferPlan {
     /// The words the combined admission/display receipt overwrites at the
     /// front of the consumed map: a header, the target's primary state and,
     /// on an oscillator target, its integrated field, so the first frame after
-    /// a handoff can paint `r`.
+    /// a handoff can paint `r`; then room for the field the device reads from
+    /// that state, which a target that paints copies after them
+    /// (`compute_canonical_handoff`).
     fn receipt_words(&self) -> usize {
-        1 + self.target_node_count + self.target_integrated_count
+        1 + 2 * self.target_node_count + self.target_integrated_count
     }
 
     /// Gate O: how many nodes carry the integrated field on each side of
@@ -5088,6 +5091,10 @@ struct CanonicalGpuHandoffReceipt {
     primary: Vec<GpuCanonicalStateWord>,
     /// Gate O: the target's integrated-field words, empty without `r`.
     integrated: Vec<GpuCanonicalStateWord>,
+    /// The field the device read from the committed state, each node's word
+    /// as `paint_node_fields` leaves it, on a target that paints; empty on
+    /// one that does not.
+    painted: Vec<GpuCanonicalStateWord>,
     accepted_slot: u32,
 }
 
@@ -6277,6 +6284,7 @@ impl CanonicalGpuRequest {
         let added = add_canonical_buffers(assets, upload);
         let stats = Arc::new(CanonicalGpuHandoffStats::default());
         let transfer_handle = assets.add(transfer_words);
+        let painted_count = painted_words(added.handles.node_count, added.handles.painted_field);
         let receipt_entity = commands
             .spawn((
                 // The transfer pipelines may not be ready in the first render
@@ -6285,13 +6293,17 @@ impl CanonicalGpuRequest {
                 PacedReadback::buffer_range(
                     transfer_handle.clone(),
                     0,
-                    (added.handles.node_count as u64 + 1 + added.handles.integrated_count as u64)
+                    (added.handles.node_count as u64
+                        + 1
+                        + added.handles.integrated_count as u64
+                        + u64::from(painted_count))
                         * size_of::<GpuCanonicalTransferWord>() as u64,
                 ),
                 CanonicalHandoffReceiptReadback {
                     stats: stats.clone(),
                     node_count: added.handles.node_count,
                     integrated_count: added.handles.integrated_count,
+                    painted_count,
                 },
             ))
             .id();
@@ -7156,6 +7168,7 @@ struct CanonicalHandoffReceiptReadback {
     stats: Arc<CanonicalGpuHandoffStats>,
     node_count: u32,
     integrated_count: u32,
+    painted_count: u32,
 }
 
 /// The completed-step count a full snapshot's metadata word carries, read as
@@ -7533,7 +7546,8 @@ fn receive_canonical_handoff_receipt(
     }
     let values: Vec<GpuCanonicalTransferWord> = event.to_shader_type();
     let nodes = tag.node_count as usize;
-    if values.len() != nodes + 1 + tag.integrated_count as usize
+    let integrated_end = 1 + nodes + tag.integrated_count as usize;
+    if values.len() != integrated_end + tag.painted_count as usize
         || values[0].data.x != HANDOFF_RECEIPT_MAGIC
     {
         return;
@@ -7545,7 +7559,8 @@ fn receive_canonical_handoff_receipt(
     };
     *tag.stats.receipt.lock().unwrap() = Some(CanonicalGpuHandoffReceipt {
         primary: values[1..1 + nodes].iter().map(word).collect(),
-        integrated: values[1 + nodes..].iter().map(word).collect(),
+        integrated: values[1 + nodes..integrated_end].iter().map(word).collect(),
+        painted: values[integrated_end..].iter().map(word).collect(),
         accepted_slot: packed_local_step & 1,
     });
     tag.stats.failure.store(header.y, Ordering::Relaxed);
@@ -7601,10 +7616,8 @@ fn settle_canonical_handoff(
         commands.entity(entity).despawn();
     }
     let generation = request.generation.wrapping_add(1).max(1);
-    let completed_steps = unwrap_steps(
-        request.stats.completed_steps(),
-        handoff.stats.snapshot_step.load(Ordering::Relaxed),
-    );
+    let snapshot_step = handoff.stats.snapshot_step.load(Ordering::Relaxed);
+    let completed_steps = unwrap_steps(request.stats.completed_steps(), snapshot_step);
     let local_step = handoff.stats.snapshot_local_step.load(Ordering::Relaxed);
     let receipt = handoff
         .stats
@@ -7680,6 +7693,15 @@ fn settle_canonical_handoff(
     display.raw_primary_step = completed_steps;
     display.raw_primary = receipt.primary;
     refresh_canonical_display(&mut display);
+    // The field the device read from the same state, so the first target
+    // frame paints it as read rather than reading the flux through the maps
+    // on the host: 25 to 29 ms of the handoff's frame on the 86,979-node Kerr
+    // slab in Chrome (2026-12-19).
+    read_painted_field(
+        &receipt.painted,
+        paint_tag(receipt.accepted_slot, snapshot_step),
+        &mut display.painted_field,
+    );
     display.readbacks = display.readbacks.saturating_add(1);
     // Gate O: `r` from the same receipt, so the first target frame can paint
     // it rather than falling back to the field until a snapshot arrives.
@@ -9711,6 +9733,7 @@ fn compute_canonical_handoff(
     canonical: Res<CanonicalPipeline>,
     transfer: Res<CanonicalTransferPipeline>,
     pipeline_cache: Res<PipelineCache>,
+    gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
 ) {
     let Some(request) = request else { return };
     let Some(mut groups) = groups else { return };
@@ -9720,6 +9743,22 @@ fn compute_canonical_handoff(
     if groups.encoded || groups.revision != request.revision {
         return;
     }
+    // A target that paints reads its field from the state the handoff
+    // commits, and the receipt carries it after its integrated words.
+    let painted = if handoff.target.painted_field {
+        let (Some(scratch), Some(receipt)) = (
+            gpu_buffers.get(&handoff.target.scratch),
+            gpu_buffers.get(&handoff.transfer),
+        ) else {
+            return;
+        };
+        let Some(paint) = pipeline_cache.get_compute_pipeline(canonical.paint_node_fields) else {
+            return;
+        };
+        Some((paint, scratch.buffer.clone(), receipt.buffer.clone()))
+    } else {
+        None
+    };
     let ids = [
         transfer.transfer_runtime,
         transfer.transfer_primary,
@@ -9838,16 +9877,32 @@ fn compute_canonical_handoff(
     pass.dispatch_workgroups(workgroups(target.scratch_count), 1, 1);
     pass.set_pipeline(pipelines[13]);
     pass.dispatch_workgroups(1, 1, 1);
+    // The field the target's first frame paints, read from the state just
+    // committed, at the handoff's instant, as each frame's last commit is.
+    if let Some((paint, _, _)) = &painted {
+        pass.set_pipeline(paint);
+        pass.dispatch_workgroups(workgroups(target.node_count), 1, 1);
+    }
     pass.set_bind_group(0, &groups.map, &[]);
     pass.set_pipeline(pipelines[14]);
     pass.dispatch_workgroups(workgroups(target.node_count), 1, 1);
     drop(pass);
+    if let Some((_, scratch, receipt)) = &painted {
+        let word = size_of::<GpuCanonicalTransferWord>() as u64;
+        render_context.command_encoder().copy_buffer_to_buffer(
+            scratch,
+            u64::from(target.field_word_offset) * size_of::<GpuCanonicalScratchWord>() as u64,
+            receipt,
+            (1 + u64::from(target.node_count) + u64::from(target.integrated_count)) * word,
+            u64::from(target.node_count) * word,
+        );
+    }
     groups.encoded = true;
     handoff.stats.submitted.store(1, Ordering::Release);
-    request
-        .stats
-        .dispatches
-        .fetch_add(ids.len() as u64, Ordering::Relaxed);
+    request.stats.dispatches.fetch_add(
+        ids.len() as u64 + u64::from(painted.is_some()),
+        Ordering::Relaxed,
+    );
 }
 
 #[cfg(test)]
