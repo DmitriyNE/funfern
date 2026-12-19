@@ -1111,11 +1111,12 @@ impl CanonicalSourceBins {
             })
     }
 
-    /// Every source element filed in a bin that `lo..hi` touches.
-    fn around(&self, lo: Point2, hi: Point2) -> Vec<usize> {
+    /// Every source element filed in a bin that `lo..hi` touches, in
+    /// `elements`, sorted.
+    fn around(&self, lo: Point2, hi: Point2, elements: &mut Vec<usize>) {
         let [x0, y0] = self.bin_index(lo);
         let [x1, y1] = self.bin_index(hi);
-        let mut elements = Vec::new();
+        elements.clear();
         for y in y0..=y1 {
             for x in x0..=x1 {
                 elements.extend(
@@ -1127,7 +1128,6 @@ impl CanonicalSourceBins {
         }
         elements.sort_unstable();
         elements.dedup();
-        elements
     }
 
     fn bin_index(&self, point: Point2) -> [usize; 2] {
@@ -1163,6 +1163,7 @@ struct CanonicalVectorTransferWork {
     distances: Option<ElementDistances>,
     walls: Vec<[usize; 2]>,
     swept_ground: Option<SweptGround>,
+    projection: ProjectionScratch,
 }
 
 impl CanonicalVectorTransferWork {
@@ -1183,6 +1184,7 @@ impl CanonicalVectorTransferWork {
             distances: None,
             walls: Vec::new(),
             swept_ground: None,
+            projection: ProjectionScratch::default(),
         }
     }
 
@@ -1267,22 +1269,23 @@ impl CanonicalVectorTransferWork {
                     .then(|| target_mesh.triangles[sample.element as usize].region);
                 if target_index % QUADRATURE_SAMPLES == 0 {
                     let element = target_index / QUADRATURE_SAMPLES;
+                    let start = self.blocks.len();
                     let projected = projected_blocks(
                         self.bins.as_ref().unwrap(),
                         self.swept_ground.as_ref(),
                         (source_mesh, source),
                         (target_mesh, target),
-                        element,
-                        target_region,
+                        (element, target_region),
+                        &mut self.projection,
+                        &mut self.blocks,
                     )?;
-                    if let Some(blocks) = projected {
-                        let [start, count] = [self.blocks.len(), blocks.len()].map(|value| {
+                    if projected {
+                        let [start, count] = [start, self.blocks.len() - start].map(|value| {
                             u32::try_from(value).map_err(|_| {
                                 WaveError::InvalidMesh("too many complementary transfer blocks")
                             })
                         });
                         self.ranges[element] = [start?, count?];
-                        self.blocks.extend(blocks);
                         self.targets
                             .extend([VectorTarget::Projected; QUADRATURE_SAMPLES]);
                         self.phase =
@@ -2638,7 +2641,11 @@ fn pairwise_normalized_values(
 /// [`COMPOSED_TILE`] of each: `overlaps[target][source]`. Each is the sum
 /// over the trace in its order from zero, as a pair at a time took it, so
 /// the values are the same to the bit; a full tile runs its sixteen sums
-/// side by side.
+/// side by side. Kept out of line: inlined into the step, whether the
+/// sixteen sums stayed in registers turned on what else the module held, and
+/// the projection's reused buffers (2026-12-19) spilled them, the double
+/// slit's composition 81 ms a remesh where it took 109.
+#[inline(never)]
 fn composed_overlaps(
     projected: &[f64],
     carried: &[f64],
@@ -2918,18 +2925,59 @@ fn barycentric(mesh: &TriMesh, vertices: [usize; 3], point: Point2) -> Option<[f
 /// samples, each taken as before.
 const PROJECTED_COVER: f64 = 0.75;
 
+/// A sample layout, its samples' barycentric coordinates bit for bit, and
+/// its [`lagrange`] basis.
+type LayoutBasis = ([[u64; 3]; QUADRATURE_SAMPLES], [[f64; 6]; 6]);
+
+/// What [`projected_blocks`] keeps from one element to the next: the Lagrange
+/// bases of the sample layouts it has met, which depend only on where the
+/// samples sit in their element, and its working lists.
+#[derive(Default)]
+struct ProjectionScratch {
+    bases: Vec<LayoutBasis>,
+    donors: Vec<usize>,
+    /// The overlaps' polygons one after another, each overlap's donor and
+    /// range in `points`.
+    points: Vec<Point2>,
+    overlaps: Vec<(usize, std::ops::Range<usize>)>,
+    clip: [Vec<Point2>; 2],
+    reached: Vec<bool>,
+    frontier: Vec<usize>,
+}
+
+impl ProjectionScratch {
+    /// [`lagrange`] of `samples`, solved once for each layout.
+    fn basis(
+        bases: &mut Vec<LayoutBasis>,
+        samples: &[crate::LinearConstitutiveSample],
+    ) -> Result<[[f64; 6]; 6], WaveError> {
+        let Ok(samples) = <&[_; QUADRATURE_SAMPLES]>::try_from(samples) else {
+            return lagrange(samples);
+        };
+        let layout = samples.map(|sample| sample.barycentric.map(f64::to_bits));
+        if let Some((_, basis)) = bases.iter().find(|(seen, _)| *seen == layout) {
+            return Ok(*basis);
+        }
+        let basis = lagrange(samples)?;
+        bases.push((layout, basis));
+        Ok(basis)
+    }
+}
+
 /// New element `element`'s samples as the L2 projection of the old
 /// piecewise quadratic over the part of it the old mesh covers on its side:
-/// a block for each old element it overlaps there, or `None` where its
-/// centre lies outside the old mesh or the old mesh covers too little of it.
+/// a block for each old element it overlaps there, pushed onto `blocks`.
+/// `false`, and `blocks` as it was, where its centre lies outside the old
+/// mesh or the old mesh covers too little of it.
 fn projected_blocks(
     bins: &CanonicalSourceBins,
     swept_ground: Option<&SweptGround>,
     (source_mesh, source): (&TriMesh, &CanonicalWaveOperator),
     (target_mesh, target): (&TriMesh, &CanonicalWaveOperator),
-    element: usize,
-    region: Option<crate::RegionId>,
-) -> Result<Option<Vec<CanonicalVectorTransferBlock>>, WaveError> {
+    (element, region): (usize, Option<crate::RegionId>),
+    scratch: &mut ProjectionScratch,
+    blocks: &mut Vec<CanonicalVectorTransferBlock>,
+) -> Result<bool, WaveError> {
     let triangle = target_mesh.triangles[element];
     let corners = triangle
         .vertices
@@ -2937,7 +2985,7 @@ fn projected_blocks(
     let area = polygon_area(&corners);
     let centre = (corners[0] + corners[1] + corners[2]) / 3.0;
     let Some((home, _)) = bins.locate(source_mesh, centre, region) else {
-        return Ok(None);
+        return Ok(false);
     };
     if swept_ground.is_some_and(|ground| {
         ground.across(
@@ -2948,7 +2996,7 @@ fn projected_blocks(
             (centre, &BTreeSet::new()),
         )
     }) {
-        return Ok(None);
+        return Ok(false);
     }
     let lo = Point2::new(
         corners[0].x.min(corners[1].x).min(corners[2].x),
@@ -2958,37 +3006,45 @@ fn projected_blocks(
         corners[0].x.max(corners[1].x).max(corners[2].x),
         corners[0].y.max(corners[1].y).max(corners[2].y),
     );
-    let overlaps = bins
-        .around(lo, hi)
-        .into_iter()
-        .filter_map(|donor| {
-            let donor_triangle = source_mesh.triangles[donor];
-            if region.is_some_and(|region| donor_triangle.region != region) {
-                return None;
-            }
-            let polygon = clipped(
-                corners,
-                donor_triangle
-                    .vertices
-                    .map(|vertex| source_mesh.vertices[vertex].point),
-            );
-            (polygon_area(&polygon) > 0.0).then_some((donor, polygon))
-        })
-        .collect::<Vec<_>>();
+    let ProjectionScratch {
+        bases,
+        donors,
+        points,
+        overlaps,
+        clip: [polygon, input],
+        reached,
+        frontier,
+    } = scratch;
+    bins.around(lo, hi, donors);
+    points.clear();
+    overlaps.clear();
+    for &donor in donors.iter() {
+        let donor_triangle = source_mesh.triangles[donor];
+        if region.is_some_and(|region| donor_triangle.region != region) {
+            continue;
+        }
+        clip(
+            corners,
+            donor_triangle
+                .vertices
+                .map(|vertex| source_mesh.vertices[vertex].point),
+            polygon,
+            input,
+        );
+        if polygon_area(polygon) > 0.0 {
+            overlaps.push((donor, points.len()..points.len() + polygon.len()));
+            points.extend_from_slice(polygon);
+        }
+    }
     // Its own side's: the overlaps reached from the one under its centre
     // through the edges they share. A reflecting wall gives each side its
     // own nodes, so the walk never crosses one, where the other side's
     // elements, across a curve meshed again, overlap it in a sliver.
     let edges = |donor: usize| &source.element_nodes()[donor][3..6];
-    let mut reached = overlaps
-        .iter()
-        .map(|(donor, _)| *donor == home)
-        .collect::<Vec<_>>();
-    let mut frontier = reached
-        .iter()
-        .position(|reached| *reached)
-        .into_iter()
-        .collect::<Vec<_>>();
+    reached.clear();
+    reached.extend(overlaps.iter().map(|(donor, _)| *donor == home));
+    frontier.clear();
+    frontier.extend(reached.iter().position(|reached| *reached));
     while let Some(from) = frontier.pop() {
         for to in 0..overlaps.len() {
             if !reached[to]
@@ -3002,19 +3058,20 @@ fn projected_blocks(
         }
     }
     let own = element_samples(target, element);
-    let basis = lagrange(own)?;
+    let basis = ProjectionScratch::basis(bases, own)?;
     // `mass` and each block's `weights` are the integrals of products of
     // the new element's Lagrange functions with its own and with the old
     // element's, over the overlap, in units of the new element's area. A
     // product is quartic, which the six-point rule takes exactly.
     let mut mass = [[0.0; 6]; 6];
     let mut covered = 0.0;
-    let mut blocks = Vec::new();
-    for ((donor, polygon), _) in overlaps
+    let first = blocks.len();
+    for ((donor, range), _) in overlaps
         .iter()
-        .zip(&reached)
+        .zip(reached.iter())
         .filter(|(_, reached)| **reached)
     {
+        let polygon = &points[range.clone()];
         let donor_triangle = source_mesh.triangles[*donor];
         let theirs = element_samples(source, *donor);
         let donor_basis = if theirs
@@ -3024,7 +3081,7 @@ fn projected_blocks(
         {
             basis
         } else {
-            lagrange(theirs)?
+            ProjectionScratch::basis(bases, theirs)?
         };
         let mut weights = [[0.0; 6]; 6];
         for fan in 1..polygon.len() - 1 {
@@ -3060,14 +3117,12 @@ fn projected_blocks(
         });
     }
     if covered < PROJECTED_COVER {
-        return Ok(None);
+        blocks.truncate(first);
+        return Ok(false);
     }
     // The mass matrix's inverse, column by column.
-    let mut inverse = [[0.0; 6]; 6];
-    for (index, column) in inverse.iter_mut().enumerate() {
-        *column = solve_six(mass, std::array::from_fn(|row| f64::from(row == index)))?;
-    }
-    for block in &mut blocks {
+    let inverse = inverse_six(mass)?;
+    for block in &mut blocks[first..] {
         let integrals = block.weights;
         block.weights = std::array::from_fn(|row| {
             std::array::from_fn(|column| {
@@ -3079,7 +3134,7 @@ fn projected_blocks(
             })
         });
     }
-    Ok(Some(blocks))
+    Ok(true)
 }
 
 fn element_samples(
@@ -3090,14 +3145,22 @@ fn element_samples(
         [element * QUADRATURE_SAMPLES..(element + 1) * QUADRATURE_SAMPLES]
 }
 
-/// `subject` cut to `clipper`, both counter-clockwise; empty, or fewer than
-/// three corners, where they do not overlap.
-fn clipped(subject: [Point2; 3], clipper: [Point2; 3]) -> Vec<Point2> {
-    let mut polygon = subject.to_vec();
+/// `subject` cut to `clipper`, both counter-clockwise, in `polygon`: empty,
+/// or fewer than three corners, where they do not overlap. `input` is the
+/// space each cut reads the last one's corners from.
+fn clip(
+    subject: [Point2; 3],
+    clipper: [Point2; 3],
+    polygon: &mut Vec<Point2>,
+    input: &mut Vec<Point2>,
+) {
+    polygon.clear();
+    polygon.extend_from_slice(&subject);
     for edge in 0..3 {
         let (a, b) = (clipper[edge], clipper[(edge + 1) % 3]);
         let side = |point: Point2| (b - a).cross(point - a);
-        let input = std::mem::take(&mut polygon);
+        std::mem::swap(polygon, input);
+        polygon.clear();
         for (index, &current) in input.iter().enumerate() {
             let previous = input[(index + input.len() - 1) % input.len()];
             let (here, before) = (side(current), side(previous));
@@ -3112,7 +3175,6 @@ fn clipped(subject: [Point2; 3], clipper: [Point2; 3]) -> Vec<Point2> {
             break;
         }
     }
-    polygon
 }
 
 fn polygon_area(polygon: &[Point2]) -> f64 {
@@ -3175,6 +3237,58 @@ fn quadratic_sample_weights_for(
         }
     }
     solve_six(matrix, target)
+}
+
+/// The solutions of `matrix` against the six unit vectors, row `index` the
+/// one against unit vector `index`: [`solve_six`]'s six solves, bit for bit,
+/// with the matrix eliminated once for all of them.
+fn inverse_six(mut matrix: [[f64; 6]; 6]) -> Result<[[f64; 6]; 6], WaveError> {
+    // Column `index` of `right` is unit vector `index`, as the rows move.
+    let mut right: [[f64; 6]; 6] =
+        std::array::from_fn(|row| std::array::from_fn(|index| f64::from(row == index)));
+    for pivot in 0..6 {
+        let best = (pivot..6)
+            .max_by(|left, right_row| {
+                matrix[*left][pivot]
+                    .abs()
+                    .total_cmp(&matrix[*right_row][pivot].abs())
+            })
+            .ok_or(WaveError::InvalidMesh(
+                "the vector reconstruction is singular",
+            ))?;
+        if matrix[best][pivot].abs() <= 1.0e-14 {
+            return Err(WaveError::InvalidMesh(
+                "the vector reconstruction is singular",
+            ));
+        }
+        matrix.swap(pivot, best);
+        right.swap(pivot, best);
+        let pivot_values = matrix[pivot];
+        let pivot_right = right[pivot];
+        for row in pivot + 1..6 {
+            let factor = matrix[row][pivot] / matrix[pivot][pivot];
+            for (column, value) in matrix[row].iter_mut().enumerate().skip(pivot) {
+                *value -= factor * pivot_values[column];
+            }
+            for (value, pivot) in right[row].iter_mut().zip(pivot_right) {
+                *value -= factor * pivot;
+            }
+        }
+    }
+    let mut inverse = [[0.0; 6]; 6];
+    for (index, solution) in inverse.iter_mut().enumerate() {
+        for row in (0..6).rev() {
+            solution[row] = (right[row][index]
+                - (row + 1..6)
+                    .map(|column| matrix[row][column] * solution[column])
+                    .sum::<f64>())
+                / matrix[row][row];
+        }
+        if !solution.iter().all(|value| value.is_finite()) {
+            return Err(WaveError::InvalidState);
+        }
+    }
+    Ok(inverse)
 }
 
 fn solve_six(mut matrix: [[f64; 6]; 6], mut right: [f64; 6]) -> Result<[f64; 6], WaveError> {
@@ -4776,6 +4890,63 @@ mod tests {
             assert!(projection.physical_residual_norm < 1.0e-6 * projection.physical_norm);
             assert!(matrix_error < 1.0e-13, "{matrix_error:e}");
         }
+    }
+
+    /// The projection's mass matrix inverted in one elimination is the six
+    /// solves against the unit vectors to the bit: a mass matrix of a real
+    /// element's overlap, a matrix every pivot of which swaps rows, and one
+    /// whose last pivot is singular, refused as each solve refused it.
+    #[test]
+    fn the_inverse_in_one_elimination_is_the_six_solves_to_the_bit() {
+        let square = mesh(
+            1,
+            &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            &[[0, 1, 2], [0, 2, 3]],
+        );
+        let (_, operator) = compile(&square);
+        let basis = lagrange(element_samples(&operator, 0)).unwrap();
+        let mut mass = [[0.0; 6]; 6];
+        for (at, weight) in crate::wave_quadratic::stiffness_quadrature() {
+            let here = evaluate(&basis, at);
+            for row in 0..6 {
+                for column in 0..6 {
+                    mass[row][column] += 0.8 * weight * here[row] * here[column];
+                }
+            }
+        }
+        // Each column's largest entry lies one row further down.
+        let swapping: [[f64; 6]; 6] = std::array::from_fn(|row| {
+            std::array::from_fn(|column| {
+                let distance = (row + 6 - column) % 6;
+                if distance == 1 {
+                    4.0 + column as f64
+                } else {
+                    0.3 / (1.0 + (row * 6 + column) as f64)
+                }
+            })
+        });
+        for matrix in [mass, swapping] {
+            let inverse = inverse_six(matrix).unwrap();
+            for (index, row) in inverse.iter().enumerate() {
+                let solved =
+                    solve_six(matrix, std::array::from_fn(|at| f64::from(at == index))).unwrap();
+                assert_eq!(
+                    row.map(f64::to_bits),
+                    solved.map(f64::to_bits),
+                    "column {index}"
+                );
+            }
+        }
+        let mut singular = mass;
+        singular[5] = singular[4];
+        assert!(matches!(
+            inverse_six(singular),
+            Err(WaveError::InvalidMesh(_))
+        ));
+        assert!(matches!(
+            solve_six(singular, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            Err(WaveError::InvalidMesh(_))
+        ));
     }
 
     /// The composition carries each source mode's row onto the target trace

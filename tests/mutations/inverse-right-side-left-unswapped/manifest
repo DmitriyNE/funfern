@@ -1,0 +1,4 @@
+about: the one elimination swaps the matrix's rows and not the unit vectors', so it inverts another matrix than the six solves did
+test: cargo test --release -p funfern-core --lib -- canonical_transfer::tests::the_inverse_in_one_elimination_is_the_six_solves_to_the_bit
+expect: column [0-9]
+needs: cpu

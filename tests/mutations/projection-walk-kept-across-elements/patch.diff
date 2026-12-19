@@ -1,0 +1,10 @@
+--- a/crates/funfern-core/src/canonical_transfer.rs
++++ b/crates/funfern-core/src/canonical_transfer.rs
+@@ -3041,7 +3041,6 @@
+     // own nodes, so the walk never crosses one, where the other side's
+     // elements, across a curve meshed again, overlap it in a sliver.
+     let edges = |donor: usize| &source.element_nodes()[donor][3..6];
+-    reached.clear();
+     reached.extend(overlaps.iter().map(|(donor, _)| *donor == home));
+     frontier.clear();
+     frontier.extend(reached.iter().position(|reached| *reached));

@@ -1,0 +1,4 @@
+about: the projection's walk keeps the last element's reached overlaps, so an element reads its overlaps' places in another's list
+test: cargo test --release -p funfern-core --lib -- canonical_transfer::tests::a_rough_field_carried_back_and_forth_never_gains_energy
+expect: round trip [0-9]+:
+needs: cpu

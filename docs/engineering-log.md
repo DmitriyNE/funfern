@@ -36431,3 +36431,54 @@ the device.
   `runLength`, as `neutral-remesh` did for the same reason; a page that
   hangs is still caught at 50 minutes.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH.
+
+## 2026-12-19 — The vector projection keeps its bases and buffers between elements and inverts its mass matrix in one elimination
+
+- **Why.** Profiled natively on the double slit and the plasma mirror,
+  fresh at 0.04, remeshed onto 0.025 (about 88,000 nodes) and edited, the
+  vector projection (`projected_blocks`) took 12.0% of the preparations,
+  the remeshes' "Locating complementary samples" 169 to 171 ms each. Of
+  it, 3.1% of the whole was allocation: the donor list, four `Vec`s for
+  each clipped polygon, the overlaps, the walk's lists and the blocks; 2.0%
+  the new element's Lagrange basis, six 6 × 6 solves for every element
+  though every element's samples sit where the first one's do; 1.7% the
+  mass matrix's inverse, six solves eliminating the same matrix.
+- **Change.**
+  - `ProjectionScratch`, held by the vector transfer's work, keeps the
+    basis of each sample layout met, keyed by the samples' barycentric
+    coordinates bit for bit, and the donor list, the clipped polygons (one
+    list for all of an element's overlaps), the walk's lists and two
+    buffers the clipping alternates between. A projection pushes its blocks
+    straight onto the job's list and takes them back where the old mesh
+    covers too little.
+  - `inverse_six` eliminates the mass matrix once against all six unit
+    vectors, each column's operations those of `solve_six` in their order.
+  - The arithmetic and its order are unchanged.
+- **Found on the way.** With the change, the double slit's "Composing
+  outgoing-history bases" took 109 ms a remesh where it took 81, and 182
+  an edit where it took 133, in every run: the tile kernel
+  `composed_overlaps`, inlined into its step, held its sixteen sums in
+  registers or spilled them by what else the module held (the step's
+  machine code gained thirty stores). Kept out of line
+  (`#[inline(never)]`), it takes 80.5 ms before the change and 80.7 after.
+- **Measured.** Every gallery scene remeshed at 0.7 and at 1.4 times its own
+  edge, 90 vector transfer maps: their Debug text hashes the same before
+  and after (scratch). The study, alternating the builds three rounds, two
+  repeats each, medians: "Locating complementary samples" 171 → 97 ms on
+  both scenes; the double slit's remesh 861 → 770 ms and the plasma
+  mirror's 802 → 722; the edits and the fresh preparations as before.
+- **Tests.** `the_inverse_in_one_elimination_is_the_six_solves_to_the_bit`:
+  a real element's mass matrix and one every pivot of which swaps rows,
+  each column against `solve_six`'s to the bit, and a singular one
+  refused as the solves refuse it.
+- **Mutations**, detected: `projection-walk-kept-across-elements` (by the
+  round trip that never gains energy) and
+  `inverse-right-side-left-unswapped`.
+  `complementary-evaluated-not-projected` and
+  `complementary-projected-for-remeshes-only` are written again against the
+  call's new lines, and still detected.
+- **Next.** The mesher's triangle bookkeeping, 8.6% of the same
+  preparations (`register_triangle` and `unregister_triangle`).
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH, after the
+  first run found the two mutations' patches no longer applied; the device
+  is untouched, so no device suite.

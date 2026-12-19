@@ -1,0 +1,10 @@
+--- a/crates/funfern-core/src/canonical_transfer.rs
++++ b/crates/funfern-core/src/canonical_transfer.rs
+@@ -3262,7 +3262,6 @@
+             ));
+         }
+         matrix.swap(pivot, best);
+-        right.swap(pivot, best);
+         let pivot_values = matrix[pivot];
+         let pivot_right = right[pivot];
+         for row in pivot + 1..6 {
