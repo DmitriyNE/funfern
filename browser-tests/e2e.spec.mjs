@@ -170,6 +170,13 @@ const expectedAdapter =
   process.env.FUNFERN_EXPECT_ADAPTER ??
   (process.env.FUNFERN_WEBGPU === "swiftshader" ? "swiftshader" : "");
 
+// Whether the bundle compiles the app's GPU programs ahead, from the
+// manifest scripts/record-pipelines.mjs ships with it (index.html):
+// FUNFERN_EXPECT_PREWARM=1 fails a page that did not, or whose app made a
+// compute pipeline the manifest lacks, or did not make one it holds.
+// Without it the page's counts are printed only.
+const expectPrewarm = process.env.FUNFERN_EXPECT_PREWARM === "1";
+
 // Seconds past a page's deadline its verdict may take: the driver reads its
 // deadline between frames, and a frame of a batched schedule on CI's
 // SwiftShader outlasted the minute this was until 2026-11-16, so a page past
@@ -266,6 +273,24 @@ for (const fixture of fixtures) {
         expect(adapter.toLowerCase(), `${start}: the page's WebGPU adapter`).toContain(
           expectedAdapter.toLowerCase(),
         );
+      }
+      const [prewarm, pipelines] = await page.evaluate(() => [
+        document.documentElement.getAttribute("data-funfern-prewarm"),
+        document.documentElement.getAttribute("data-funfern-pipelines"),
+      ]);
+      console.log(`  GPU programs compiled ahead: ${prewarm}; the app's: ${pipelines}`);
+      if (expectPrewarm) {
+        expect(prewarm, `${start}: the GPU programs compiled ahead`).toMatch(/^done (\d+)\/\1$/);
+        const counts = /^compute (\d+)\/(\d+) made (\d+) uncovered (\d+); render (\d+)\/(\d+) made \d+ uncovered \d+$/.exec(
+          pipelines ?? "",
+        );
+        expect(counts, `${start}: the pipeline counts, ${pipelines}`).not.toBeNull();
+        const [, computeMatched, computeAhead, computeMade, computeUncovered, renderMatched, renderAhead] =
+          counts.map(Number);
+        expect(computeMade, `${start}: compute pipelines the app made`).toBeGreaterThan(0);
+        expect(computeUncovered, `${start}: the app's compute pipelines the manifest lacks`).toBe(0);
+        expect(computeMatched, `${start}: the manifest's compute pipelines the app made`).toBe(computeAhead);
+        expect(renderMatched, `${start}: the manifest's render pipelines the app made`).toBe(renderAhead);
       }
       const path = await page.evaluate(() => [
         crossOriginIsolated,

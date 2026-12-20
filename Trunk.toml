@@ -11,3 +11,10 @@ disable_address_lookup = true
 headers = { "Cross-Origin-Opener-Policy" = "same-origin", "Cross-Origin-Embedder-Policy" = "require-corp" }
 port = 8080
 open = false
+
+# The shipped module's size, for the page's download progress
+# (scripts/wasm-size.py).
+[[hooks]]
+stage = "post_build"
+command = "python3"
+command_arguments = ["scripts/wasm-size.py"]

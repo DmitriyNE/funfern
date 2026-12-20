@@ -3626,11 +3626,10 @@ Longer-standing work:
   source/material laws.
 - [x] Implement topology-aware solution-driven AMR on immutable mesh plans as
   specified below.
-- [ ] While the browser build loads, the screen dims and everything freezes
+- [x] While the browser build loads, the screen dims and everything freezes
   right before the app starts, at times for a long while (reported
-  2026-12-19, not yet looked at). A lead: every page compiles the app's 91
-  compute pipelines at load, 10.7 s on the M1 Max's GPU (plan.md, "Worth
-  checking sometime").
+  2026-12-19): Chrome compiled the app's pipelines on the thread that draws
+  its window; the page now compiles them ahead (2026-12-20).
 
 ## 2026-09-16 — Slow motion shortens the step instead of skipping frames
 
@@ -36784,5 +36783,101 @@ the device.
   `pack-never-stops` (the pace's unit now its own) rewritten against the
   new code, and detected.
 - **Docs.** architecture.md's readback paragraph.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
+  device changed, so no device suite.
+
+## 2026-12-20 — Chrome compiles the app's GPU programs ahead of it, and the start shows its stages
+
+- **Why.** Reported 2026-12-19: as the browser build loads, the screen dims
+  and everything freezes right before the app starts, about 5 s. Traced in
+  Chrome on the M1 Max, a fresh profile on the live site: the page's main
+  thread was idle; Chrome's GPU process ran one task of 10.72 s on its main
+  thread, 10.26 s of it the app's 92 `createComputePipeline` calls compiled
+  one after another (the Metal libraries 4.3 s, tint's MSL 1.5 s). That
+  thread draws the whole window, so nothing was drawn, the overlay held
+  halfway into its fade over the app: the dim. wgpu 29 makes only the
+  synchronous call and offers no way to the browser's device. Chrome keeps
+  compiled pipelines in the profile's cache: reloads in one profile stalled
+  for nothing, and a first visit with macOS's Metal cache warm for 1.8 s; a
+  first visit, or the first after a deploy that changes shaders, pays it.
+- **Probes**, a scratch page of 24 heavy compute pipelines in Chrome:
+  synchronous, all at once, 3.7 to 4.1 s, frames 3.1 to 3.7 s apart; one a
+  frame no better (3.1 s: Chrome queues them faster than it compiles); one
+  at a time with the queue drained between, frames about 1 s apart;
+  `createComputePipelineAsync`, all at once, 2.0 s, frames 0.3 s apart at
+  the most. Made asynchronously first, synchronous calls of the same
+  content then took 15 to 18 ms on Metal and 5 on SwiftShader on the same
+  device, 37 on another device of the same limits, 1.8 s on one of others.
+- **Change.**
+  - `scripts/record-pipelines.mjs` runs a built bundle in headless
+    Chromium and records the pipelines the app makes as it starts, as the
+    page's own records hold them (each module's WGSL as wgpu wrote it, the
+    bind group and pipeline layouts, each descriptor with its GPU objects
+    as indices, labels aside, and the canvas format), into
+    `pipelines-<hash>.json`, with a `funfern-pipelines` meta and a preload
+    in the bundle's page. CI records the published bundle and the fixtures
+    bundle after building them, on SwiftShader: 93 compute and 4 render
+    pipelines of 15 modules, 525 KiB, in 13 s.
+  - In Chromium a page with the meta holds the device the app asks for
+    until it has compiled every recorded pipeline on that device with
+    `createComputePipelineAsync` and `createRenderPipelineAsync` (a render
+    target of the recorder's canvas format takes this machine's); the app's
+    synchronous calls then come from Chrome's cache. All cores but two at a
+    time, 2 to 8: all 97 queued at once left a cold page still for 2.3 s of
+    their 2.5, Chrome's own drawing (`RasterDecoderImpl::DoEndRasterCHROMIUM`,
+    2.4 s) waiting behind them in the Metal compiler; eight at a time took
+    as long, frames 0.3 s apart at the most; four 3.1 s, two 4.6. The stage
+    is drawn before the first compile is queued. Errors stay in the page's
+    error scopes; five minutes with no compile settled and the app takes
+    the device as it is. Other browsers compile nothing ahead.
+  - Each pipeline the app makes is held to the record by its content:
+    `data-funfern-pipelines` counts the record's the app made and the
+    app's the record lacks, of each kind; `data-funfern-prewarm` says what
+    the page did, and how many the app made before the hold ended.
+  - The overlay's spinner is a list of the start's stages, each with its
+    time and the one under way with a bar: Downloading (the bytes against
+    the module's size, Trunk's initializer, `startup-initializer.mjs`),
+    Starting (ended by the background workers, whose count the app writes,
+    `data-funfern-background-workers`), Opening the GPU, Compiling GPU
+    programs, n of N ("Cached for later visits"), Drawing the first frame;
+    `data-funfern-startup` names the stage. A start that moves on in no
+    way for 30 s, five minutes while compiling (one SwiftShader compile
+    takes 100 s), fails as stuck in that stage, where the page failed 30 s
+    after it loaded; a stop after the start hides the list.
+  - Trunk 0.22 hands its initializer the module's size before wasm-opt,
+    49.0 MB for 31.7, so the bar would end at two thirds: a post-build hook
+    (`scripts/wasm-size.py`, Trunk.toml) writes the shipped size.
+  - The Chromium flags the tests' configuration launches with are
+    `browser-tests/webgpu.mjs`'s, which the recorder shares.
+- **Measured** in Playwright's Chromium on the M1 Max, a fresh profile, its
+  Metal cache cleared before each cold load, served locally:
+  - cold without the record: the overlay gone at 1.3 to 1.5 s, then frames
+    8.5 to 8.6 s apart, the app usable at about 10 s;
+  - cold with it: the overlay gone at 4.3 to 4.7 s, the compile 2.8 to 3.1 s,
+    frames 0.44 s apart at the most, in the module's start as without it,
+    0.27 while compiling; all 93 compute pipelines the app made, and the 4
+    render ones it made first, came from the cache;
+  - warm reloads: 1.0 to 1.4 s without, 1.1 to 1.4 with, the compile 0.05 s.
+  - Left: the field's three render pipelines, made once a field is first
+    drawn, after the record ends (on SwiftShader the synchronous compiles
+    hold the app for minutes past it); they compile as the app makes them,
+    a frame 67 to 104 ms long on a cold start.
+  - Safari: the stages as in Chrome, nothing compiled ahead, the app
+    running at about 1 s.
+  - SwiftShader, Chromium's on the M1 Max: the `cavity` fixture passed in
+    321 s with the record, all 97 compiled ahead, eight at a time, and all
+    93 of the app's compute pipelines among them, and in 483 s without it,
+    with the same result. CI's four-core runners compile two at a time.
+- **Tests.** The e2e spec, with `FUNFERN_EXPECT_PREWARM=1` as CI's cells
+  run it: the record compiled ahead and done before the app made a
+  pipeline, none of the app's compute pipelines missing from it, every one
+  of it made by the app. `startup.spec.mjs` (local): every stage ended, and
+  with a record the same. Two broken pages fail it, by hand: the record
+  never compiled ("waiting") and the device handed over while it compiled
+  ("done 97/97 after the app made 97"). The mutation runner builds no
+  browser bundle, so neither is a mutation.
+- **Found on the way.** Playwright's Chromium on this Mac had lost its
+  framework and aborted at launch; reinstalled.
+- **Docs.** README's static hosting section.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
   device changed, so no device suite.

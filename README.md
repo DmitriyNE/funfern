@@ -299,6 +299,20 @@ For hosting below a URL prefix, specify it explicitly:
 trunk build --release --locked --public-url /funfern/
 ```
 
+The published bundle also carries a record of the GPU pipelines the app makes
+as it starts, which lets Chrome compile them in the background, before the app
+takes its device, rather than one by one on the thread that draws its window.
+On a cold cache that froze the whole browser for about ten seconds right after
+the app's first frame. CI records it after the build; to do it by hand:
+
+```sh
+npm ci
+npx playwright install chromium
+node scripts/record-pipelines.mjs dist --prefix /funfern/
+```
+
+A bundle without the record starts as before.
+
 Pushes to `main` are checked and automatically deployed through GitHub Actions.
 
 ## Development

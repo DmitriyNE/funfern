@@ -126,6 +126,25 @@ test("WebGPU app starts, advances, and resizes its render target", async ({ page
     })
     .toBe(true);
 
+  // The overlay's stages all ended, and the app has the page.
+  const root = page.locator("html");
+  await expect(root).toHaveAttribute("data-funfern-startup", "running", { timeout: 60_000 });
+  const stages = await page.evaluate(() =>
+    Object.entries(window.funfernStartup.state).map(([id, stage]) => [id, stage.status]),
+  );
+  for (const [id, status] of stages) {
+    expect(["done", "skipped"], `the start's ${id} stage`).toContain(status);
+  }
+  // A bundle that carries a record of the app's pipelines
+  // (scripts/record-pipelines.mjs) compiled them ahead of it in Chromium,
+  // every compute pipeline the app then made among them.
+  if ((await page.locator('meta[name="funfern-pipelines"]').count()) > 0) {
+    await expect(root).toHaveAttribute("data-funfern-prewarm", /^done (\d+)\/\1$/);
+    expect(await root.getAttribute("data-funfern-pipelines")).toMatch(
+      /^compute (\d+)\/\1 made \1 uncovered 0; render (\d+)\/\2 /,
+    );
+  }
+
   // Pipeline creation can trail the first rendered frame on slower CI runners.
   await page.waitForTimeout(7_500);
   expect(fatalMessages, fatalMessages.join("\n\n")).toEqual([]);

@@ -115,6 +115,377 @@
     })();
   </script>
   <!--
+    Startup progress, and the GPU programs compiled ahead of the app.
+
+    The overlay below lists the start's stages, each with its time, and a bar
+    for the one under way where its progress can be counted; the page marks
+    the stage on its root element as `data-funfern-startup`. A start that
+    makes no progress for 30 s is told as stuck in the stage it stopped in;
+    compiling, five minutes, as one compile alone took 100 s on CI's
+    SwiftShader.
+
+    Chrome compiles a pipeline the app makes with WebGPU's synchronous
+    `createComputePipeline`, the only call wgpu makes, on its GPU process's
+    main thread, which also draws the whole window: on a cold cache the app's
+    92 compute pipelines froze the browser for 10.7 s on the M1 Max right
+    after the app's first frame (2026-12-20). `createComputePipelineAsync`
+    compiles them on worker threads, in parallel, the page drawing on. So a
+    bundle that carries a manifest of the app's pipelines (a
+    `funfern-pipelines` meta, which scripts/record-pipelines.mjs writes with
+    the manifest) holds the device the app asks for until the page has
+    compiled every pipeline of the manifest on it asynchronously; the app's
+    own synchronous calls, of the same content, then come from Chrome's
+    cache. Only Chromium is warmed: elsewhere a warmed pipeline may not be the
+    one the app's call gets, and would be compiled twice. Each pipeline the
+    app makes is held to the manifest by its content, the counts written as
+    `data-funfern-pipelines`; `data-funfern-prewarm` says what the page did.
+    The same records, when `funfernRecordPipelines` is set before the page
+    runs, are the manifest the recorder writes.
+  -->
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var now = function () { return performance.now(); };
+
+      // ---- The start's stages ------------------------------------------
+      var STAGES = [
+        { id: 'download', doing: 'Downloading', done: 'Downloaded' },
+        { id: 'start', doing: 'Starting', done: 'Started' },
+        { id: 'gpu', doing: 'Opening the GPU', done: 'Opened the GPU' },
+        { id: 'compile', doing: 'Compiling GPU programs', done: 'Compiled GPU programs', hint: 'Cached for later visits', patience: 300000 },
+        { id: 'frame', doing: 'Drawing the first frame', done: 'Drew the first frame' },
+      ];
+      var state = {};
+      STAGES.forEach(function (stage) {
+        state[stage.id] = { status: 'pending', started: 0, ended: 0, current: 0, total: 0, detail: '' };
+      });
+      var lastProgress = now();
+      var listeners = [];
+      var changed = function () {
+        lastProgress = now();
+        listeners.forEach(function (listener) { listener(); });
+      };
+      var current = function () {
+        for (var i = 0; i < STAGES.length; i++) {
+          if (state[STAGES[i].id].status === 'current') return STAGES[i];
+        }
+        return null;
+      };
+      var startup = {
+        stages: STAGES,
+        state: state,
+        current: current,
+        sinceProgress: function () { return now() - lastProgress; },
+        onChange: function (listener) { listeners.push(listener); },
+        // Starts `id`, finishing every earlier stage still open: a stage's
+        // end is not always seen, and the next one's start says it is over.
+        begin: function (id) {
+          var s = state[id];
+          if (!s || s.status !== 'pending') return;
+          for (var i = 0; i < STAGES.length && STAGES[i].id !== id; i++) {
+            var earlier = state[STAGES[i].id];
+            if (earlier.status === 'current') startup.finish(STAGES[i].id);
+            else if (earlier.status === 'pending') earlier.status = 'skipped';
+          }
+          s.status = 'current';
+          s.started = now();
+          root.setAttribute('data-funfern-startup', id);
+          changed();
+        },
+        progress: function (id, value, total) {
+          var s = state[id];
+          if (!s) return;
+          if (s.status === 'pending') startup.begin(id);
+          if (s.status !== 'current') return;
+          s.current = value;
+          s.total = total || 0;
+          changed();
+        },
+        finish: function (id, detail) {
+          var s = state[id];
+          if (!s || s.status === 'done' || s.status === 'skipped') return;
+          if (s.status === 'pending') startup.begin(id);
+          s.status = 'done';
+          s.ended = now();
+          if (detail !== undefined) s.detail = detail;
+          changed();
+        },
+      };
+      window.funfernStartup = startup;
+      // The module starts downloading with the page, from Trunk's preload.
+      startup.begin('download');
+
+      // ---- The GPU: the device held while its programs compile -----------
+      if (!window.GPUAdapter || !navigator.gpu) return;
+      var meta = document.querySelector('meta[name="funfern-pipelines"]');
+      var brands = (navigator.userAgentData && navigator.userAgentData.brands) || [];
+      var chromium = brands.some(function (b) { return b.brand === 'Chromium'; });
+      var recording = window.funfernRecordPipelines === true;
+      var manifest = meta && chromium && !recording
+        ? fetch(meta.content).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+        : Promise.resolve(null);
+      root.setAttribute('data-funfern-prewarm', meta && chromium && !recording ? 'waiting' : 'off');
+
+      // A descriptor as data: GPU objects by the content the page saw them
+      // made of, keys sorted, labels left out (they do not change a program).
+      var contentOf = new WeakMap();
+      var canonical = function (value) {
+        if (value === null || typeof value !== 'object') return value;
+        var known = contentOf.get(value);
+        if (known !== undefined) return known;
+        if (Array.isArray(value)) return value.map(canonical);
+        var out = {};
+        Object.keys(value).sort().forEach(function (key) {
+          if (key !== 'label' && value[key] !== undefined) out[key] = canonical(value[key]);
+        });
+        return out;
+      };
+      var keyOf = function (descriptor) { return JSON.stringify(canonical(descriptor)); };
+
+      var P = GPUDevice.prototype;
+      var original = {
+        createShaderModule: P.createShaderModule,
+        createBindGroupLayout: P.createBindGroupLayout,
+        createPipelineLayout: P.createPipelineLayout,
+        createComputePipeline: P.createComputePipeline,
+        createRenderPipeline: P.createRenderPipeline,
+      };
+      // The app's calls: each object's content, and each pipeline's key.
+      // Modules are known by their source's index among the sources seen,
+      // so a key holds a number rather than a shader.
+      var sources = new Map();
+      var record = {
+        build: '', canvasFormat: navigator.gpu.getPreferredCanvasFormat(),
+        modules: [], bindGroupLayouts: [], pipelineLayouts: [], compute: [], render: [],
+      };
+      if (recording) window.funfernPipelineRecord = record;
+      var bglIndex = new Map();
+      var layoutIndex = new Map();
+      // Of each kind: the manifest's pipelines, and of those the app made;
+      // the app's calls, and those the manifest lacks.
+      var expected = { compute: new Set(), render: new Set() };
+      var counts = {
+        compute: { matched: new Set(), made: 0, uncovered: 0 },
+        render: { matched: new Set(), made: 0, uncovered: 0 },
+      };
+      var countsChanged = function () {
+        root.setAttribute('data-funfern-pipelines', ['compute', 'render'].map(function (kind) {
+          var c = counts[kind];
+          return kind + ' ' + c.matched.size + '/' + expected[kind].size + ' made ' + c.made + ' uncovered ' + c.uncovered;
+        }).join('; '));
+      };
+      var sourceIndex = function (code) {
+        if (!sources.has(code)) {
+          sources.set(code, sources.size);
+          record.modules.push(code);
+        }
+        return sources.get(code);
+      };
+      var noteModule = function (module, code) { contentOf.set(module, { module: sourceIndex(code) }); };
+      var noteBindGroupLayout = function (layout, descriptor) {
+        var key = keyOf(descriptor);
+        if (!bglIndex.has(key)) {
+          bglIndex.set(key, record.bindGroupLayouts.length);
+          record.bindGroupLayouts.push(JSON.parse(key));
+        }
+        contentOf.set(layout, { bindGroupLayout: bglIndex.get(key) });
+      };
+      var notePipelineLayout = function (layout, descriptor) {
+        var groups = JSON.stringify(canonical(descriptor.bindGroupLayouts));
+        if (!layoutIndex.has(groups)) {
+          layoutIndex.set(groups, record.pipelineLayouts.length);
+          record.pipelineLayouts.push(JSON.parse(groups).map(function (g) { return g.bindGroupLayout; }));
+        }
+        contentOf.set(layout, { pipelineLayout: layoutIndex.get(groups) });
+      };
+      var watching = (meta && chromium) || recording;
+      if (watching) {
+        P.createShaderModule = function (descriptor) {
+          var module = original.createShaderModule.call(this, descriptor);
+          noteModule(module, descriptor.code);
+          return module;
+        };
+        P.createBindGroupLayout = function (descriptor) {
+          var layout = original.createBindGroupLayout.call(this, descriptor);
+          noteBindGroupLayout(layout, descriptor);
+          return layout;
+        };
+        P.createPipelineLayout = function (descriptor) {
+          var layout = original.createPipelineLayout.call(this, descriptor);
+          notePipelineLayout(layout, descriptor);
+          return layout;
+        };
+        ['compute', 'render'].forEach(function (kind) {
+          var name = kind === 'compute' ? 'createComputePipeline' : 'createRenderPipeline';
+          P[name] = function (descriptor) {
+            var key = keyOf(descriptor);
+            if (recording) record[kind].push(JSON.parse(key));
+            var c = counts[kind];
+            c.made += 1;
+            if (expected[kind].has(key)) c.matched.add(key);
+            else c.uncovered += 1;
+            countsChanged();
+            return original[name].call(this, descriptor);
+          };
+        });
+      }
+
+      // The manifest's objects, made on the app's device; a pipeline of
+      // another machine's canvas format takes this one's.
+      var revive = function (value, objects) {
+        if (value === null || typeof value !== 'object') return value;
+        if (Array.isArray(value)) return value.map(function (v) { return revive(v, objects); });
+        if (typeof value.module === 'number' && Object.keys(value).length === 1) return objects.modules[value.module];
+        if (typeof value.pipelineLayout === 'number' && Object.keys(value).length === 1) return objects.layouts[value.pipelineLayout];
+        var out = {};
+        Object.keys(value).forEach(function (key) { out[key] = revive(value[key], objects); });
+        return out;
+      };
+      var warm = function (device, m) {
+        var kinds = ['compute', 'render'];
+        m.render = m.render || [];
+        var total = m.compute.length + m.render.length;
+        var settled = 0, compiled = 0;
+        var preferred = navigator.gpu.getPreferredCanvasFormat();
+        var retarget = function (descriptor) {
+          var fragment = descriptor.fragment;
+          if (fragment && fragment.targets) {
+            fragment.targets.forEach(function (target) {
+              if (target && target.format === m.canvasFormat) target.format = preferred;
+            });
+          }
+          return descriptor;
+        };
+        startup.progress('compile', 0, total);
+        root.setAttribute('data-funfern-prewarm', 'compiling');
+        // Kept until the page goes: the app's pipelines are the same objects.
+        var kept = window.funfernWarmPipelines = [];
+        // A few compiles at a time. Chrome compiles its own shaders for
+        // drawing the page through the same Metal compiler, behind every
+        // compile queued before them: with all 97 queued at once a cold
+        // start's page stood still 2.3 s of their 2.5 on the M1 Max; eight at
+        // a time took as long and the page drew on, its frames 0.3 s apart at
+        // the most, four 3.1 s, two 4.6 (2026-12-20). All cores but two, two
+        // to eight; `funfernPrewarmConcurrency`, set before the page runs,
+        // overrides it for a measurement.
+        var cores = navigator.hardwareConcurrency || 4;
+        var limit = window.funfernPrewarmConcurrency || Math.min(8, Math.max(2, cores - 2));
+        var waiting = [];
+        var running = 0;
+        var pump = function () {
+          while (running < limit && waiting.length) {
+            running += 1;
+            waiting.shift()().then(function () { running -= 1; pump(); });
+          }
+        };
+        device.pushErrorScope('out-of-memory');
+        device.pushErrorScope('internal');
+        device.pushErrorScope('validation');
+        var jobs = [];
+        try {
+          var objects = { modules: [], layouts: [] };
+          m.modules.forEach(function (code) {
+            var module = original.createShaderModule.call(device, { code: code });
+            noteModule(module, code);
+            objects.modules.push(module);
+          });
+          var groups = m.bindGroupLayouts.map(function (descriptor) {
+            var layout = original.createBindGroupLayout.call(device, descriptor);
+            noteBindGroupLayout(layout, descriptor);
+            return layout;
+          });
+          m.pipelineLayouts.forEach(function (ids) {
+            var descriptor = { bindGroupLayouts: ids.map(function (i) { return groups[i]; }) };
+            var layout = original.createPipelineLayout.call(device, descriptor);
+            notePipelineLayout(layout, descriptor);
+            objects.layouts.push(layout);
+          });
+          kinds.forEach(function (kind) {
+            m[kind].forEach(function (data) {
+              var descriptor = revive(data, objects);
+              if (kind === 'render') descriptor = retarget(descriptor);
+              expected[kind].add(keyOf(descriptor));
+              jobs.push(new Promise(function (resolve) {
+                waiting.push(function () {
+                  var job = kind === 'compute'
+                    ? device.createComputePipelineAsync(descriptor)
+                    : device.createRenderPipelineAsync(descriptor);
+                  return job.then(function (pipeline) { kept.push(pipeline); compiled += 1; }, function () {}).then(function () {
+                    settled += 1;
+                    startup.progress('compile', settled, total);
+                    resolve();
+                  });
+                });
+              }));
+            });
+          });
+        } catch (e) {
+          console.warn('funfern: the GPU programs could not be compiled ahead (' + e + '); the app compiles them itself');
+        }
+        // The stage is drawn before the first compile is queued, so that
+        // whatever the page's drawing needs compiles ahead of them.
+        var drawn = new Promise(function (resolve) {
+          setTimeout(resolve, 200);
+          requestAnimationFrame(function () { requestAnimationFrame(resolve); });
+        });
+        drawn.then(pump);
+        var scopes = Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()])
+          .then(function (errors) {
+            errors.forEach(function (error) {
+              if (error) console.warn('funfern: compiling the GPU programs ahead: ' + error.message);
+            });
+          }, function () {});
+        // A compile that never settles must not hold the app for ever: five
+        // minutes with none settled and the app takes the device as it is.
+        return new Promise(function (resolve) {
+          var last = settled;
+          var lastAt = now();
+          var watch = setInterval(function () {
+            if (settled !== last) { last = settled; lastAt = now(); return; }
+            if (now() - lastAt > 300000) { clearInterval(watch); resolve('timed out'); }
+          }, 1000);
+          Promise.all(jobs.concat([scopes])).then(function () { clearInterval(watch); resolve('done'); });
+        }).then(function (how) {
+          // The app is still waiting for its device: a pipeline it made
+          // already was compiled as before, and says the hold failed.
+          var early = counts.compute.made + counts.render.made;
+          root.setAttribute('data-funfern-prewarm', how + ' ' + compiled + '/' + total +
+            (early ? ' after the app made ' + early : ''));
+          startup.finish('compile', compiled + ' GPU programs');
+        });
+      };
+
+      var requestAdapter = GPU.prototype.requestAdapter;
+      GPU.prototype.requestAdapter = function () {
+        startup.begin('gpu');
+        return requestAdapter.apply(this, arguments);
+      };
+      var requestDevice = GPUAdapter.prototype.requestDevice;
+      var first = true;
+      GPUAdapter.prototype.requestDevice = function () {
+        var request = requestDevice.apply(this, arguments);
+        if (!first) return request;
+        first = false;
+        startup.begin('gpu');
+        return request.then(function (device) {
+          startup.finish('gpu');
+          return manifest.then(function (m) {
+            if (!m || !Array.isArray(m.compute)) {
+              if (root.getAttribute('data-funfern-prewarm') === 'waiting') root.setAttribute('data-funfern-prewarm', 'off');
+              return;
+            }
+            return warm(device, m);
+          }).catch(function (e) {
+            console.warn('funfern: the GPU programs could not be compiled ahead (' + e + ')');
+          }).then(function () {
+            startup.begin('frame');
+            return device;
+          });
+        });
+      };
+    })();
+  </script>
+  <!--
     Whether the main thread sees a worker's growth of a shared memory. iOS
     Safari 26.2 does not for memory.fill and memory.copy: from WebKit bug 298743
     (September 2025) each thread checks them against its own cached size, which
@@ -200,7 +571,7 @@
   </script>
   <link data-trunk rel="copy-file" href="coi-serviceworker.js">
   <link data-trunk rel="copy-file" href="assets/logo.svg">
-  <link data-trunk rel="rust" href="crates/funfern-app/Cargo.toml" data-bin="funfern-app">
+  <link data-trunk rel="rust" href="crates/funfern-app/Cargo.toml" data-bin="funfern-app" data-initializer="startup-initializer.mjs">
   <style>
     html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; background: #111820; color: #d8e4ee; font: 16px system-ui; }
     canvas { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
@@ -219,34 +590,54 @@
     }
     #startup img { width: min(60vw, 460px); height: auto; }
     #startup p { margin: 0; max-width: 46ch; text-align: center; color: #93a7b8; font-size: 14px; line-height: 1.5; }
-    #startup-bar { width: min(60vw, 460px); height: 3px; border-radius: 2px; background: #1e2a36; overflow: hidden; }
-    #startup-bar div { width: 30%; height: 100%; border-radius: 2px; background: linear-gradient(90deg, transparent, #4f9ed6, transparent); animation: startup-sweep 1.5s ease-in-out infinite; }
+    #startup p:empty { display: none; }
+    #startup-steps { list-style: none; margin: 0; padding: 0; width: min(80vw, 400px); display: grid; gap: 10px; font-size: 14px; color: #93a7b8; }
+    #startup-steps li { display: grid; grid-template-columns: 1.4em 1fr auto; column-gap: 6px; align-items: baseline; }
+    #startup-steps li[hidden] { display: none; }
+    #startup-steps li.pending { opacity: .4; }
+    #startup-steps li.current { color: #d8e4ee; }
+    #startup-steps li.done .mark { color: #4f9ed6; }
+    #startup-steps .time { font-variant-numeric: tabular-nums; color: #6d8294; }
+    #startup-steps .bar { grid-column: 2 / 4; height: 3px; margin-top: 7px; border-radius: 2px; background: #1e2a36; overflow: hidden; }
+    #startup-steps .bar[hidden], #startup-steps .hint[hidden] { display: none; }
+    #startup-steps .bar div { width: 0; height: 100%; border-radius: 2px; background: #4f9ed6; transition: width .2s ease; }
+    #startup-steps .bar.indeterminate div { width: 30%; background: linear-gradient(90deg, transparent, #4f9ed6, transparent); animation: startup-sweep 1.5s ease-in-out infinite; }
+    #startup-steps .hint { grid-column: 2 / 4; margin-top: 4px; font-size: 12px; color: #6d8294; }
     @keyframes startup-sweep { from { transform: translateX(-120%); } to { transform: translateX(440%); } }
-    #startup.failed #startup-bar { visibility: hidden; }
+    #startup.failed li.current .mark { color: #e6a8a8; }
     #startup.failed p { color: #e6a8a8; }
-    @media (prefers-reduced-motion: reduce) { #startup-bar div { animation: none; width: 100%; opacity: .45; } }
+    .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    @media (prefers-reduced-motion: reduce) { #startup-steps .bar.indeterminate div { animation: none; width: 100%; opacity: .45; } #startup-steps .bar div { transition: none; } }
   </style>
 </head>
 <body>
   <canvas id="funfern" tabindex="0" aria-label="Spline geometry editor"></canvas>
-  <div id="startup" role="status" aria-live="polite">
+  <div id="startup">
     <img src="logo.svg" alt="funfern">
-    <div id="startup-bar"><div></div></div>
-    <p id="startup-status">Starting funfern… WebGPU is required.</p>
+    <ol id="startup-steps" aria-label="Starting funfern"></ol>
+    <p id="startup-status" role="status" aria-live="polite"></p>
+    <p id="startup-announce" class="visually-hidden" aria-live="polite"></p>
   </div>
   <script>
     const startup = document.getElementById('startup');
     const statusLine = document.getElementById('startup-status');
+    const steps = document.getElementById('startup-steps');
+    const announce = document.getElementById('startup-announce');
+    const progress = window.funfernStartup;
     let failed = false;
     const running = () => !failed && !startup.hidden;
     // The app hides this once it runs, so an error that finds it hidden stopped
-    // a running app rather than its start. A wasm trap there is most often an
-    // allocation the memory could no longer grow for.
+    // a running app rather than its start, and the start's steps are no news.
+    // A wasm trap there is most often an allocation the memory could no
+    // longer grow for.
     const fail = detail => {
       const started = !failed && startup.hidden;
       failed = true;
       startup.hidden = false;
       startup.classList.add('failed');
+      if (started) steps.hidden = true;
+      else render();
+      document.documentElement.setAttribute('data-funfern-startup', started ? 'stopped' : 'failed');
       statusLine.textContent = started
         ? 'funfern stopped' + (/unreachable/.test(detail) ? ', most likely out of memory' : '') + '. Reload the page to start again. ' + detail
         : 'Unable to start WebGPU. Use a WebGPU-capable browser with hardware acceleration on, over HTTPS or localhost. ' + detail;
@@ -262,13 +653,94 @@
       if (startup.hidden) {
         failed = false;
         startup.classList.remove('failed');
+        progress.finish('frame');
+        document.documentElement.setAttribute('data-funfern-startup', 'running');
       }
     }).observe(startup, { attributes: true, attributeFilter: ['hidden'] });
+
+    // The start's steps, each with its time, and a bar for the one under way.
+    const rows = new Map(progress.stages.map(stage => {
+      const row = document.createElement('li');
+      row.innerHTML = '<span class="mark" aria-hidden="true"></span><span class="label"></span>' +
+        '<span class="time"></span><div class="bar" hidden><div></div></div><span class="hint" hidden></span>';
+      steps.append(row);
+      return [stage.id, row];
+    }));
+    const seconds = ms => (ms / 1000).toFixed(1) + ' s';
+    const megabytes = bytes => (bytes / 1e6).toFixed(1);
+    const labelOf = (stage, s) => {
+      if (stage.id === 'download' && s.total > 0) {
+        return s.status === 'done' ? `Downloaded ${megabytes(s.total)} MB`
+          : `Downloading ${megabytes(s.current)} of ${megabytes(s.total)} MB`;
+      }
+      if (stage.id === 'compile' && s.total > 0 && s.status === 'current') {
+        return `Compiling GPU programs, ${s.current} of ${s.total}`;
+      }
+      if (s.status === 'done' && s.detail) return stage.id === 'compile' ? `Compiled ${s.detail}` : `${stage.done} ${s.detail}`;
+      return s.status === 'done' ? stage.done : stage.doing;
+    };
+    let announced = null;
+    function render() {
+      const at = performance.now();
+      for (const stage of progress.stages) {
+        const s = progress.state[stage.id];
+        const row = rows.get(stage.id);
+        row.className = s.status;
+        row.hidden = s.status === 'skipped';
+        row.querySelector('.mark').textContent =
+          { pending: '○', current: failed ? '✕' : '●', done: '✓', skipped: '' }[s.status];
+        row.querySelector('.label').textContent = labelOf(stage, s);
+        row.querySelector('.time').textContent = s.status === 'done' ? seconds(s.ended - s.started)
+          : s.status === 'current' ? seconds(at - s.started) : '';
+        const bar = row.querySelector('.bar');
+        bar.hidden = s.status !== 'current' || failed;
+        bar.classList.toggle('indeterminate', !(s.total > 0));
+        bar.firstElementChild.style.width = s.total > 0 ? `${100 * Math.min(1, s.current / s.total)}%` : '';
+        const hint = row.querySelector('.hint');
+        hint.textContent = s.status === 'current' && stage.hint ? stage.hint : '';
+        hint.hidden = !hint.textContent;
+      }
+      const stage = progress.current();
+      if (stage && stage !== announced) {
+        announced = stage;
+        announce.textContent = stage.doing;
+      }
+    }
+    progress.onChange(render);
+    render();
+
+    // The pool's workers, whose count the app writes once it has started
+    // them or found it cannot, end the start; a build without the pool ends
+    // it when it asks for the GPU.
+    const root = document.documentElement;
+    new MutationObserver(() => {
+      const count = root.getAttribute('data-funfern-background-workers');
+      if (count === null) return;
+      progress.finish('start', Number(count) > 0
+        ? `with ${count} background worker${count === '1' ? '' : 's'}` : 'without background workers');
+    }).observe(root, { attributes: true, attributeFilter: ['data-funfern-background-workers'] });
+    // Trunk's loader says when the module is in and running, where its
+    // initializer did not (startup-initializer.mjs).
+    addEventListener('TrunkApplicationStarted', () => progress.begin('start'));
+
     if (!navigator.gpu) fail('This browser does not expose navigator.gpu.');
     addEventListener('error', e => fail(e.message));
     addEventListener('unhandledrejection', e => fail(String(e.reason)));
-    setTimeout(() => { if (running()) statusLine.textContent = 'Loading the simulation module. The first visit downloads it in full; later ones come from the browser cache.'; }, 6000);
-    setTimeout(() => { if (running()) fail('GPU initialization has not completed. Check the browser console for details.'); }, 30000);
+    // A start that has moved on in no way for 30 s, five minutes while the
+    // GPU programs compile, is stuck where it stands.
+    const watch = setInterval(() => {
+      if (startup.hidden) {
+        clearInterval(watch);
+        return;
+      }
+      if (!running()) return;
+      render();
+      const stage = progress.current();
+      const patience = (stage && stage.patience) || 30000;
+      if (progress.sinceProgress() > patience) {
+        fail(`The start has not moved on for ${patience / 1000} s while ${stage ? stage.doing.toLowerCase() : 'starting'}. Check the browser console for details.`);
+      }
+    }, 250);
   </script>
 </body>
 </html>

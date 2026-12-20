@@ -249,6 +249,12 @@ pub fn browser_main(build: Build) {
             .await
             .is_ok();
         ui::set_browser_background_pool_ready(worker_ready);
+        // The page's startup progress reads the count as the preparation
+        // worker's status turns, so it goes first.
+        set_browser_worker_status(
+            "data-funfern-background-workers",
+            &if worker_ready { BACKGROUND_WORKERS } else { 0 }.to_string(),
+        );
         set_browser_preparation_worker_status(if worker_ready { "ready" } else { "unavailable" });
         set_browser_amr_worker_status(if worker_ready { "ready" } else { "unavailable" });
         run_app(build);
