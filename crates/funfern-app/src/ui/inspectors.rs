@@ -390,15 +390,11 @@ impl Playground {
             };
             if inactive > 0 {
                 ui.colored_label(GOLD, badge(inactive, "Inactive", "inactive"))
-                    .on_hover_text(
-                        "Excluded on both sides, so nothing here reaches the simulation",
-                    );
+                    .on_hover_text("No material on either side");
             }
             if walled > 0 {
                 ui.colored_label(GOLD, badge(walled, "Walled", "walled"))
-                    .on_hover_text(
-                        "Transmit meets an excluded face here, so the span reflects until the far side carries a material",
-                    );
+                    .on_hover_text("No material on the far side yet: it reflects");
             }
         }
         if !curve_spans.is_empty() {

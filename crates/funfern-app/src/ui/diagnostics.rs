@@ -650,7 +650,6 @@ impl Playground {
                 } else {
                     ui.label("Idle");
                 }
-                ui.small("The committed field keeps running until a candidate is acknowledged.");
                 match &self.handoff.last {
                     Some(record) => {
                         ui.small(format!(
@@ -751,17 +750,11 @@ impl Playground {
                             ui.small(time_step_bound_line(
                                 temporal.time_step_bound(),
                                 self.editor.document.model.accepted.physics,
-                            ))
-                            .on_hover_text(
-                                "The stability ceiling covers every coefficient the medium can \
-                                 reach: each drive's lowest phase, each Switch state and every \
-                                 admitted field amplitude. A self-focusing law only slows the \
-                                 wave, so it never lowers it.",
-                            );
+                            ));
                         }
                     }
                     None => {
-                        ui.small("Waiting for an accepted mesh and wave operator.");
+                        ui.small("Waiting for a mesh");
                     }
                 }
                 let withheld =

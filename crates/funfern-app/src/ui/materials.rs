@@ -507,11 +507,7 @@ impl Playground {
             let mut advanced = self.material_advanced(material.id);
             if ui
                 .checkbox(&mut advanced, "Advanced view")
-                .on_hover_text(
-                    "Show this material's every law slot, its loss channels and its \
-                     effective law in numbers, instead of the medium's named values. \
-                     Turning it off changes only what is shown.",
-                )
+                .on_hover_text("Show every law and loss channel")
                 .changed()
             {
                 self.set_material_advanced(material.id, advanced);
@@ -731,12 +727,8 @@ impl Playground {
                             && let Some(line) =
                                 nonlinear_strength_line(&material, &strength, physics, row)
                         {
-                            ui.small(line).on_hover_text(
-                                "The largest change of this coefficient anywhere in the \
-                                 material, from the latest field: for Kerr it is χ|u|². A few \
-                                 percent is nearly linear; self-focusing and harmonics become \
-                                 plain towards 100%.",
-                            );
+                            ui.small(line)
+                                .on_hover_text("Largest change of this coefficient right now");
                         }
                     });
             }
@@ -835,11 +827,7 @@ impl Playground {
                     let label = switch_label(heading);
                     if ui
                         .add_enabled(state.is_some(), egui::Button::new(label))
-                        .on_hover_text(
-                            "Ramp this material to its alternate law, or back, over the \
-                             Switch ramp. Hotkey S. It acts on the running medium and is \
-                             not an edit.",
-                        )
+                        .on_hover_text("Switch to the alternate law and back (S)")
                         .on_disabled_hover_text("Runs once the medium is running")
                         .clicked()
                     {
@@ -1280,7 +1268,7 @@ impl Playground {
             });
         });
         if matched.is_none() {
-            ui.small("Composed by hand: its laws are edited in Advanced.");
+            ui.small("Custom laws: edit them in Advanced");
         }
         if let Some(preset) = chosen {
             match apply_medium_preset(preset, material, physics) {

@@ -36881,3 +36881,45 @@ the device.
 - **Docs.** README's static hosting section.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
   device changed, so no device suite.
+
+## 2026-12-20 — The UI's explanatory small print cut or said plainly
+
+- **Why.** The user found barely comprehensible prose under the source
+  editor, in pulse mode and out ("An acceleration: the solver integrates
+  it into the field rate the source drives…", "…as authored"), the units
+  note 9d3ae8a put under every signal editor and UI-28 of the 2026-10-20
+  review leaned on. It described the solver's internals rather than
+  helping; such notes had gathered across the UI.
+- **Signal editor.** The units note is gone in all five uses (a source or
+  flux, continuous or pulsed, and a pinned field), and so is the material
+  drive's note under its pulse timing. The one trap the note stood for
+  stays closed by the controls: a continuous source's or flux's Offset is
+  a rate the solver integrates without bound, so the editor no longer
+  offers it there, unless a document already holds one; the switch to
+  continuous still drops a pulse's offset.
+- **Sweep.** Every sentence the UI shows was listed (string literals
+  handed to egui's text calls, and the constants and functions that build
+  hover texts; the e2e drivers' report lines aside) and 44 cut or said
+  plainly, the user choosing: under the material editor the grid
+  viscosity's formula, "does not run; it is kept as authored" (now "Not
+  simulated", "The linear term is not simulated", "Not simulated with
+  Divide: …"), "Reciprocal stiffness s₀ cannot be formed from this k₀"
+  ("Needs a non-zero k₀"), "Composed by hand…"; the pulse window's notes;
+  the grid filter's refusal ("Not available for this scene") and its
+  essay of a hover; the forced-wave floor ("At the smallest element; the
+  forcing wants 0.012"); the diagnostics panel's sentences (its numbers
+  stay); and hover texts on the arrows, speed, accuracy, element sizes,
+  χ, the amplitude bounds, the loss rows, Advanced, Switch, span badges,
+  probes, the far-field recorder and the spectrum and transfer readouts.
+  The stored energy's hover stays, and "Mesh-scale trim" reads, in the
+  user's words, "Clears grid-scale field noise. Causes small damping of the
+  resolved modes too". Readouts, legends, drag hints, the formula
+  reference, gallery descriptions and notices stay.
+- **Test.** `an_offset_is_offered_only_where_it_is_a_level`: no Offset on a
+  continuous source or flux, one on a pulse and a pinned field, and on a
+  continuous source whose document holds one.
+  `what_changes_while_running_keeps_the_panel_still` reads the floor row by
+  its new words.
+- **Mutation**, detected: `offset-offered-on-an-integrated-signal`.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
+  device changed, so no device suite.

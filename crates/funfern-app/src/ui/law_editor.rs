@@ -45,7 +45,7 @@ pub(super) fn reciprocal_stiffness_editor(
     formulas: &mut FormulaEdits,
 ) {
     let Ok(shown) = material.stiffness.reciprocal() else {
-        ui.small("Reciprocal stiffness s₀ cannot be formed from this k₀");
+        ui.small("Needs a non-zero k₀");
         return;
     };
     let mut edited = shown.clone();
@@ -175,14 +175,6 @@ pub(super) fn law_slots_editor(
 /// not a coefficient or a row's channel, so it has a group of its own. It
 /// runs beside any response, a field-dependent one included.
 pub(super) fn short_wave_editor(ui: &mut egui::Ui, material: &mut Material) {
-    ui.small("A viscosity on the field's gradient, τ = α / (h G) on each element")
-        .on_hover_text(
-            "A viscous stress τ η C u on the field's gradient, with G the element's own \
-             ceiling and h the largest step. A wave at the mesh's own ceiling \
-             decays at about α/(2h) per second; a resolved wave loses the square of its share \
-             of that ceiling, so mesh-scale residue fades and the waves the mesh carries \
-             keep nearly all their energy. A uniform field feels none of it.",
-        );
     let named = if material.short_wave_loss == 0.0 {
         "Off"
     } else if material.short_wave_loss == SHORT_WAVE_TRIM {
@@ -191,7 +183,8 @@ pub(super) fn short_wave_editor(ui: &mut egui::Ui, material: &mut Material) {
         "Custom"
     };
     ui.horizontal(|ui| {
-        ui.label("Loss");
+        ui.label("Loss")
+            .on_hover_text("Damps what the mesh is too coarse to carry");
         egui::ComboBox::from_id_salt(("short-wave-loss", material.id.0))
             .selected_text(named)
             .show_ui(ui, |ui| {
@@ -202,8 +195,8 @@ pub(super) fn short_wave_editor(ui: &mut egui::Ui, material: &mut Material) {
                     "Mesh-scale trim",
                 )
                 .on_hover_text(
-                    "α = 0.05: trims what the mesh cannot carry for a few percent of a \
-                     wave at seven nodes a wavelength.",
+                    "Clears grid-scale field noise. Causes small damping of the resolved modes \
+                     too",
                 );
             });
     });
@@ -298,7 +291,7 @@ pub(super) fn loss_rate_editor(
         0.0,
         formulas,
     )
-    .on_hover_text(loss_hover(physics, row));
+    .on_hover_text("Damping rate, per second");
     if edited != shown {
         let channel = row_channel(material, physics, row);
         match channel {
@@ -349,7 +342,7 @@ pub(super) fn loss_rate_editor(
         return;
     }
     if found.law.rate != RateLaw::Constant {
-        ui.small("This field-dependent loss rate does not run; it is kept as authored.");
+        ui.small("Not simulated");
     }
     if advanced {
         let before = (found.law.drive.clone(), found.law.gate);
@@ -546,10 +539,7 @@ pub(super) fn cutoff_line(ui: &mut egui::Ui, material: &Material) {
             "Cutoff f₀ = ω₀/2π = {:.3} Hz",
             omega0 / std::f64::consts::TAU
         ))
-        .on_hover_text(
-            "A wave below this frequency does not propagate in the medium. A drive on the \
-             mass row moves it as ω₀√(m₀/m).",
-        );
+        .on_hover_text("A wave below this frequency does not propagate in the medium.");
     }
 }
 
@@ -642,49 +632,9 @@ fn restoring_slots_editor(ui: &mut egui::Ui, material: &mut Material, formulas: 
                 1.0,
                 formulas,
             )
-            .on_hover_text(
-                "The largest |r| the medium admits. It sets φ⁴'s curvature, and so the step; \
-                 a node that passes it stops the run rather than being clipped.",
-            );
+            .on_hover_text("Largest |r| allowed; the run stops past it");
         }
     }
-}
-
-fn loss_hover(physics: PhysicsModel, row: LawPresetRow) -> String {
-    let field = match (physics, row) {
-        (PhysicsModel::Mechanical, LawPresetRow::Stiffness) => "the stress-like complementary flux",
-        (PhysicsModel::Mechanical, _) => "the displacement flux",
-        (
-            PhysicsModel::Electromagnetic {
-                polarization: ElectromagneticPolarization::Tm,
-            },
-            LawPresetRow::Stiffness,
-        ) => "the in-plane H",
-        (
-            PhysicsModel::Electromagnetic {
-                polarization: ElectromagneticPolarization::Tm,
-            },
-            _,
-        ) => "E_z",
-        (
-            PhysicsModel::Electromagnetic {
-                polarization: ElectromagneticPolarization::Te,
-            },
-            LawPresetRow::Stiffness,
-        ) => "H_z",
-        (
-            PhysicsModel::Electromagnetic {
-                polarization: ElectromagneticPolarization::Te,
-            },
-            _,
-        ) => "the in-plane E",
-    };
-    let channel = if row_is_electric(physics, row) {
-        "electric"
-    } else {
-        "magnetic"
-    };
-    format!("The {channel} loss: a rate per second that damps {field} in this skin.")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -774,10 +724,7 @@ fn coefficient_law_editor(
     match &mut law.field {
         FieldLaw::Linear => {}
         FieldLaw::Polynomial { .. } if unsupported => {
-            ui.small(
-                "This polynomial has a linear term, which the solver does not run; it is \
-                 kept as authored.",
-            );
+            ui.small("The linear term is not simulated");
         }
         FieldLaw::Polynomial {
             chi2,
@@ -797,10 +744,7 @@ fn coefficient_law_editor(
             let mut bounded = amplitude_bound.is_some();
             if ui
                 .checkbox(&mut bounded, "Amplitude bound")
-                .on_hover_text(
-                    "The largest |u| the law may see. A defocusing law (χ < 0) needs one, \
-                     and the step is chosen from the tangent up to it.",
-                )
+                .on_hover_text("Largest |u| allowed; needed when χ < 0")
                 .changed()
             {
                 *amplitude_bound = bounded.then(|| ScalarField::constant(1.0));
@@ -882,7 +826,7 @@ fn coefficient_law_editor(
                 "The drive and Switch divide this coefficient instead of multiplying it",
             );
     } else if law.inverted && law.field != FieldLaw::Linear {
-        ui.small("A divided field response does not run; clear it or choose Linear.");
+        ui.small("Not simulated with Divide: clear it or choose Linear");
     }
     // An edit that leaves the row nothing to divide takes the tick with it,
     // as a file would. A row merely shown is left as it is.
@@ -893,9 +837,7 @@ fn coefficient_law_editor(
 }
 
 const RELATIVE_CHI: &str = "Nonlinearity χ";
-const RELATIVE_CHI_HOVER: &str = "Relative: the coefficient is c₀(1 + χ|u|²), so χ has units of 1/|u|². The \
-     absolute cubic coefficient of the expanded map c₀u + a₃|u|²u is a₃ = c₀χ, a \
-     different quantity with the base coefficient's own spatial dependence.";
+const RELATIVE_CHI_HOVER: &str = "χ is relative: the coefficient is c₀(1 + χ|u|²)";
 
 /// A drive and, below its numbers, its timing; true when its gate's "Fire
 /// now" was pressed. A drive set to none takes its gate with it.
@@ -1055,20 +997,7 @@ pub(super) fn row_formula(
     match row_law_summary(material, physics, row, detail) {
         Ok(None) => {}
         Ok(Some(line)) => {
-            let response = ui.small(format!("{} = {}", line.subject, line.response));
-            if numbers {
-                let (base, law) = match row {
-                    LawPresetRow::Stiffness => (&material.stiffness, &material.stiffness_law),
-                    _ => (&material.mass_density, &material.mass_law),
-                };
-                response.on_hover_text(if base.spatially_constant() && !law.uses_frame() {
-                    "Every expression evaluated; nothing in this row varies in space, so the \
-                     numbers hold everywhere in the material"
-                } else {
-                    "Every expression evaluated at the origin of the material's frame; this \
-                     row varies in space, so elsewhere the numbers differ"
-                });
-            }
+            ui.small(format!("{} = {}", line.subject, line.response));
         }
         Err(error) => {
             ui.small(format!("Effective law unavailable: {error}"));

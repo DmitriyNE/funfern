@@ -1,0 +1,4 @@
+about: a continuous source or flux offers its Offset, a rate the solver integrates without bound
+test: cargo test --release -p funfern-app --lib -- ui::signals::tests::an_offset_is_offered_only_where_it_is_a_level
+expect: offers\(continuous, SignalUse::Source\)
+needs: cpu

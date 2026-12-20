@@ -208,11 +208,7 @@ impl Playground {
                 ))
                 .color(GOLD),
             )
-            .on_hover_text(
-                "Every observation angle reads the contour at its own retarded time, \
-                 so the recorder reports nothing until it holds a whole window. \
-                 A remesh keeps what it has; moving the contour starts it again.",
-            );
+            .on_hover_text("Reports once it has a full window; moving the contour restarts it");
         }
     }
     /// Name, color, and target settings for the selected probe. The name is
@@ -364,11 +360,8 @@ impl Playground {
                 changed |= sampling_preset_picker(ui, id, &mut target.preset);
                 let mut side = target.side;
                 ui.horizontal(|ui| {
-                    ui.label("Trace side").on_hover_text(
-                        "Which of the span's two traces is read. In the scene the arrow \
-                         arrives at the marker from that side, along the way positive flux \
-                         points",
-                    );
+                    ui.label("Trace side")
+                        .on_hover_text("Which side of the span is read; the arrow shows it");
                     for (value, label) in [
                         (CurveTraceSide::Left, "Left"),
                         (CurveTraceSide::Right, "Right"),
@@ -385,10 +378,7 @@ impl Playground {
                 let mut reversed = target.reversed;
                 if ui
                     .checkbox(&mut reversed, "Reverse direction")
-                    .on_hover_text(
-                        "Sample the path against increasing curve parameter. The second \
-                         arrow in the scene follows it",
-                    )
+                    .on_hover_text("Read the span the other way; the second arrow shows it")
                     .changed()
                 {
                     target.reversed = reversed;

@@ -9,15 +9,10 @@ use funfern_core::*;
 
 use super::*;
 
-/// The one rule of thumb the low-pass control needs.
-const LOW_PASS_HELP: &str = "Average the energy-flow arrows below this corner. A harmonic \
-     flow ripples at twice its source's frequency; a corner four times under that leaves a \
-     few percent of the ripple and settles in 5.3 / (2π·f) seconds, 1.7 s at 0.5 Hz. The \
-     canonical field, probes and energy remain unchanged.";
+const LOW_PASS_HELP: &str =
+    "Smooth the arrows over time: steadier, slower to follow. Display only.";
 
-const STYLE_HELP: &str = "Arrows at every lattice point, or streamlines an even spacing \
-     apart that follow the flow through a lens, along a fiber or round a resonator. The \
-     dashes drift the way the energy goes.";
+const STYLE_HELP: &str = "Arrows on a grid, or streamlines along the flow";
 
 impl Playground {
     /// Whether the active generation carries a restoring law, and so an
@@ -67,11 +62,7 @@ impl Playground {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut p.integrated_field, false, u);
                 ui.selectable_value(&mut p.integrated_field, true, r)
-                    .on_hover_text(
-                        "The integrated field the restoring law acts on. A static kink or a \
-                         domain wall shows here and not in the field itself, which is its \
-                         rate. It refreshes with each full snapshot.",
-                    );
+                    .on_hover_text("The integrated field r; kinks and domain walls show here");
             });
         }
         ui.add(egui::Slider::new(&mut p.field_gain, 0.25..=12.0).text("Field intensity"));
@@ -108,10 +99,7 @@ impl Playground {
         if p.vector_overlay != VectorOverlay::Off {
             if p.vector_overlay == VectorOverlay::ComplementaryField {
                 ui.checkbox(&mut p.vector_overlay_ac_coupled, "AC-couple arrows")
-                    .on_hover_text(
-                        "Subtract a slowly varying presentation baseline from the arrows. \
-                         The canonical field, probes and energy remain unchanged.",
-                    );
+                    .on_hover_text("Hide the arrows' slow drift. Display only.");
             }
             if p.vector_overlay == VectorOverlay::RelativeEnergyFlow {
                 ui.horizontal(|ui| {
@@ -335,16 +323,11 @@ impl Playground {
             .suffix("×")
             .text("Simulated s per wall s"),
         )
-        .on_hover_text(
-            "A ceiling on how fast simulated time runs against the clock. The solver falls \
-             short of it when a step costs more than a frame can afford.",
-        );
+        .on_hover_text("Simulated seconds per real second, at most");
         let (speed, short) = self.simulation_speed_line();
         if short {
-            ui.colored_label(GOLD, speed).on_hover_text(
-                "The scene costs more per step than the frame budget allows, so simulated \
-                 time runs slower than asked. A coarser mesh buys it back.",
-            );
+            ui.colored_label(GOLD, speed)
+                .on_hover_text("This scene can't keep up; a coarser mesh helps");
         } else {
             ui.weak(speed);
         }
@@ -397,10 +380,7 @@ impl Playground {
              move it either way",
         );
         if dofs > LARGE_MESH_DOFS {
-            ui.colored_label(
-                GOLD,
-                "Large mesh: preparing it takes a while and the solver steps slower",
-            );
+            ui.colored_label(GOLD, "Large mesh: slow to prepare and to run");
         }
         ui.horizontal(|ui| {
             if ui
@@ -477,12 +457,7 @@ impl Playground {
                 .suffix("%")
                 .text("Target accuracy"),
             )
-            .on_hover_text(
-                "How much estimated error the whole field is allowed to carry. \
-                 Refinement the error estimate asks for stops once the field is inside \
-                 this; carrying a forced wavelength and staying under the largest \
-                 element allowed are floors, and go on regardless.",
-            );
+            .on_hover_text("Lower refines more");
             // One row each whatever they say, cut short with the whole on
             // hover: they change several times a second, and a line that
             // wrapped for some of it moved the controls below.
@@ -597,14 +572,8 @@ impl Playground {
             && report.smallest_wavelength_target < floor
         {
             let wanted = report.smallest_wavelength_target;
-            return (
-                format!("Forcing wants {wanted:.3} < smallest {floor:.3}: mesh at its floor"),
-                format!(
-                    "The forcing wants elements of {wanted:.3}, under the smallest allowed of \
-                     {floor:.3}, so the mesh sits at its floor whatever the accuracy asks"
-                ),
-                true,
-            );
+            let line = format!("At the smallest element; the forcing wants {wanted:.3}");
+            return (line.clone(), line, true);
         }
         let wanted = report
             .filter(|report| report.minimum_target.is_finite() && report.maximum_target > 0.0)
@@ -711,12 +680,7 @@ impl Playground {
                         .range(2.0..=16.0)
                         .prefix("Elements per wavelength "),
                     )
-                    .on_hover_text(
-                        "How finely a forced wave is carried, wherever a source or a \
-                         boundary signal forces one. Quadratic elements put two nodes on \
-                         every edge, so six elements is twelve nodes a wavelength. This is \
-                         a floor the accuracy target does not lift.",
-                    );
+                    .on_hover_text("Elements per wavelength of a driven wave, at least");
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::DragValue::new(
@@ -759,26 +723,12 @@ impl Playground {
                     &mut self.editor.document.presentation.grid_scale_filter,
                     "Damp unresolvable detail",
                 )
-                .on_hover_text(
-                    "The scheme does not dissipate at any wavelength, and the fastest \
-                         modes a mesh can hold barely travel, so a sharp event - deleting a \
-                         wall the field had a step across, or a source narrower than a few \
-                         nodes - leaves a speckle that stays put for the rest of the run. \
-                         This removes it within a second or two, at a cost of two or three \
-                         percent of its energy per half minute to a wave resolved as finely \
-                         as the adaptation above aims for. \
-                         It preserves constants and stationary force-free flux; it is not a \
-                         terminal-silence or DC-removal control. \
-                         Turn it off to see the untouched scheme.",
-                );
+                .on_hover_text("Clears the speckle sharp edits leave; costs a little fine detail");
                 if self.device_status.grid_filter_refused {
                     ui.label(
-                        egui::RichText::new(
-                            "Off for this scene: the running generation does not admit the \
-                             filter for its combination of boundaries and media.",
-                        )
-                        .small()
-                        .weak(),
+                        egui::RichText::new("Not available for this scene")
+                            .small()
+                            .weak(),
                     );
                 }
             });
@@ -1157,7 +1107,7 @@ mod tests {
             };
             state.adaptation.shown_report = Some(floored.clone());
             assert!(state.adaptation.indicator_result.is_none());
-            row(&mut state, "Forcing wants");
+            row(&mut state, "At the smallest element");
             assert_eq!(row(&mut state, "Point source"), quiet, "at width {width}");
             state.adaptation.error = Some(
                 "adaptation failed: the adapted mesh does not match the active topology, \

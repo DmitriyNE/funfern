@@ -1,0 +1,11 @@
+--- a/crates/funfern-app/src/ui/signals.rs
++++ b/crates/funfern-app/src/ui/signals.rs
+@@ -247,7 +247,7 @@
+     let integrated = role.integrates() && !signal.is_pulsed();
+     let (offset, amplitude, frequency, phase) = signal.carrier_mut();
+     ui.horizontal(|ui| {
+-        if !integrated || *offset != 0.0 {
++        if true {
+             ui.add(egui::DragValue::new(offset).speed(0.02).prefix("Offset "));
+         }
+         ui.add(

@@ -56,25 +56,6 @@ impl SignalUse {
     const fn takes_handoff(self) -> bool {
         matches!(self, Self::Field | Self::Flux)
     }
-
-    fn units(self, pulsed: bool) -> &'static str {
-        match (self, pulsed) {
-            (Self::Source, false) => {
-                "An acceleration: the solver integrates it into the field rate the source drives. \
-                 A pulse's offset is dropped here, since integrated it would grow without bound."
-            }
-            (Self::Source, true) => {
-                "The field rate the source drives, as authored: nothing is left driving once the \
-                 pulse is over."
-            }
-            (Self::Flux, false) => {
-                "The rate of the flux: the wall holds its time integral. A pulse's offset is \
-                 dropped here, since integrated it would grow without bound."
-            }
-            (Self::Flux, true) => "The flux the wall holds, as authored.",
-            (Self::Field, _) => "The field the wall pins.",
-        }
-    }
 }
 
 /// Wall seconds ahead of the queued steps that "Fire now" starts a pulse: the
@@ -174,7 +155,7 @@ fn continuous_from(signal: TimeSignal, role: SignalUse) -> TimeSignal {
     // A pulse's offset is a level; continuous, an integrating use would
     // take it as a rate and integrate it without bound - a flash with
     // offset 0.4 became a flux of 24 at T = 60 s (UI-28 of the 2026-10-20
-    // review). It is dropped there, and the use's text says so.
+    // review). It is dropped there, and the editor offers none.
     let offset = if role.integrates() { 0.0 } else { offset };
     let phase = if role == SignalUse::Source {
         SWITCH_ON_PHASE
@@ -260,9 +241,15 @@ fn edit_time_signal_in(
     } else {
         fire.live
     };
+    // A continuous source's or flux's offset is a rate the solver integrates
+    // without bound, so it is offered only where it is a level, or where a
+    // document already holds one.
+    let integrated = role.integrates() && !signal.is_pulsed();
     let (offset, amplitude, frequency, phase) = signal.carrier_mut();
     ui.horizontal(|ui| {
-        ui.add(egui::DragValue::new(offset).speed(0.02).prefix("Offset "));
+        if !integrated || *offset != 0.0 {
+            ui.add(egui::DragValue::new(offset).speed(0.02).prefix("Offset "));
+        }
         ui.add(
             egui::DragValue::new(amplitude)
                 .speed(0.02)
@@ -302,7 +289,6 @@ fn edit_time_signal_in(
         }
         (*envelope, *start, *repeat) = (train.envelope, train.start, train.repeat);
     }
-    ui.small(role.units(signal.is_pulsed()));
     if preview.editor == Some(editor) {
         preview.shown = Some(Previewed::Signal(*signal, role));
     }
@@ -399,10 +385,6 @@ pub(super) fn edit_drive_gate(
             preview.open = true;
             preview.editor = Some(editor);
         }
-        ui.small(
-            "The drive's swing follows the envelope, its carrier counted from each pulse's \
-             centre. Between pulses the coefficient is its base.",
-        );
     }
     if preview.editor == Some(editor) {
         preview.shown = gate.map(|train| Previewed::Drive(drive, train));
@@ -431,18 +413,15 @@ impl Playground {
                         |time| signal.value(time),
                     ),
                     None => {
-                        ui.label("The editor that opened this no longer shows a pulse.");
+                        ui.label("No pulse to show");
                     }
                 },
                 Some(Previewed::Drive(Some(drive), train)) => drive_shape(ui, drive, train),
                 Some(Previewed::Drive(None, _)) => {
-                    ui.label(
-                        "This drive's numbers are formulas; the window draws a drive whose \
-                         numbers are constants.",
-                    );
+                    ui.label("Can't draw a drive given by formulas");
                 }
                 None => {
-                    ui.label("The editor that opened this no longer shows a pulse.");
+                    ui.label("No pulse to show");
                 }
             });
         self.pulse_preview.open = open;
@@ -567,7 +546,6 @@ fn shape_plots(
         110.0,
         "No spectrum",
     );
-    ui.small("Adaptation sizes the mesh for waves up to the marked frequency.");
 }
 
 /// How long the pulse lasts, when it peaks, and how many carrier cycles it
@@ -847,6 +825,33 @@ mod tests {
             .unwrap_or_else(|| panic!("no {label} among {:?}", widgets));
         let events = click(widget);
         editor_pass(context, signal, role, preview, events);
+    }
+
+    /// The Offset control shows where an offset is a level, a pulse's or a
+    /// pinned field's, and not on a continuous source or flux, where the
+    /// solver would integrate it without bound; one a document already
+    /// holds there still shows.
+    #[test]
+    fn an_offset_is_offered_only_where_it_is_a_level() {
+        let offers = |mut signal: TimeSignal, role: SignalUse| {
+            let context = egui::Context::default();
+            theme::apply(&context);
+            context.enable_accesskit();
+            let mut preview = PulsePreview::default();
+            editor_pass(&context, &mut signal, role, &mut preview, vec![]);
+            editor_pass(&context, &mut signal, role, &mut preview, vec![])
+                .iter()
+                .any(|widget| widget.label.starts_with("Offset"))
+        };
+        let continuous = TimeSignal::harmonic(0.0, 6.0, 3.0, 0.0);
+        let pulse = pulse_from(continuous, SignalUse::Source, 1.0);
+        assert!(!offers(continuous, SignalUse::Source));
+        assert!(!offers(continuous, SignalUse::Flux));
+        assert!(offers(continuous, SignalUse::Field));
+        assert!(offers(pulse, SignalUse::Source));
+        assert!(offers(pulse, SignalUse::Flux));
+        let held = TimeSignal::harmonic(0.3, 6.0, 3.0, 0.0);
+        assert!(offers(held, SignalUse::Source));
     }
 
     /// UI-2 of the 2026-10-20 review: a Neumann signal is in the boundary

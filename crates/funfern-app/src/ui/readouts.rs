@@ -68,10 +68,7 @@ impl Playground {
                     .custom_formatter(|value, _| spectrum_ceiling_text(value))
                     .custom_parser(parse_spectrum_ceiling),
             )
-            .on_hover_text(
-                "Highest frequency drawn; auto is four times the scene's band, and never \
-                 past half the sample rate",
-            );
+            .on_hover_text("Highest frequency drawn");
         });
     }
 
@@ -98,11 +95,7 @@ impl Playground {
             }
         })
         .response
-        .on_hover_text(
-            "This probe's field over another point probe's, or over what a source drives, \
-             frequency by frequency: how much of each frequency passes, averaged over segments \
-             of both records since the last change of a source.",
-        );
+        .on_hover_text("This probe's spectrum over another probe's or a source's");
         if readout.transfer_from.is_some() {
             ui.add(
                 egui::DragValue::new(&mut readout.transfer_segment)
@@ -111,12 +104,7 @@ impl Playground {
                     .prefix("Segment ")
                     .suffix(" s"),
             )
-            .on_hover_text(
-                "Seconds of each averaged segment, whatever span the plots show. Make it many \
-                 times the delay between the two records and any ringing, or the transfer reads \
-                 low; its resolution is one over it. At most what a probe's record holds, about \
-                 half a minute.",
-            );
+            .on_hover_text("Length of each averaged segment: longer resolves finer");
         }
     }
 
@@ -1082,12 +1070,7 @@ impl Playground {
                                         .logarithmic(true)
                                         .text("Mean window"),
                                     )
-                                    .on_hover_text(
-                                        "Seconds the averaged flux and energy rows look back \
-                                         over. Cover several periods of the flux, which swings \
-                                         at twice the driven frequency. It stops at what the \
-                                         recorded trace can reach back over.",
-                                    );
+                                    .on_hover_text("How far back the averages look");
                                 });
                         } else if is_area {
                             let active = [
@@ -1650,9 +1633,7 @@ impl Playground {
                                 &mut self.probe_panel.far_field_view.readout.far_power,
                                 "Radiated power",
                             )
-                            .on_hover_text(
-                                "Directional intensity integrated over observation angle",
-                            );
+                            .on_hover_text("Total over all directions");
                         });
                     if self.probe_panel.far_field_view.readout.far_waterfall {
                         ui.add(
