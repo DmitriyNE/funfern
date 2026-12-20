@@ -723,7 +723,9 @@ impl Playground {
                     &mut self.editor.document.presentation.grid_scale_filter,
                     "Damp unresolvable detail",
                 )
-                .on_hover_text("Clears the speckle sharp edits leave; costs a little fine detail");
+                .on_hover_text(
+                    "Damps the speckle sharp edits leave; resolved modes get a little damping too",
+                );
                 if self.device_status.grid_filter_refused {
                     ui.label(
                         egui::RichText::new("Not available for this scene")

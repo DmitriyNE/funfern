@@ -184,7 +184,7 @@ pub(super) fn short_wave_editor(ui: &mut egui::Ui, material: &mut Material) {
     };
     ui.horizontal(|ui| {
         ui.label("Loss")
-            .on_hover_text("Damps what the mesh is too coarse to carry");
+            .on_hover_text("Damps detail finer than the mesh can carry");
         egui::ComboBox::from_id_salt(("short-wave-loss", material.id.0))
             .selected_text(named)
             .show_ui(ui, |ui| {
@@ -194,10 +194,7 @@ pub(super) fn short_wave_editor(ui: &mut egui::Ui, material: &mut Material) {
                     SHORT_WAVE_TRIM,
                     "Mesh-scale trim",
                 )
-                .on_hover_text(
-                    "Clears grid-scale field noise. Causes small damping of the resolved modes \
-                     too",
-                );
+                .on_hover_text("Damps grid-scale noise; resolved modes get a little damping too");
             });
     });
     ui.horizontal(|ui| {

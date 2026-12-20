@@ -36911,15 +36911,25 @@ the device.
   stay); and hover texts on the arrows, speed, accuracy, element sizes,
   χ, the amplitude bounds, the loss rows, Advanced, Switch, span badges,
   probes, the far-field recorder and the spectrum and transfer readouts.
-  The stored energy's hover stays, and "Mesh-scale trim" reads, in the
-  user's words, "Clears grid-scale field noise. Causes small damping of the
-  resolved modes too". Readouts, legends, drag hints, the formula
-  reference, gallery descriptions and notices stay.
+  The stored energy's hover stays, and "Mesh-scale trim" says what it
+  costs, in words the user chose. Readouts, legends, drag hints, the
+  formula reference, gallery descriptions and notices stay.
 - **Test.** `an_offset_is_offered_only_where_it_is_a_level`: no Offset on a
   continuous source or flux, one on a pulse and a pinned field, and on a
   continuous source whose document holds one.
   `what_changes_while_running_keeps_the_panel_still` reads the floor row by
   its new words.
 - **Mutation**, detected: `offset-offered-on-an-integrated-signal`.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
+  device changed, so no device suite.
+
+## 2026-12-20 — The short-wave loss and the grid filter say what they cost alike
+
+- **Change.** Three hovers of one family read alike, in the user's words:
+  the short-wave group's Loss, "Damps detail finer than the mesh can
+  carry"; Mesh-scale trim, "Damps grid-scale noise; resolved modes get a
+  little damping too"; the grid filter, "Damps the speckle sharp edits
+  leave; resolved modes get a little damping too". d36149b had "Clears"
+  for the last two, where the trim and the filter damp over a second or two.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
   device changed, so no device suite.
