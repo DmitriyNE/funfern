@@ -36933,3 +36933,30 @@ the device.
   for the last two, where the trim and the filter damp over a second or two.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
   device changed, so no device suite.
+
+## 2026-12-21 — The startup screen's logo stands still
+
+- **Why.** Reported on the deployed screen of 40916c5: the logo jumped, the
+  logo and the list centred together while the list changed height. On the
+  live site, cold in Chromium, the logo stood at 206 px, rose to 197 when
+  the compile stage showed its hint and fell back at the first frame; the
+  compile row of a page that compiles nothing ahead left the list as the
+  first frame began, a failure added its message, and the coi page's note
+  centred the logo over one line before the reload.
+- **Change.** Everything under the logo is one block of a fixed height
+  (`#startup-below`, 270 px: five rows, the hint and two lines of a
+  message; a longer one runs below it), so nothing in it moves the logo,
+  which stays centred with it, as the user asked rather than pinning it.
+  Every row keeps its bar's room, the current one's shown; the hint is one
+  line under the list; labels keep to one line; whether the page compiles
+  ahead is settled as it loads, so the compile row is there or not from the
+  start. The coi page's note stands over a block as tall, and the logo has
+  its size before it loads (1080 × 440). A stage that starts with its first
+  count is drawn with it: the compile stage's bar showed a third full at
+  "0 of 97", easing back from the sweep of its first frame.
+- **Measured** (the logo's top, every frame): cold in Chromium 137 px
+  through every stage, the list 173 px; through the coi reload 137 on the
+  note and 137 after; Safari, four rows from the first frame, 57 px
+  through every stage.
+- **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
+  device changed, so no device suite.

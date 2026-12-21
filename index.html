@@ -37,8 +37,11 @@
           '<body style="margin:0;height:100vh;display:flex;flex-direction:column;' +
           'align-items:center;justify-content:center;gap:28px;background:#111820;' +
           'color:#93a7b8;font:14px/1.5 system-ui">' +
-          '<img src="logo.svg" alt="funfern" style="width:min(60vw,460px);height:auto">' +
-          '<p style="margin:0;max-width:46ch;text-align:center">' + text + '</p></body>';
+          '<img src="logo.svg" alt="funfern" width="1080" height="440" style="width:min(60vw,460px);height:auto">' +
+          // As tall as the overlay's #startup-below, so the logo stands where
+          // it will after the reload.
+          '<div style="width:min(80vw,400px);height:270px">' +
+          '<p style="margin:0;text-align:center">' + text + '</p></div></body>';
       };
 
       if (window.crossOriginIsolated) {
@@ -159,6 +162,14 @@
       STAGES.forEach(function (stage) {
         state[stage.id] = { status: 'pending', started: 0, ended: 0, current: 0, total: 0, detail: '' };
       });
+      // Whether the page compiles the GPU programs ahead is known now; a page
+      // that will not never shows the stage, rather than losing it partway.
+      var meta = document.querySelector('meta[name="funfern-pipelines"]');
+      var brands = (navigator.userAgentData && navigator.userAgentData.brands) || [];
+      var chromium = brands.some(function (b) { return b.brand === 'Chromium'; });
+      var recording = window.funfernRecordPipelines === true;
+      var webgpu = Boolean(window.GPUAdapter && navigator.gpu);
+      if (!(meta && chromium && !recording && webgpu)) state.compile.status = 'skipped';
       var lastProgress = now();
       var listeners = [];
       var changed = function () {
@@ -195,7 +206,13 @@
         progress: function (id, value, total) {
           var s = state[id];
           if (!s) return;
-          if (s.status === 'pending') startup.begin(id);
+          // A stage that starts with its first count is drawn with it.
+          if (s.status === 'pending') {
+            s.current = value;
+            s.total = total || 0;
+            startup.begin(id);
+            return;
+          }
           if (s.status !== 'current') return;
           s.current = value;
           s.total = total || 0;
@@ -216,11 +233,7 @@
       startup.begin('download');
 
       // ---- The GPU: the device held while its programs compile -----------
-      if (!window.GPUAdapter || !navigator.gpu) return;
-      var meta = document.querySelector('meta[name="funfern-pipelines"]');
-      var brands = (navigator.userAgentData && navigator.userAgentData.brands) || [];
-      var chromium = brands.some(function (b) { return b.brand === 'Chromium'; });
-      var recording = window.funfernRecordPipelines === true;
+      if (!webgpu) return;
       var manifest = meta && chromium && !recording
         ? fetch(meta.content).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
         : Promise.resolve(null);
@@ -589,20 +602,27 @@
       transition: opacity .4s ease, visibility 0s .4s;
     }
     #startup img { width: min(60vw, 460px); height: auto; }
-    #startup p { margin: 0; max-width: 46ch; text-align: center; color: #93a7b8; font-size: 14px; line-height: 1.5; }
-    #startup p:empty { display: none; }
-    #startup-steps { list-style: none; margin: 0; padding: 0; width: min(80vw, 400px); display: grid; gap: 10px; font-size: 14px; color: #93a7b8; }
-    #startup-steps li { display: grid; grid-template-columns: 1.4em 1fr auto; column-gap: 6px; align-items: baseline; }
+    /* Everything under the logo stands in one block of a fixed height, so
+       nothing that changes in it moves the logo, which is centred with it:
+       five rows, the hint and two lines of a message; a longer message runs
+       below it. The coi page's note keeps a block as tall. */
+    #startup-below { width: min(80vw, 400px); height: 270px; display: flex; flex-direction: column; gap: 10px; }
+    #startup p { margin: 0; text-align: center; color: #93a7b8; font-size: 14px; line-height: 1.5; }
+    #startup-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font-size: 14px; color: #93a7b8; }
+    #startup-steps li { display: grid; grid-template-columns: 1.4em minmax(0, 1fr) auto; column-gap: 6px; align-items: baseline; }
     #startup-steps li[hidden] { display: none; }
+    #startup-steps .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     #startup-steps li.pending { opacity: .4; }
     #startup-steps li.current { color: #d8e4ee; }
     #startup-steps li.done .mark { color: #4f9ed6; }
     #startup-steps .time { font-variant-numeric: tabular-nums; color: #6d8294; }
-    #startup-steps .bar { grid-column: 2 / 4; height: 3px; margin-top: 7px; border-radius: 2px; background: #1e2a36; overflow: hidden; }
-    #startup-steps .bar[hidden], #startup-steps .hint[hidden] { display: none; }
+    /* Every row keeps its bar's room; only the current one's shows. */
+    #startup-steps .bar { grid-column: 2 / 4; height: 3px; margin-top: 7px; border-radius: 2px; background: #1e2a36; overflow: hidden; visibility: hidden; }
+    #startup-steps li.current .bar { visibility: visible; }
+    #startup.failed #startup-steps .bar { visibility: hidden; }
     #startup-steps .bar div { width: 0; height: 100%; border-radius: 2px; background: #4f9ed6; transition: width .2s ease; }
     #startup-steps .bar.indeterminate div { width: 30%; background: linear-gradient(90deg, transparent, #4f9ed6, transparent); animation: startup-sweep 1.5s ease-in-out infinite; }
-    #startup-steps .hint { grid-column: 2 / 4; margin-top: 4px; font-size: 12px; color: #6d8294; }
+    #startup #startup-hint { font-size: 12px; line-height: 18px; min-height: 18px; color: #6d8294; }
     @keyframes startup-sweep { from { transform: translateX(-120%); } to { transform: translateX(440%); } }
     #startup.failed li.current .mark { color: #e6a8a8; }
     #startup.failed p { color: #e6a8a8; }
@@ -613,16 +633,20 @@
 <body>
   <canvas id="funfern" tabindex="0" aria-label="Spline geometry editor"></canvas>
   <div id="startup">
-    <img src="logo.svg" alt="funfern">
-    <ol id="startup-steps" aria-label="Starting funfern"></ol>
-    <p id="startup-status" role="status" aria-live="polite"></p>
-    <p id="startup-announce" class="visually-hidden" aria-live="polite"></p>
+    <img src="logo.svg" alt="funfern" width="1080" height="440">
+    <div id="startup-below">
+      <ol id="startup-steps" aria-label="Starting funfern"></ol>
+      <p id="startup-hint"></p>
+      <p id="startup-status" role="status" aria-live="polite"></p>
+      <p id="startup-announce" class="visually-hidden" aria-live="polite"></p>
+    </div>
   </div>
   <script>
     const startup = document.getElementById('startup');
     const statusLine = document.getElementById('startup-status');
     const steps = document.getElementById('startup-steps');
     const announce = document.getElementById('startup-announce');
+    const hintLine = document.getElementById('startup-hint');
     const progress = window.funfernStartup;
     let failed = false;
     const running = () => !failed && !startup.hidden;
@@ -662,7 +686,7 @@
     const rows = new Map(progress.stages.map(stage => {
       const row = document.createElement('li');
       row.innerHTML = '<span class="mark" aria-hidden="true"></span><span class="label"></span>' +
-        '<span class="time"></span><div class="bar" hidden><div></div></div><span class="hint" hidden></span>';
+        '<span class="time"></span><div class="bar"><div></div></div>';
       steps.append(row);
       return [stage.id, row];
     }));
@@ -693,14 +717,11 @@
         row.querySelector('.time').textContent = s.status === 'done' ? seconds(s.ended - s.started)
           : s.status === 'current' ? seconds(at - s.started) : '';
         const bar = row.querySelector('.bar');
-        bar.hidden = s.status !== 'current' || failed;
         bar.classList.toggle('indeterminate', !(s.total > 0));
         bar.firstElementChild.style.width = s.total > 0 ? `${100 * Math.min(1, s.current / s.total)}%` : '';
-        const hint = row.querySelector('.hint');
-        hint.textContent = s.status === 'current' && stage.hint ? stage.hint : '';
-        hint.hidden = !hint.textContent;
       }
       const stage = progress.current();
+      hintLine.textContent = stage && stage.hint && !failed ? stage.hint : '';
       if (stage && stage !== announced) {
         announced = stage;
         announce.textContent = stage.doing;
