@@ -3413,6 +3413,9 @@ above:
 - [ ] The budget's 60 Hz and Low Power Mode measurements (postponed
   2026-10-05; the machine has one panel and the mode is the user's to
   toggle). Quiet host and overlay scene are measured, see the spike doc.
+  Still open (triaged 2026-12-22): one session in Low Power Mode, which also
+  holds the panel at 60 Hz; the learned lend's 60 Hz runs measured its lending,
+  not the budget.
 - [x] The picture stood still on a quarter of the frames at 120 Hz
   (2026-10-06, see that day's entry and `docs/spikes/funfern-drawn-pacing.md`,
   "The readback's delivery"): not the depth, which made no difference from
@@ -3496,7 +3499,11 @@ The null mode nothing removes:
   the measurement. A cross-fade between the outgoing and incoming forcing would
   cover enable, disable, and every amplitude or phase edit with one mechanism,
   at the cost of carrying both signals on the GPU and a per-change timestamp.
-- [ ] Reproject the constant out of each isolated domain, every displayed frame.
+  Premise shifted (triaged 2026-12-22): the switch-on envelope gave way to a
+  cosine start, and an edit keeps a carrier's rate continuous (517a28e); what a
+  disable or a mid-cycle edit leaves on the current solver is unmeasured, the
+  figures above predate the cutover.
+- [x] Reproject the constant out of each isolated domain, every displayed frame.
   A constant is in the stiffness operator's null space, and a radiating wall is a
   dashpot with no restoring term, so no outer condition can remove one: a planted
   0.37 offset is still 0.370000 after t = 11 under both reflecting and
@@ -3514,6 +3521,10 @@ The null mode nothing removes:
   the injector the source envelope cannot reach: interpolating between meshes
   does not conserve the mass-weighted mean exactly, so every remesh can leave a
   little behind.
+  Obsolete (triaged 2026-12-22): the field is drawn as it is, constant included,
+  with no gauge correction (architecture.md); constants are kept from arising
+  instead: sources start on a cosine, pulses are imposed directly, and an
+  integrated signal offers no Offset (d36149b). Momentum is not removed.
 
 Follow-ups from the welding work:
 
@@ -3533,9 +3544,13 @@ Carried over from the cutover follow-up work, not from the review:
   The shared value codecs moved into `topology_persistence`, which was their only
   caller, and brought five round-trip tests with them; 8,977 lines of legacy
   editor, legacy schema, legacy suite and its fixture went with them.
-- [ ] Measure representative browser frame timing for the cooperative topology
+- [x] Measure representative browser frame timing for the cooperative topology
   job. The cutover recorded that it advances in fixed 256-work-unit slices but
   never measured what that costs in a real browser frame.
+  Done (triaged 2026-12-22): in Chrome without workers frames were busy 12 to
+  12.8 ms of 16.7, none late (4bf3391, a163585, 2026-12-13 and 14); slices are
+  now lent by time (`advance_for`), not 256 units, and the `preparation` fixture
+  holds them to 30 ms.
 
 Longer-standing work:
 
@@ -3546,12 +3561,17 @@ Longer-standing work:
   panel, and the classifier treating every plan difference except the outer
   domain, a resolution change and a requested rebuild as a repair. Browser
   checks for it are listed in `docs/browser-checks.md` and not yet run.
-- [ ] Let a repair's refill legalize or split into the first ring of kept
+- [x] Let a repair's refill legalize or split into the first ring of kept
   triangles. Beside the frozen rim, refinement accepts elements it cannot fix,
   because rim edges can be neither flipped nor split; the ceiling-and-floor
   sizing rule removes the pressure that made this catastrophic and
   `DegenerateRepair` refuses a recurrence, but quality there is still accepted
   rather than guaranteed.
+  Done another way (triaged 2026-12-22): a refill under the quality floor is
+  carved again a ring wider, up to six (2026-09-26), the floor held to the last
+  full build's worst angle and a move that cannot meet it rebuilt in full
+  (MESH-14, 2026-10-23); the slivers beside short tip spans are on plan.md's
+  Worth checking sometime.
 - [ ] Deformation-first repair for small motions: move the existing vertices
   with a cap-free displacement field and re-legalize, carving only what inverts.
   Keeps connectivity for nudges; carving stays as the fallback underneath.
@@ -3565,6 +3585,9 @@ Longer-standing work:
   An outer wall is one atom per side today, so moving a curve's attachment along
   a wall rebuilds the whole wall band, and pieces longer than the target are
   what makes the two sides of a separated span subdivide independently.
+  Still open (triaged 2026-12-22): an outer wall is still one atom a side; the
+  separated spans' independent subdivision was fixed on its own (2026-09-15).
+  Outer-domain resize by carving, above, pays only after this.
 - [x] Raise viewport video capture from the initial 30 FPS implementation to 60 FPS
   (2026-09-16). Measured first: the rate was never the limit, the single readback
   in flight was. Browser encoding is still unmeasured and needs a real browser.
@@ -3576,6 +3599,8 @@ Longer-standing work:
   editable domain extents or deliberately very-low-frequency sources arrive. It
   should eventually follow a scene time scale or become an advanced presentation
   control without making ordinary EM examples noisy.
+  Mostly obsolete (triaged 2026-12-22): the reconstruction went at the cutover;
+  the corner survives only in the display's AC-coupled arrows.
 - [ ] Add probe-data export for point, line, area, and far-field readouts. Preserve
   timestamps, spatial or angular coordinates, quantity names, and coverage metadata
   in a simple format suitable for plotting outside Funfern.
@@ -3588,12 +3613,18 @@ Longer-standing work:
 - [ ] Revisit generalized far-field sampling contours when editable outer-domain
   shapes arrive. Keep the automatic inset contour as the simple default and only
   expose custom contour geometry if non-rectangular domains require it.
-- [ ] Stabilize second-order outgoing conditions on curved hole and baffle spans.
+  Still parked (triaged 2026-12-22): the outer domain is still an editable
+  rectangle, and no other shape is planned.
+- [x] Stabilize second-order outgoing conditions on curved hole and baffle spans.
   Diagnosed 2026-09-15 with an ignored reproducer test: the divergence is a
   property of the condition on curved spans, not of the discretization. Postponed
   on 2026-09-15 into the isoparametric effort (plan §10), where curvature is
   available exactly; keep examples on reflecting or first-order curved faces
   until then.
+  Done (triaged 2026-12-22): a curve's face passed its edge nodes out of order
+  (d1316a9, 2026-10-14); PH-06 and PH-07 match the Hankel references, and
+  `the_second_order_wall_never_adds_energy_on_curved_and_baffle_faces` runs in
+  the gate.
 - [x] Decouple the mesh plan's boundary atoms from the arrangement's sampling
   density (2026-09-15, `TopologyMeshPlan::coarsened`). Atoms are merged runs of
   arrangement segments within the meshing curve tolerance and under the target
@@ -3602,8 +3633,15 @@ Longer-standing work:
   atoms between plans by span and parameter range.
 - [ ] Extend outer-boundary measurements across more angles/frequencies and assess
   whether higher auxiliary orders justify their state and compute cost.
-- [ ] Decide whether the load-compatible closed-wall role still warrants assigned
+  Measured since (triaged 2026-12-22): PH-04 at 0, 45 and 75 degrees, PH-06 and
+  PH-07's circles at kR 0.8 to 10, PH-08's multipoles; the error sits at the
+  corners, which a better law on the sides does not touch. The higher orders'
+  cost is unmeasured and undecided.
+- [x] Decide whether the load-compatible closed-wall role still warrants assigned
   face conditions now that holes and open baffles cover the primary workflows.
+  Obsolete (triaged 2026-12-22): the scene model and its roles went in the
+  legacy phase-out (2026-10-29); any span may be separated, with a law on each
+  face.
 - [ ] Evaluate a dissipative relative dashpot for thin gaps. Keeping centered time
   integration would require an off-diagonal damping solve; the implemented gap
   spring is conservative.
@@ -3616,14 +3654,28 @@ Longer-standing work:
   transition/blur pass. A hard jump against the retained field produces artificial
   wideband excitation when an obstacle boundary moves inward. Measure added spectral
   energy and keep established regions outside the transition band unchanged.
+  Partly (triaged 2026-12-22): newly exposed domain takes a two-ring extension
+  from its side (2026-09-19), r too (09-25), never across a wall (10-06),
+  however far a wall sweeps (IV-12, 11-02): the nearest donor's value, not a
+  blur; the spectral energy it adds is unmeasured.
 - [ ] Run a longer browser soak with a representative multi-obstacle scene and
   record solver throughput and memory behavior over time.
-- [ ] Extend coordinate-edit local repair to closed walls if that legacy role
+  Partly (triaged 2026-12-22): the `endurance` fixture runs natively on lavapipe
+  in the nightly, one scene for 51 minutes, GPU buffers and entities counted;
+  the browser nightly runs `lifecycle` only, and nothing long runs in a browser
+  on a multi-obstacle scene.
+- [x] Extend coordinate-edit local repair to closed walls if that legacy role
   remains worth supporting.
+  Obsolete (triaged 2026-12-22): the coordinate-edit repair went on 2026-10-23;
+  carving repairs every curve, closed loops included, and the closed-wall role
+  is gone.
 - [ ] Extend region sources beyond the initial bias-plus-sinusoid time law. Candidate
   follow-ups include bounded time-envelope expressions, pulsed/chirped drives,
   vector source terms when a vector field exists, and nonlinear field-dependent
   source/material laws.
+  Partly (triaged 2026-12-22): a source takes any signal, pulses under flat-top,
+  Gaussian and sinc envelopes (2026-09-29), and media take drives and nonlinear
+  laws; left are expression envelopes, chirps and vector sources.
 - [x] Implement topology-aware solution-driven AMR on immutable mesh plans as
   specified below.
 - [x] While the browser build loads, the screen dims and everything freezes
@@ -36960,3 +37012,24 @@ the device.
   through every stage.
 - **Gate:** `scripts/gate.sh`, nvm's node 23.1.0 on the PATH; nothing on the
   device changed, so no device suite.
+
+## 2026-12-22 — The open TODOs triaged against what has landed since
+
+- **Why.** The Current TODOs' 24 open items were mostly written in
+  September; much has landed since. Each was read against the later
+  entries, plan.md, the spike docs and the code (two read-only agents, the
+  claims that close items checked by hand).
+- **Closed, each with its evidence in the list:** reprojecting the constant
+  (obsolete), the topology job's browser frame timing (done), the refill
+  into the first kept ring (done another way), second-order walls on
+  curved spans (done, d1316a9), the closed-wall role and its
+  coordinate-edit repair (both obsolete).
+- **Annotated with what is left:** the 60 Hz and Low Power budget, easing a
+  source out (unmeasured on the current solver), splitting long wall atoms,
+  the arrows' 0.08 Hz corner, far-field contours, the outer-boundary study,
+  the exposed-domain fill, the browser soak and region sources.
+- **Unchanged and open:** probe export, longer probe recordings, the
+  far-field power's units, the lossy gap, detach's two-arm vertex, the
+  128-control ceiling, deformation-first and live repair, and outer-domain
+  resize by carving.
+- **Gate:** documentation only.
